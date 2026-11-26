@@ -93,3 +93,11 @@ def test_payment_link_purchase_adds_credits_and_skip_traces(client, monkeypatch)
     assert balance == 1000  # two 500 packs (each session once), nothing for the stranger
     assert skip == 50  # 20 free + 30 more for buying, once
     assert alerts == ["cs_link3"]
+
+
+
+def test_sale_priced_links_are_recognized():
+    from app.services.billing.promos import _PACK_BY_AMOUNT
+
+    assert (_PACK_BY_AMOUNT[2030], _PACK_BY_AMOUNT[9035], _PACK_BY_AMOUNT[16900]) == (
+        "credits_75", "credits_500", "credits_1000")

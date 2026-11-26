@@ -23,7 +23,9 @@ FREE_SKIP_TRACES, BUYER_SKIP_TRACES = 20, 50
 FREE_NOTE = "Black Friday: 20 free skip traces"
 BUYER_NOTE = "Black Friday: free skip traces with your credit purchase"
 # List price of each credit pack (cents) -> pack key: a payment link's price is matched by amount.
-_PACK_BY_AMOUNT = {2900: "credits_75", 13900: "credits_500", 26000: "credits_1000"}
+# List and Black Friday sale prices (the sale payment links sell fixed discounted prices).
+_PACK_BY_AMOUNT = {2900: "credits_75", 13900: "credits_500", 26000: "credits_1000",
+                   2030: "credits_75", 9035: "credits_500", 16900: "credits_1000"}
 
 
 def sale_on(now: datetime | None = None) -> bool:
