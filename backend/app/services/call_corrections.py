@@ -211,6 +211,11 @@ async def create_black_friday_codes() -> dict:
                                    for url, ps in link_products.items() if links[url] == pct for p in ps)
         BLACK_FRIDAY_RESULT[code] = info
     BLACK_FRIDAY_RESULT["links"] = {url[-10:]: ps for url, ps in link_products.items()}
+    try:
+        BLACK_FRIDAY_RESULT["diagnostics"] = await stripe_api.promo_diagnostics(
+            ["BF30", "BF35", "BLACKFRIDAY35"], list(links))
+    except Exception as exc:
+        BLACK_FRIDAY_RESULT["diagnostics"] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
     BLACK_FRIDAY_RESULT.update(
         shared_product=shared,
         codes=[await stripe_api.ensure_percent_promo(code="BLACKFRIDAY30", percent_off=30, product_ids=small,

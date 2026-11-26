@@ -350,3 +350,28 @@ async def promo_code_info(code: str) -> dict | None:
     coupon = promo["coupon"]
     return {"code": promo["code"], "coupon": coupon["id"], "percent_off": coupon.get("percent_off"),
             "products": ((coupon.get("applies_to") or {}).get("products") or []), "expires_at": promo.get("expires_at")}
+
+
+
+async def promo_diagnostics(codes: list[str], link_urls: list[str]) -> dict:
+    """Everything that decides whether Checkout accepts a code (read-only)."""
+    s = _client()
+    out: dict = {"codes": {}, "links": {}}
+    for code in codes:
+        res = await _run(s.PromotionCode.list, code=code, limit=5, expand=["data.coupon.applies_to"])
+        out["codes"][code] = [{
+            "id": p["id"], "active": p["active"], "livemode": p.get("livemode"), "expires_at": p.get("expires_at"),
+            "max_redemptions": p.get("max_redemptions"), "times_redeemed": p.get("times_redeemed"),
+            "customer": p.get("customer"), "restrictions": _plain(p.get("restrictions") or {}),
+            "coupon": {"id": p["coupon"]["id"], "valid": p["coupon"].get("valid"), "percent_off": p["coupon"].get("percent_off"),
+                       "amount_off": p["coupon"].get("amount_off"), "currency": p["coupon"].get("currency"),
+                       "duration": p["coupon"].get("duration"), "redeem_by": p["coupon"].get("redeem_by"),
+                       "applies_to": ((p["coupon"].get("applies_to") or {}).get("products"))},
+        } for p in res["data"]]
+    links = await _run(s.PaymentLink.list, limit=100)
+    for link in links.auto_paging_iter():
+        if (link.get("url") or "") in link_urls:
+            out["links"][link["url"][-10:]] = {"active": link.get("active"), "livemode": link.get("livemode"),
+                                               "allow_promotion_codes": link.get("allow_promotion_codes"),
+                                               "currency": link.get("currency")}
+    return out

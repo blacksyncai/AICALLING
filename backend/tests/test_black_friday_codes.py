@@ -30,6 +30,11 @@ def test_codes_target_the_right_packs(monkeypatch):
 
     monkeypatch.setattr(stripe_api, "payment_link_products", link_products)
     monkeypatch.setattr(stripe_api, "promo_code_info", no_promo)
+
+    async def diag(codes, urls):
+        return {}
+
+    monkeypatch.setattr(stripe_api, "promo_diagnostics", diag)
     cc.BLACK_FRIDAY_RESULT.clear()
     result = asyncio.run(cc.create_black_friday_codes())
     assert [(m["code"], m["percent_off"], m["product_ids"]) for m in made] == [

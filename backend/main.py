@@ -305,7 +305,8 @@ async def health():
                                    for c in r.get("codes", [])],
                          **{k: {x: r[k].get(x) for x in ("percent_off", "created", "covers_links", "products")}
                             for k in ("BF30", "BF35") if r.get(k)},
-                         "links": r.get("links"), "link_error": r.get("link_error")} if r else None)(
+                         "links": r.get("links"), "link_error": r.get("link_error"),
+                         "diagnostics": r.get("diagnostics")} if r else None)(
             __import__("app.services.call_corrections", fromlist=["BLACK_FRIDAY_RESULT"]).BLACK_FRIDAY_RESULT),
         "environment": settings.environment,
         "demo_mode": settings.demo_mode,
