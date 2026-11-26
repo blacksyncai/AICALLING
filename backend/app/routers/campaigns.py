@@ -189,6 +189,10 @@ HOLIDAY_PAUSES: list[dict] = [{
         "0d4066eb-b81a-43b7-a85e-c3d0fe7ff45a",  # Monettes (Marissa)
         "efb93378-45ce-4386-b316-423a7a21b1b1",  # Next Campus
         "ad71a442-957f-4dfc-83ce-d34a07570869",  # BlackSync
+        # Added Thursday Nov 26 (paused from then on: the pause window already covers it).
+        "1c48dce6-d76b-4897-8986-7e996d9ba01c",  # Compass Multi Family SF
+        "2a737b25-174e-4756-a478-29495520d972",  # Brad Roth Group Inc
+        "d0ce0a2b-bc1d-4146-bf01-ba2e618f808e",  # Lions Gate Real Estate
     },
 }]
 
