@@ -253,6 +253,9 @@ async def fulfill_helcim_purchase(db: AsyncSession, purchase_id: uuid.UUID, *, o
         await credits.add_lot(db, org, p.credits, source="purchased", kind="purchase",
                               note=f"{label} — {p.credits:,} credits (Helcim)",
                               amount_paid_cents=p.amount_cents, purchase_id=p.id, stripe_ref=helcim_ref)
+        from app.services.billing import promos
+
+        await promos.buyer_skip_traces(db, org)  # Black Friday: free skip traces with any credit pack
     elif p.kind == "lookup_funds":
         grant = p.credits or p.amount_cents
         await add_lookup_funds(db, org, grant, kind="funding",
@@ -482,6 +485,10 @@ async def fulfill(db: AsyncSession, purchase_id: uuid.UUID, *, payment_intent: s
                               kind="purchase", note=f"{label} — {p.credits:,} credits" +
                               (" (auto-recharge)" if p.kind == "auto_recharge" else ""),
                               amount_paid_cents=p.amount_cents, purchase_id=p.id, stripe_ref=payment_intent)
+        if p.kind == "credit_pack":
+            from app.services.billing import promos
+
+            await promos.buyer_skip_traces(db, org)  # Black Friday: free skip traces with any credit pack
     elif p.kind == "lookup_funds":
         grant = p.credits or p.amount_cents
         bonus = f" (${p.amount_cents / 100:,.2f} paid)" if grant > p.amount_cents else ""

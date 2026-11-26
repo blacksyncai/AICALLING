@@ -152,6 +152,13 @@ async def _checkout(db: AsyncSession, etype: str, session: dict) -> uuid.UUID | 
         return org_id
     p = await _purchase_for_session(db, session)
     if p is None:
+        if session.get("payment_link"):
+            # Bought through a Stripe payment link (e.g. the Black Friday email): no BlackSync checkout behind it.
+            from app.services.billing import promos
+
+            org_id = await promos.handle_payment_link(db, etype, session)
+            await db.commit()
+            return org_id
         return None
     pi = session.get("payment_intent")
     if isinstance(pi, dict):

@@ -317,3 +317,10 @@ async def ensure_percent_promo(*, code: str, percent_off: float, product_ids: li
                            metadata={"blacksync": "promo"}, idempotency_key=f"bs-promo-{code}")
     return {"code": promo["code"], "active": promo["active"], "coupon": coupon_id,
             "percent_off": coupon["percent_off"], "products": product_ids, "expires_at": promo.get("expires_at")}
+
+
+async def session_line_items(session_id: str) -> list[dict]:
+    """What a Checkout session sold (price id and list amount per line)."""
+    s = _client()
+    res = await _run(s.checkout.Session.list_line_items, session_id, limit=10)
+    return [_plain(i) for i in res["data"]]
