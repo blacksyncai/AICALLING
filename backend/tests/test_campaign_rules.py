@@ -743,7 +743,7 @@ def test_thanksgiving_pause_stops_outbound_for_listed_accounts_and_resumes():
                                retry_delay_minutes=60, retry_schedule=None)
 
     maxwell = camp("c001622a-1c9c-45a2-a9fc-2fedbd0fc921")
-    compass = camp("1c48dce6-d76b-4897-8986-7e996d9ba01c")  # not on the list: keeps calling
+    compass = camp("5a76a8d9-c679-415a-8af9-7534b918089a")  # May Group: not on the list, keeps calling
     before = datetime(2026, 11, 25, 15, 59, tzinfo=timezone.utc)   # 9:59 AM Central
     during = datetime(2026, 11, 27, 18, 0, tzinfo=timezone.utc)    # Friday noon Central
     after = datetime(2026, 11, 30, 16, 0, tzinfo=timezone.utc)     # Monday 10:00 AM Central
