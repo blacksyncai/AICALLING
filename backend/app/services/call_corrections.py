@@ -190,6 +190,27 @@ async def create_black_friday_codes() -> dict:
         return BLACK_FRIDAY_RESULT
     small, big = [products["credits_75"]], sorted({products["credits_500"], products["credits_1000"]})
     shared = products["credits_75"] in big
+    # The email's payment links prefill BF30 / BF35: those codes must exist and cover the links' own products.
+    links = {"https://buy.stripe.com/eVqaEZ1Ia94f74K5S2asg08": 30, "https://buy.stripe.com/9B6aEZdqS4NZ3SygwGasg09": 35,
+             "https://buy.stripe.com/5kQdRbdqS6W7gFk0xIasg0a": 35}
+    try:
+        link_products = await stripe_api.payment_link_products(list(links))
+    except Exception as exc:
+        link_products = {}
+        BLACK_FRIDAY_RESULT["link_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+    for pct, base in ((30, small), (35, big)):
+        want = sorted({*base, *(p for url, ps in link_products.items() if links[url] == pct for p in ps if p)})
+        code = f"BF{pct}"
+        info = await stripe_api.promo_code_info(code)
+        if info is None:
+            made = await stripe_api.ensure_percent_promo(code=code, percent_off=pct, product_ids=want,
+                                                         expires_at=BLACK_FRIDAY_ENDS,
+                                                         name=f"Black Friday · {pct}% off credits (links)")
+            info = {**made, "created": True}
+        info["covers_links"] = all(p in (info.get("products") or want) or not info.get("products")
+                                   for url, ps in link_products.items() if links[url] == pct for p in ps)
+        BLACK_FRIDAY_RESULT[code] = info
+    BLACK_FRIDAY_RESULT["links"] = {url[-10:]: ps for url, ps in link_products.items()}
     BLACK_FRIDAY_RESULT.update(
         shared_product=shared,
         codes=[await stripe_api.ensure_percent_promo(code="BLACKFRIDAY30", percent_off=30, product_ids=small,

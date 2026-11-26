@@ -324,3 +324,29 @@ async def session_line_items(session_id: str) -> list[dict]:
     s = _client()
     res = await _run(s.checkout.Session.list_line_items, session_id, limit=10)
     return [_plain(i) for i in res["data"]]
+
+
+
+async def payment_link_products(urls: list[str]) -> dict[str, list[str]]:
+    """Product ids each of these payment links sells (by its buy.stripe.com URL)."""
+    s = _client()
+    out: dict[str, list[str]] = {}
+    links = await _run(s.PaymentLink.list, active=True, limit=100)
+    for link in links.auto_paging_iter():
+        url = link.get("url") or ""
+        if url in urls:
+            items = await _run(s.PaymentLink.list_line_items, link["id"], limit=10)
+            out[url] = [(i.get("price") or {}).get("product") for i in items["data"]]
+    return out
+
+
+async def promo_code_info(code: str) -> dict | None:
+    """An active promotion code: its coupon, discount and the products it's limited to."""
+    s = _client()
+    found = await _run(s.PromotionCode.list, code=code, active=True, limit=1, expand=["data.coupon.applies_to"])
+    if not found["data"]:
+        return None
+    promo = found["data"][0]
+    coupon = promo["coupon"]
+    return {"code": promo["code"], "coupon": coupon["id"], "percent_off": coupon.get("percent_off"),
+            "products": ((coupon.get("applies_to") or {}).get("products") or []), "expires_at": promo.get("expires_at")}

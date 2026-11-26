@@ -21,10 +21,21 @@ def test_codes_target_the_right_packs(monkeypatch):
     monkeypatch.setattr(stripe_api, "ready", lambda: True)
     monkeypatch.setattr(stripe_api, "retrieve_price", fake_price)
     monkeypatch.setattr(stripe_api, "ensure_percent_promo", fake_promo)
+
+    async def link_products(urls):
+        return {urls[0]: ["prod_75"], urls[1]: ["prod_link_500"], urls[2]: ["prod_1000"]}
+
+    async def no_promo(code):
+        return None
+
+    monkeypatch.setattr(stripe_api, "payment_link_products", link_products)
+    monkeypatch.setattr(stripe_api, "promo_code_info", no_promo)
     cc.BLACK_FRIDAY_RESULT.clear()
     result = asyncio.run(cc.create_black_friday_codes())
     assert [(m["code"], m["percent_off"], m["product_ids"]) for m in made] == [
+        ("BF30", 30, ["prod_75"]), ("BF35", 35, ["prod_1000", "prod_500", "prod_link_500"]),
         ("BLACKFRIDAY30", 30, ["prod_75"]), ("BLACKFRIDAY35", 35, ["prod_1000", "prod_500"])]
+    assert result["BF35"]["covers_links"] and result["BF30"]["created"]
     assert all(m["expires_at"] == cc.BLACK_FRIDAY_ENDS for m in made) and result["shared_product"] is False
 
 

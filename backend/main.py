@@ -301,8 +301,11 @@ async def health():
         "analysis": __import__("app.services.llm", fromlist=["ANALYSIS_STATUS"]).ANALYSIS_STATUS,
         # Black Friday credit-pack codes in Stripe: which exist and are active (or why creating them failed).
         "promo_codes": (lambda r: {"error": r.get("error")} if r.get("error") else
-                        [{"code": c["code"], "active": c["active"], "percent_off": c["percent_off"]}
-                         for c in r.get("codes", [])] or None)(
+                        {"codes": [{"code": c["code"], "active": c["active"], "percent_off": c["percent_off"]}
+                                   for c in r.get("codes", [])],
+                         **{k: {x: r[k].get(x) for x in ("percent_off", "created", "covers_links", "products")}
+                            for k in ("BF30", "BF35") if r.get(k)},
+                         "links": r.get("links"), "link_error": r.get("link_error")} if r else None)(
             __import__("app.services.call_corrections", fromlist=["BLACK_FRIDAY_RESULT"]).BLACK_FRIDAY_RESULT),
         "environment": settings.environment,
         "demo_mode": settings.demo_mode,
