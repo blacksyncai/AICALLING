@@ -86,6 +86,11 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             log.warning("reminder_send_failed", error=str(exc)[:300])
         try:
+            from app.services.billing.promos import grant_emailed_orgs
+            await grant_emailed_orgs()
+        except Exception as exc:
+            log.warning("black_friday_skip_traces_failed", error=str(exc)[:300])
+        try:
             from app.services.call_corrections import create_black_friday_codes
             await create_black_friday_codes()
         except Exception as exc:
@@ -308,6 +313,8 @@ async def health():
                          "links": r.get("links"), "link_error": r.get("link_error"),
                          "diagnostics": r.get("diagnostics")} if r else None)(
             __import__("app.services.call_corrections", fromlist=["BLACK_FRIDAY_RESULT"]).BLACK_FRIDAY_RESULT),
+        # Black Friday: each emailed account's skip-trace balance after the 20 free were added.
+        "black_friday_skip_traces": __import__("app.services.billing.promos", fromlist=["GRANT_RESULT"]).GRANT_RESULT or None,
         "environment": settings.environment,
         "demo_mode": settings.demo_mode,
         "voice_ready": settings.voice_ready,

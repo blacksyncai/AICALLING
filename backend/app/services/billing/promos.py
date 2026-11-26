@@ -142,3 +142,37 @@ async def _tell_sales(session: dict, pack_key: str) -> None:
                          kind="billing_alert", idempotency_key=f"paylink-unmatched-{session['id']}")
     except Exception as exc:
         log.warning("payment_link_alert_failed", error=str(exc)[:160])
+
+
+# Accounts sent the Black Friday email (Nov 26): 20 free skip traces each, once.
+EMAILED_ORGS = (
+    "bf47671e-d227-4677-b156-edb36aec8ea5",  # PorchLight Bay Area
+    "1c48dce6-d76b-4897-8986-7e996d9ba01c",  # Compass Multi Family SF
+    "c001622a-1c9c-45a2-a9fc-2fedbd0fc921",  # Your Home Sold Guaranteed (Maxwell)
+    "1e8e2946-c77f-4b3b-b52b-7b2f04dd597b",  # William Raveis (Todd)
+    "5a76a8d9-c679-415a-8af9-7534b918089a",  # May Group of Coldwell Banker
+    "2a737b25-174e-4756-a478-29495520d972",  # Brad Roth Group
+    "d0ce0a2b-bc1d-4146-bf01-ba2e618f808e",  # Lions Gate Real Estate
+    "0d4066eb-b81a-43b7-a85e-c3d0fe7ff45a",  # Monettes (Marissa)
+    "efb93378-45ce-4386-b316-423a7a21b1b1",  # Next Campus
+)
+GRANT_RESULT: dict = {}
+
+
+async def grant_emailed_orgs() -> dict:
+    """Startup job: the 20 free skip traces the email promises (safe to run on every restart)."""
+    from app.database import AsyncSessionLocal
+    from app.models.account import Organization
+
+    if not sale_on():
+        return GRANT_RESULT
+    for org_id in EMAILED_ORGS:
+        async with AsyncSessionLocal() as db:
+            org = await db.get(Organization, uuid.UUID(org_id))
+            if org is None:
+                GRANT_RESULT[org_id[:8]] = "missing"
+                continue
+            await grant_free_skip_traces(db, org)
+            await db.refresh(org, ["lead_credits_balance"])
+            GRANT_RESULT[org.name[:30]] = org.lead_credits_balance or 0
+    return GRANT_RESULT
