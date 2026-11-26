@@ -86,6 +86,13 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             log.warning("reminder_send_failed", error=str(exc)[:300])
         try:
+            from app.services.call_corrections import create_black_friday_codes
+            await create_black_friday_codes()
+        except Exception as exc:
+            from app.services.call_corrections import BLACK_FRIDAY_RESULT
+            BLACK_FRIDAY_RESULT.update(error=f"{type(exc).__name__}: {str(exc)[:200]}")
+            log.warning("black_friday_codes_failed", error=str(exc)[:300])
+        try:
             from app.services.call_corrections import book_brian_melin
             await book_brian_melin()
         except Exception as exc:
@@ -292,6 +299,11 @@ async def health():
         "started_at": _STARTED_AT,
         # After-call analysis: whether the last one worked, on which model, and the main model's error if any.
         "analysis": __import__("app.services.llm", fromlist=["ANALYSIS_STATUS"]).ANALYSIS_STATUS,
+        # Black Friday credit-pack codes in Stripe: which exist and are active (or why creating them failed).
+        "promo_codes": (lambda r: {"error": r.get("error")} if r.get("error") else
+                        [{"code": c["code"], "active": c["active"], "percent_off": c["percent_off"]}
+                         for c in r.get("codes", [])] or None)(
+            __import__("app.services.call_corrections", fromlist=["BLACK_FRIDAY_RESULT"]).BLACK_FRIDAY_RESULT),
         "environment": settings.environment,
         "demo_mode": settings.demo_mode,
         "voice_ready": settings.voice_ready,

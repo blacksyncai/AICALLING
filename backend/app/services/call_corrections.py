@@ -167,3 +167,34 @@ async def book_brian_melin() -> str | None:
         await db.commit()
         log.info("brian_melin_booked", receipt=receipt[:120])
         return receipt
+
+
+
+# ── Black Friday 2026 credit-pack codes ─────────────────────────────────────────────────────────────────────────
+BLACK_FRIDAY_ENDS = 1796111999  # Mon Nov 30 2026, 11:59:59 PM Pacific
+BLACK_FRIDAY_RESULT: dict = {}
+
+
+async def create_black_friday_codes() -> dict:
+    """BLACKFRIDAY30 (75-credit pack) and BLACKFRIDAY35 (500 and 1,000 packs) in Stripe. Safe to run repeatedly."""
+    from app.services.billing import catalog, stripe_api
+
+    if not stripe_api.ready() or datetime.now(timezone.utc).timestamp() > BLACK_FRIDAY_ENDS:
+        return {}
+    products = {}
+    for key in ("credits_75", "credits_500", "credits_1000"):
+        price = await stripe_api.retrieve_price(catalog.CREDIT_PACKS[key]["price_id"])
+        products[key] = (price or {}).get("product")
+    if not all(products.values()):
+        BLACK_FRIDAY_RESULT.update(error=f"price lookup failed: {products}")
+        return BLACK_FRIDAY_RESULT
+    small, big = [products["credits_75"]], sorted({products["credits_500"], products["credits_1000"]})
+    shared = products["credits_75"] in big
+    BLACK_FRIDAY_RESULT.update(
+        shared_product=shared,
+        codes=[await stripe_api.ensure_percent_promo(code="BLACKFRIDAY30", percent_off=30, product_ids=small,
+                                                     expires_at=BLACK_FRIDAY_ENDS, name="Black Friday · 30% off credits"),
+               await stripe_api.ensure_percent_promo(code="BLACKFRIDAY35", percent_off=35, product_ids=big,
+                                                     expires_at=BLACK_FRIDAY_ENDS, name="Black Friday · 35% off credits")])
+    log.info("black_friday_codes", **{k: v for k, v in BLACK_FRIDAY_RESULT.items()})
+    return BLACK_FRIDAY_RESULT

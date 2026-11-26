@@ -81,6 +81,7 @@ async def _checkout(db: AsyncSession, org: Organization, user_id: uuid.UUID, *, 
         metadata=meta, client_reference_id=str(org.id),
         # Saving the card lets the customer turn on auto-recharge later; Checkout shows the consent text.
         payment_intent_data={"metadata": meta, "setup_future_usage": "off_session"},
+        allow_promotion_codes=True,  # sale codes (e.g. Black Friday credit-pack discounts) entered at checkout
         success_url=app_url(f"{return_path}?checkout=success&purchase={purchase.id}"),
         cancel_url=app_url(f"{return_path}?checkout=canceled"),
         idempotency_key=f"bs-checkout-{purchase.id}",
