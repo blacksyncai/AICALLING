@@ -377,3 +377,26 @@ async def promo_diagnostics(codes: list[str], link_urls: list[str]) -> dict:
                                                "allow_promotion_codes": link.get("allow_promotion_codes"),
                                                "currency": link.get("currency")}
     return out
+
+
+
+async def recent_charges(days: int = 60, limit: int = 100) -> list[dict]:
+    """Every charge on the Stripe account in the last `days` (newest first), with who paid (read-only)."""
+    import time as _time
+
+    s = _client()
+    res = await _run(s.Charge.list, created={"gte": int(_time.time()) - days * 86400}, limit=min(limit, 100),
+                     expand=["data.customer"])
+    out = []
+    for c in res["data"]:
+        cust = c.get("customer") if isinstance(c.get("customer"), dict) else {}
+        bd = c.get("billing_details") or {}
+        out.append({
+            "id": c["id"], "created": c["created"], "amount_cents": c.get("amount"), "currency": c.get("currency"),
+            "status": c.get("status"), "paid": c.get("paid"), "refunded_cents": c.get("amount_refunded") or 0,
+            "name": bd.get("name") or cust.get("name") or "", "description": c.get("description") or "",
+            "email": bd.get("email") or c.get("receipt_email") or cust.get("email") or "",
+            "customer": cust.get("id") or (c.get("customer") if isinstance(c.get("customer"), str) else None),
+            "receipt_url": c.get("receipt_url"),
+        })
+    return out

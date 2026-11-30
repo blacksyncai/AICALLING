@@ -790,3 +790,23 @@ def test_maxwell_code_gives_30_percent_off_credit_packs(client, make_client, str
     assert coupons == [("maxwell", "credits_75", 30), ("maxwell", "credits_1000", 30)]
     # The purchase records what they pay: $29 - 30% = $20.30.
     assert c.get(f"/api/billing/purchases/{stripe.sessions[0]['metadata']['purchase_id']}").json()["amount_cents"] == 2030
+
+
+def test_admin_sees_every_stripe_payment_with_its_account(client, make_client, stripe, monkeypatch):
+    org, c = _account(client, make_client, "Paid Co")
+    c.post("/api/billing/credits/checkout", json={"pack": "credits_75"})  # creates the Stripe customer
+    cid = next(k for k, v in stripe.customers.items() if v == org["id"])
+
+    async def charges(days):
+        return [{"id": "ch_1", "created": 1796000000, "amount_cents": 12500, "currency": "usd", "status": "succeeded",
+                 "paid": True, "refunded_cents": 0, "name": "Pay Link Person", "email": "", "description": "",
+                 "customer": cid, "receipt_url": None},
+                {"id": "ch_2", "created": 1796000100, "amount_cents": 2030, "currency": "usd", "status": "succeeded",
+                 "paid": True, "refunded_cents": 0, "name": "Stranger", "email": "nobody@nowhere.dev",
+                 "description": "", "customer": None, "receipt_url": None}]
+
+    monkeypatch.setattr(stripe_api, "recent_charges", charges)
+    assert c.get("/api/admin/stripe-payments").status_code in (401, 403)  # admins only
+    data = client.get("/api/admin/stripe-payments?days=30").json()
+    assert data["total_cents"] == 14530
+    assert data["items"][0]["account"]["name"] == "Paid Co" and data["items"][1]["account"] is None

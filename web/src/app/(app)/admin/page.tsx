@@ -12,6 +12,7 @@ import { TelephonyTab } from "@/components/admin/TelephonyTab";
 import { EmailsTab } from "@/components/admin/EmailsTab";
 import { AiAccessTab } from "@/components/admin/AiAccessTab";
 import { HotCallsTab } from "@/components/admin/HotCallsTab";
+import { PaymentsTab } from "@/components/admin/PaymentsTab";
 import { AdminGuard, Avatar, StatTile, fmt } from "@/components/admin/shared";
 import { Badge, Button, Card, EmptyState, Input, PageHeader, Spinner, Tabs } from "@/components/ui";
 import { fetcher, post } from "@/lib/api";
@@ -30,7 +31,7 @@ type AdminUser = {
   accounts: { org_id: string; org_name: string; role: string }[];
 };
 
-type Tab = "accounts" | "hot" | "users" | "playbooks" | "numbers" | "billing" | "emails" | "ai";
+type Tab = "accounts" | "hot" | "users" | "playbooks" | "numbers" | "billing" | "payments" | "emails" | "ai";
 
 export default function AdminPage() {
   return (
@@ -129,6 +130,7 @@ function AdminPortal() {
               { value: "playbooks", label: "Playbooks", icon: <BookOpen className="h-3.5 w-3.5" /> },
               { value: "numbers", label: "Numbers", icon: <Hash className="h-3.5 w-3.5" /> },
               { value: "billing", label: "Billing", icon: <CreditCard className="h-3.5 w-3.5" /> },
+              { value: "payments", label: "Payments", icon: <CreditCard className="h-3.5 w-3.5" /> },
               { value: "emails", label: "Emails", icon: <Mail className="h-3.5 w-3.5" /> },
               { value: "ai", label: "AI access", icon: <Bot className="h-3.5 w-3.5" /> },
             ]}
@@ -178,6 +180,8 @@ function AdminPortal() {
         <TelephonyTab />
       ) : tab === "billing" ? (
         <BillingAdminTab />
+      ) : tab === "payments" ? (
+        <PaymentsTab />
       ) : tab === "emails" ? (
         <EmailsTab />
       ) : tab === "ai" ? (

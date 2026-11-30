@@ -86,12 +86,6 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             log.warning("reminder_send_failed", error=str(exc)[:300])
         try:
-            from app.services.call_corrections import email_helcim_status
-            from app.services.billing.promos import MAXWELL_ORG
-            await email_helcim_status(MAXWELL_ORG)
-        except Exception as exc:
-            log.warning("helcim_lookup_failed", error=f"{type(exc).__name__}: {str(exc)[:300]}")
-        try:
             from app.services.billing.promos import ensure_maxwell_stripe_code
             await ensure_maxwell_stripe_code()
         except Exception as exc:

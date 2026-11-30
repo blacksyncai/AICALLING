@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import structlog
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
@@ -866,3 +866,39 @@ async def hot_calls(_: AdminDep, db: DbDep, days: int = 7, group: str = "all", o
         })
     counts = {g: sum(1 for i in items if i["outcome"] in outs) for g, outs in HOT_GROUPS.items()}
     return {"items": items, "counts": counts, "days": days}
+
+
+
+@router.get("/stripe-payments")
+async def stripe_payments(_: AdminDep, db: DbDep, days: int = Query(60, ge=1, le=365)):
+    """Every Stripe charge in the period, including payment-link and dashboard payments BlackSync never saw,
+    with the BlackSync account it belongs to (by Stripe customer, else by the payer's email)."""
+    from app.models.account import Membership, User
+    from app.models.billing import BillingCustomer
+    from app.services.billing import stripe_api
+
+    if not stripe_api.ready():
+        raise HTTPException(status_code=409, detail="Stripe isn't connected.")
+    try:
+        charges = await stripe_api.recent_charges(days)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Stripe didn't answer: {str(exc)[:120]}") from exc
+    by_customer = dict((await db.execute(select(BillingCustomer.stripe_customer_id, BillingCustomer.org_id))).all())
+    emails = {(c["email"] or "").lower() for c in charges if c["email"]}
+    by_email = {}
+    if emails:
+        rows = (await db.execute(select(func.lower(User.email), Membership.org_id)
+                                 .join(Membership, Membership.user_id == User.id)
+                                 .where(func.lower(User.email).in_(emails)))).all()
+        by_email = {e: o for e, o in rows}
+    org_ids = {*by_customer.values(), *by_email.values()}
+    names = dict((await db.execute(select(Organization.id, Organization.name).where(Organization.id.in_(org_ids))))
+                 .all()) if org_ids else {}
+    items = []
+    for c in charges:
+        org = by_customer.get(c["customer"]) or by_email.get((c["email"] or "").lower())
+        items.append({**c, "created": datetime.fromtimestamp(c["created"], tz=timezone.utc).isoformat(),
+                      "account": {"id": str(org), "name": names.get(org, "")} if org else None})
+    paid = [i for i in items if i["status"] == "succeeded"]
+    return {"days": days, "items": items,
+            "total_cents": sum((i["amount_cents"] or 0) - (i["refunded_cents"] or 0) for i in paid)}
