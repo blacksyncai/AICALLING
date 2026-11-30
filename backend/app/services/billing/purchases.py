@@ -69,7 +69,7 @@ async def org_for_customer(db: AsyncSession, stripe_customer: str | None) -> uui
 
 
 async def _checkout(db: AsyncSession, org: Organization, user_id: uuid.UUID, *, kind: str, item: dict,
-                    price_id: str, credits_n: int, return_path: str) -> str:
+                    price_id: str, credits_n: int, return_path: str, coupon: str | None = None) -> str:
     cid = await ensure_customer(db, org)
     purchase = Purchase(org_id=org.id, kind=kind, pack_key=item["key"], amount_cents=item["amount_cents"],
                         credits=credits_n, status="pending", created_by=user_id)
@@ -81,7 +81,8 @@ async def _checkout(db: AsyncSession, org: Organization, user_id: uuid.UUID, *, 
         metadata=meta, client_reference_id=str(org.id),
         # Saving the card lets the customer turn on auto-recharge later; Checkout shows the consent text.
         payment_intent_data={"metadata": meta, "setup_future_usage": "off_session"},
-        allow_promotion_codes=True,  # sale codes (e.g. Black Friday credit-pack discounts) entered at checkout
+        # A code typed in BlackSync is applied here; otherwise Stripe's own code box is offered (they can't both be).
+        **({"discounts": [{"coupon": coupon}]} if coupon else {"allow_promotion_codes": True}),
         success_url=app_url(f"{return_path}?checkout=success&purchase={purchase.id}"),
         cancel_url=app_url(f"{return_path}?checkout=canceled"),
         idempotency_key=f"bs-checkout-{purchase.id}",
@@ -287,21 +288,34 @@ async def pack_access(db: AsyncSession, org: Organization) -> dict:
             "reason": None if left else TRIAL_PACK_USED}
 
 
-async def checkout_credit_pack(db: AsyncSession, org: Organization, user_id: uuid.UUID, pack_key: str) -> str | dict:
+async def checkout_credit_pack(db: AsyncSession, org: Organization, user_id: uuid.UUID, pack_key: str,
+                               code: str | None = None) -> str | dict:
+    from app.services.billing import promos
+
     pack = catalog.CREDIT_PACKS.get(pack_key)
     if not pack:
         raise BillingError("Unknown credit pack.")
     access = await pack_access(db, org)
     if not access["allowed"]:
         raise BillingError(access["reason"], 402)
+    percent = None
+    if code and code.strip():
+        offer = promos.code_offer(code, org)
+        if offer is None:
+            raise BillingError("That code isn't valid for this account.")
+        percent = offer.get(pack_key)
+        if not percent:
+            raise BillingError("That code doesn't apply to this pack.")
+    item = {**pack, "amount_cents": promos.discounted_cents(pack["amount_cents"], percent)} if percent else pack
     if uses_helcim(org):
-        return await _helcim_checkout(db, org, user_id, kind="credit_pack", item=pack, credits_n=pack["credits"])
+        return await _helcim_checkout(db, org, user_id, kind="credit_pack", item=item, credits_n=pack["credits"])
     try:
         price = await catalog.sellable_price(pack_key)
     except catalog.NotSellable as exc:
         raise BillingError(str(exc), 409)
-    return await _checkout(db, org, user_id, kind="credit_pack", item=pack, price_id=price,
-                           credits_n=pack["credits"], return_path="/billing")
+    coupon = await promos.stripe_coupon_for(code.strip().lower(), pack_key, percent, price) if percent else None
+    return await _checkout(db, org, user_id, kind="credit_pack", item=item, price_id=price,
+                           credits_n=pack["credits"], return_path="/billing", coupon=coupon)
 
 
 async def checkout_lookup_funds(db: AsyncSession, org: Organization, user_id: uuid.UUID, key: str) -> str | dict:

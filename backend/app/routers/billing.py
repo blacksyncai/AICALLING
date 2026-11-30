@@ -387,6 +387,7 @@ async def resume_subscription(ctx: ManagerDep, db: DbDep):
 
 class PackIn(BaseModel):
     pack: str
+    code: str | None = None
 
 
 @router.get("/credits")
@@ -408,9 +409,20 @@ async def credits_page(ctx: CtxDep, db: DbDep, limit: int = 50):
     }
 
 
+@router.get("/credits/code")
+async def credits_code(code: str, ctx: CtxDep):
+    """A discount code typed on the credits page: percent off per pack, or not valid for this account."""
+    from app.services.billing import promos
+
+    offer = promos.code_offer(code, ctx.org)
+    if offer is None:
+        raise HTTPException(status_code=404, detail="That code isn't valid for this account.")
+    return {"code": code.strip().lower(), "percent": offer}
+
+
 @router.post("/credits/checkout")
 async def credits_checkout(body: PackIn, ctx: ManagerDep, db: DbDep):
-    url = await _guard(purchases.checkout_credit_pack(db, ctx.org, ctx.user.id, body.pack))
+    url = await _guard(purchases.checkout_credit_pack(db, ctx.org, ctx.user.id, body.pack, body.code))
     return url if isinstance(url, dict) else {"url": url}
 
 

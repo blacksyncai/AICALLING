@@ -176,3 +176,44 @@ async def grant_emailed_orgs() -> dict:
             await db.refresh(org, ["lead_credits_balance"])
             GRANT_RESULT[org.name[:30]] = org.lead_credits_balance or 0
     return GRANT_RESULT
+
+
+
+# ── In-app codes (typed on Billing & Usage → Calling Credits) ─────────────────
+# Stripe can't give one code different percentages per pack, so these are applied by BlackSync at checkout:
+# code -> percent off per pack, and the accounts allowed to use it (None = anyone).
+APP_CODES: dict[str, dict] = {
+    "maxwell": {
+        "percent": {"credits_75": 25, "credits_500": 30, "credits_1000": 30},
+        "orgs": {"c001622a-1c9c-45a2-a9fc-2fedbd0fc921"},  # Your Home Sold Guaranteed Realty (Maxwell)
+    },
+}
+
+
+def code_offer(code: str | None, org) -> dict | None:
+    """{pack_key: percent} for a code this account may use, else None."""
+    entry = APP_CODES.get((code or "").strip().lower())
+    if not entry or (entry["orgs"] is not None and str(org.id) not in entry["orgs"]):
+        return None
+    return dict(entry["percent"])
+
+
+def discounted_cents(amount_cents: int, percent: int) -> int:
+    return round(amount_cents * (100 - percent) / 100)
+
+
+async def stripe_coupon_for(code: str, pack_key: str, percent: int, price_id: str) -> str:
+    """A Stripe coupon (no customer-facing code) for this code's discount on this pack's product. Reused."""
+    from app.services.billing import stripe_api
+
+    s = stripe_api._client()
+    coupon_id = f"bs_code_{code}_{pack_key}_{percent}"
+    try:
+        await stripe_api._run(s.Coupon.retrieve, coupon_id)
+    except s.error.InvalidRequestError:
+        price = await stripe_api.retrieve_price(price_id)
+        await stripe_api._run(s.Coupon.create, id=coupon_id, percent_off=percent, duration="once",
+                              name=f"Code {code} · {percent}% off",
+                              applies_to={"products": [price["product"]]} if price and price.get("product") else None,
+                              metadata={"blacksync": "app_code", "code": code})
+    return coupon_id

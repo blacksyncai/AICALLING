@@ -32,6 +32,10 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
   const [buying, setBuying] = useState<string | null>(null);
   const { data: countryData } = useSWR<{ country: string }>("/api/billing/country", fetcher);
   const [askCountry, setAskCountry] = useState<string | null>(null); // pack waiting on the country pop-up
+  // A discount code typed here (e.g. one given to a client): percent off per pack once it checks out.
+  const [codeText, setCodeText] = useState("");
+  const [offer, setOffer] = useState<{ code: string; percent: Record<string, number> } | null>(null);
+  const [checkingCode, setCheckingCode] = useState(false);
   const access = cat?.pack_access;
   const packsLocked = !!access && !access.allowed;
 
@@ -42,6 +46,23 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
       </div>
     );
 
+  async function applyCode() {
+    const code = codeText.trim();
+    if (!code) return;
+    setCheckingCode(true);
+    try {
+      const r = await fetcher<{ code: string; percent: Record<string, number> }>(
+        `/api/billing/credits/code?code=${encodeURIComponent(code)}`);
+      setOffer(r);
+      toast("Code applied", "success");
+    } catch (e) {
+      setOffer(null);
+      toast((e as Error).message, "error");
+    } finally {
+      setCheckingCode(false);
+    }
+  }
+
   async function buy(pack: string, countryOverride?: string) {
     // Ask where they're based the first time; the choice routes Stripe vs Helcim.
     if (!countryOverride) {
@@ -50,7 +71,8 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
     }
     setBuying(pack);
     try {
-      const res = await startCheckout(await post<CheckoutResult>("/api/billing/credits/checkout", { pack }));
+      const res = await startCheckout(await post<CheckoutResult>("/api/billing/credits/checkout",
+        { pack, ...(offer?.percent[pack] ? { code: offer.code } : {}) }));
       if (res === "redirect") return;
       if (res) {
         toast("Payment received. Credits added.", "success");
@@ -106,6 +128,21 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
             </p>
           )
         )}
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <Input value={codeText} onChange={(e) => setCodeText(e.target.value)} placeholder="Discount code"
+                 className="w-44" aria-label="Discount code" disabled={!canManage}
+                 onKeyDown={(e) => { if (e.key === "Enter") void applyCode(); }} />
+          <Button size="sm" loading={checkingCode} disabled={!canManage || !codeText.trim()} onClick={() => void applyCode()}>
+            Apply
+          </Button>
+          {offer && (
+            <span className="text-sm text-emerald-700">
+              Code <strong>{offer.code}</strong> applied:{" "}
+              {cat.packs.filter((p) => offer.percent[p.key]).map((p) => `${offer.percent[p.key]}% off ${p.credits.toLocaleString()}`).join(", ")}
+              <button className="ml-2 text-zinc-500 underline" onClick={() => { setOffer(null); setCodeText(""); }}>Remove</button>
+            </span>
+          )}
+        </div>
         <div className="grid gap-4 md:grid-cols-3">
           {cat.packs.map((p, i) => (
             <PricingCard
@@ -113,9 +150,9 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
               index={i}
               name={p.name}
               description={`${p.credits.toLocaleString()} AI calling credits`}
-              cents={p.amount_cents}
+              cents={offer?.percent[p.key] ? Math.round((p.amount_cents * (100 - offer.percent[p.key])) / 100) : p.amount_cents}
               highlighted={p.suggested}
-              badge={p.suggested ? <PillBadge>Popular</PillBadge> : null}
+              badge={offer?.percent[p.key] ? <PillBadge>{offer.percent[p.key]}% off</PillBadge> : p.suggested ? <PillBadge>Popular</PillBadge> : null}
               features={[p.blurb, "Never expire", "Used after your included credits"]}
               footer={
                 <PricingButton
