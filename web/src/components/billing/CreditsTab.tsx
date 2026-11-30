@@ -129,7 +129,7 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
           )
         )}
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <Input value={codeText} onChange={(e) => setCodeText(e.target.value)} placeholder="Discount code"
+          <Input value={codeText} onChange={(e) => setCodeText(e.target.value)} placeholder="Discount code" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                  className="w-44" aria-label="Discount code" disabled={!canManage}
                  onKeyDown={(e) => { if (e.key === "Enter") void applyCode(); }} />
           <Button size="sm" loading={checkingCode} disabled={!canManage || !codeText.trim()} onClick={() => void applyCode()}>

@@ -86,6 +86,13 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             log.warning("reminder_send_failed", error=str(exc)[:300])
         try:
+            from app.services.billing.promos import ensure_maxwell_stripe_code
+            await ensure_maxwell_stripe_code()
+        except Exception as exc:
+            from app.services.billing.promos import MAXWELL_STRIPE
+            MAXWELL_STRIPE.update(error=f"{type(exc).__name__}: {str(exc)[:200]}")
+            log.warning("maxwell_stripe_code_failed", error=str(exc)[:300])
+        try:
             from app.services.billing.promos import grant_emailed_orgs
             await grant_emailed_orgs()
         except Exception as exc:
@@ -314,6 +321,7 @@ async def health():
                          "diagnostics": r.get("diagnostics")} if r else None)(
             __import__("app.services.call_corrections", fromlist=["BLACK_FRIDAY_RESULT"]).BLACK_FRIDAY_RESULT),
         # Black Friday: each emailed account's skip-trace balance after the 20 free were added.
+        "maxwell_stripe_code": __import__("app.services.billing.promos", fromlist=["MAXWELL_STRIPE"]).MAXWELL_STRIPE or None,
         "black_friday_skip_traces": __import__("app.services.billing.promos", fromlist=["GRANT_RESULT"]).GRANT_RESULT or None,
         "environment": settings.environment,
         "demo_mode": settings.demo_mode,

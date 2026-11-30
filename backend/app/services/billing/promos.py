@@ -217,3 +217,35 @@ async def stripe_coupon_for(code: str, pack_key: str, percent: int, price_id: st
                               applies_to={"products": [price["product"]]} if price and price.get("product") else None,
                               metadata={"blacksync": "app_code", "code": code})
     return coupon_id
+
+
+
+MAXWELL_ORG = "c001622a-1c9c-45a2-a9fc-2fedbd0fc921"
+MAXWELL_STRIPE: dict = {}
+
+
+async def ensure_maxwell_stripe_code() -> dict:
+    """MAXWELL as a real Stripe promotion code too (Stripe's checkout box upper-cases what's typed, and a code typed
+    there must exist in Stripe): 30% off any credit pack, only for Maxwell's Stripe customer. Safe to rerun."""
+    from app.database import AsyncSessionLocal
+    from app.models.account import Organization
+    from app.services.billing import catalog, purchases, stripe_api
+
+    if not stripe_api.ready():
+        return MAXWELL_STRIPE
+    async with AsyncSessionLocal() as db:
+        org = await db.get(Organization, uuid.UUID(MAXWELL_ORG))
+        if org is None:
+            return MAXWELL_STRIPE
+        customer = await purchases.ensure_customer(db, org)
+        await db.commit()
+    products = []
+    for key in ("credits_75", "credits_500", "credits_1000"):
+        price = await stripe_api.retrieve_price(catalog.CREDIT_PACKS[key]["price_id"])
+        if price and price.get("product") and price["product"] not in products:
+            products.append(price["product"])
+    made = await stripe_api.ensure_percent_promo(code="MAXWELL", percent_off=30, product_ids=products, expires_at=None,
+                                                 name="Maxwell · 30% off credit packs", customer=customer)
+    MAXWELL_STRIPE.update(code=made["code"], active=made["active"], percent_off=made["percent_off"],
+                          products=len(products), customer_only=True)
+    return MAXWELL_STRIPE

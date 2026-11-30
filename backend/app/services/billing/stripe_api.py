@@ -297,8 +297,8 @@ async def delete_webhook(key: str, endpoint_id: str) -> None:
 # ── Promotions ────────────────────────────────────────────────────────────────
 
 
-async def ensure_percent_promo(*, code: str, percent_off: float, product_ids: list[str], expires_at: int,
-                               name: str) -> dict:
+async def ensure_percent_promo(*, code: str, percent_off: float, product_ids: list[str], expires_at: int | None,
+                               name: str, customer: str | None = None) -> dict:
     """A one-use-per-checkout percentage coupon limited to these products, and a customer-facing promotion code
     for it. Idempotent: an existing coupon (same id) or active code (same text) is reused, never duplicated."""
     s = _client()
@@ -307,14 +307,16 @@ async def ensure_percent_promo(*, code: str, percent_off: float, product_ids: li
         coupon = await _run(s.Coupon.retrieve, coupon_id)
     except s.error.InvalidRequestError:
         coupon = await _run(s.Coupon.create, id=coupon_id, percent_off=percent_off, duration="once", name=name,
-                            applies_to={"products": product_ids}, redeem_by=expires_at,
-                            metadata={"blacksync": "promo"})
+                            applies_to={"products": product_ids}, metadata={"blacksync": "promo"},
+                            **({"redeem_by": expires_at} if expires_at else {}))
     existing = await _run(s.PromotionCode.list, code=code, limit=1)
     if existing["data"]:
         promo = existing["data"][0]
     else:
-        promo = await _run(s.PromotionCode.create, coupon=coupon_id, code=code, expires_at=expires_at,
-                           metadata={"blacksync": "promo"}, idempotency_key=f"bs-promo-{code}")
+        promo = await _run(s.PromotionCode.create, coupon=coupon_id, code=code, metadata={"blacksync": "promo"},
+                           idempotency_key=f"bs-promo-{code}-{customer or 'any'}",
+                           **({"expires_at": expires_at} if expires_at else {}),
+                           **({"customer": customer} if customer else {}))
     return {"code": promo["code"], "active": promo["active"], "coupon": coupon_id,
             "percent_off": coupon["percent_off"], "products": product_ids, "expires_at": promo.get("expires_at")}
 
