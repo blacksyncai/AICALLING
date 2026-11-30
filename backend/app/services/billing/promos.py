@@ -184,7 +184,7 @@ async def grant_emailed_orgs() -> dict:
 # code -> percent off per pack, and the accounts allowed to use it (None = anyone).
 APP_CODES: dict[str, dict] = {
     "maxwell": {
-        "percent": {"credits_75": 25, "credits_500": 30, "credits_1000": 30},
+        "percent": {"credits_75": 30, "credits_500": 30, "credits_1000": 30},
         "orgs": {"c001622a-1c9c-45a2-a9fc-2fedbd0fc921"},  # Your Home Sold Guaranteed Realty (Maxwell)
     },
 }

@@ -761,7 +761,7 @@ def test_trial_accounts_can_buy_one_credit_pack(client, make_client, stripe):
     assert c.post("/api/billing/credits/checkout", json={"pack": "credits_75"}).status_code == 200
 
 
-def test_maxwell_code_gives_volume_discount_on_credit_packs(client, make_client, stripe, monkeypatch):
+def test_maxwell_code_gives_30_percent_off_credit_packs(client, make_client, stripe, monkeypatch):
     from app.services.billing import promos
 
     org, c = _account(client, make_client, "Code Co")
@@ -776,17 +776,17 @@ def test_maxwell_code_gives_volume_discount_on_credit_packs(client, make_client,
     monkeypatch.setattr(promos, "stripe_coupon_for", fake_coupon)
 
     assert c.get("/api/billing/credits/code?code=MAXWELL").json()["percent"] == {
-        "credits_75": 25, "credits_500": 30, "credits_1000": 30}
+        "credits_75": 30, "credits_500": 30, "credits_1000": 30}
     assert other.get("/api/billing/credits/code?code=maxwell").status_code == 404  # only Maxwell's account
     assert other.post("/api/billing/credits/checkout", json={"pack": "credits_75", "code": "maxwell"}).status_code == 400
 
     assert c.post("/api/billing/credits/checkout", json={"pack": "credits_75", "code": " maxwell "}).status_code == 200
     sess = stripe.sessions[-1]
-    assert sess["discounts"] == [{"coupon": "bs_code_maxwell_credits_75_25"}] and "allow_promotion_codes" not in sess
+    assert sess["discounts"] == [{"coupon": "bs_code_maxwell_credits_75_30"}] and "allow_promotion_codes" not in sess
     c.post("/api/billing/credits/checkout", json={"pack": "credits_1000", "code": "maxwell"})
     assert stripe.sessions[-1]["discounts"] == [{"coupon": "bs_code_maxwell_credits_1000_30"}]
     c.post("/api/billing/credits/checkout", json={"pack": "credits_500"})  # no code: Stripe's own code box
     assert stripe.sessions[-1].get("allow_promotion_codes") is True and "discounts" not in stripe.sessions[-1]
-    assert coupons == [("maxwell", "credits_75", 25), ("maxwell", "credits_1000", 30)]
-    # The purchase records what they pay: $29 - 25% = $21.75.
-    assert c.get(f"/api/billing/purchases/{stripe.sessions[0]['metadata']['purchase_id']}").json()["amount_cents"] == 2175
+    assert coupons == [("maxwell", "credits_75", 30), ("maxwell", "credits_1000", 30)]
+    # The purchase records what they pay: $29 - 30% = $20.30.
+    assert c.get(f"/api/billing/purchases/{stripe.sessions[0]['metadata']['purchase_id']}").json()["amount_cents"] == 2030
