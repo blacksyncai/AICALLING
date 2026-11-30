@@ -224,3 +224,53 @@ async def create_black_friday_codes() -> dict:
                                                      expires_at=BLACK_FRIDAY_ENDS, name="Black Friday · 35% off credits")])
     log.info("black_friday_codes", **{k: v for k, v in BLACK_FRIDAY_RESULT.items()})
     return BLACK_FRIDAY_RESULT
+
+
+
+async def email_helcim_status(org_id: str) -> bool:
+    """One-off, read-only: an account owner's Helcim customer and subscriptions (next billing date), emailed to the
+    internal support inbox (settings.support_notify_email). Looks the owner up by the account's member emails."""
+    import html
+    import os
+
+    from sqlalchemy import select
+
+    from app.config import settings
+    from app.database import AsyncSessionLocal
+    from app.models.account import Membership, Organization, User
+    from app.services.billing import helcim_api
+    from app.services.email import send_email
+
+    if not helcim_api.ready() or not settings.support_notify_email:
+        return False
+    async with AsyncSessionLocal() as db:
+        org = await db.get(Organization, uuid.UUID(org_id))
+        members = (await db.execute(select(User).join(Membership, Membership.user_id == User.id)
+                                    .where(Membership.org_id == org.id))).scalars().all()
+    terms = [u.email for u in members if u.email] + [f"{u.first_name} {u.last_name}".strip() for u in members]
+    customers = []
+    for term in [t for t in terms if t]:
+        for c in await helcim_api.find_customers(term):
+            if c.get("customerCode") and all(x.get("customerCode") != c["customerCode"] for x in customers):
+                customers.append(c)
+    codes = {c["customerCode"] for c in customers}
+    subs = [x for x in await helcim_api.list_subscriptions() if x.get("customerCode") in codes]
+    plans = {}
+    if subs:
+        for plan in helcim_api._data(await helcim_api._request("GET", "/payment-plans")) or []:
+            plans[plan.get("id")] = plan.get("name")
+    skip = {"cardToken", "bankToken", "cardHolderName", "cardF6L4", "cardBin"}
+    rows = "".join(
+        "<tr><td style='padding:6px;border:1px solid #ddd;vertical-align:top'>" + html.escape(
+            f"Subscription {x.get('id')} · plan {plans.get(x.get('paymentPlanId'), x.get('paymentPlanId'))}") +
+        "</td><td style='padding:6px;border:1px solid #ddd'>" + "<br>".join(
+            html.escape(f"{k}: {v}") for k, v in x.items() if k not in skip and not isinstance(v, (dict, list))) +
+        "</td></tr>" for x in subs)
+    who = "".join(f"<li>{html.escape(str(c.get('customerCode')))} · "
+                  f"{html.escape(str(c.get('contactName') or c.get('businessName') or ''))}</li>" for c in customers)
+    body = (f"<p>Helcim lookup for the account {html.escape(org.name)} (read-only).</p><p><b>Customers found:</b></p>"
+            f"<ul>{who or '<li>none</li>'}</ul><p><b>Subscriptions:</b></p>"
+            + (f"<table style='border-collapse:collapse;font-size:13px'>{rows}</table>" if subs else "<p>none</p>"))
+    commit = (os.environ.get("RAILWAY_GIT_COMMIT_SHA") or "local")[:7]
+    return await send_email(settings.support_notify_email, f"Helcim subscription: {org.name}", body,
+                            kind="admin_report", idempotency_key=f"helcim-{org_id[:8]}-{commit}")

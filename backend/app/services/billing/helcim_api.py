@@ -124,3 +124,17 @@ async def get_subscription(sub_id: str | int) -> dict:
 
 async def delete_subscription(sub_id: str | int) -> None:
     await _request("DELETE", f"/subscriptions/{int(sub_id)}")
+
+
+
+async def find_customers(search: str) -> list[dict]:
+    """Helcim customers matching a name or email (read-only)."""
+    from urllib.parse import quote
+
+    res = _data(await _request("GET", f"/customers?search={quote(search)}"))
+    return res if isinstance(res, list) else ([res] if res else [])
+
+
+async def list_subscriptions() -> list[dict]:
+    res = _data(await _request("GET", "/subscriptions"))
+    return res if isinstance(res, list) else ([res] if res else [])
