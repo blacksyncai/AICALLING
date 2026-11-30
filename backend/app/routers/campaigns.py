@@ -179,22 +179,7 @@ def _aware(d: datetime) -> datetime:
 
 # Holiday pauses: outbound campaigns of these accounts place no calls from start to end (local time in the
 # campaign's zone) and pick up again on their own afterwards. Calls coming in are never affected.
-HOLIDAY_PAUSES: list[dict] = [{
-    "name": "Thanksgiving 2026",
-    "start": "2026-11-25T10:00", "end": "2026-11-30T10:00",
-    "orgs": {
-        "bf47671e-d227-4677-b156-edb36aec8ea5",  # PorchLight Bay Area (eXp Realty)
-        "c001622a-1c9c-45a2-a9fc-2fedbd0fc921",  # Your Home Sold Guaranteed Realty (Maxwell)
-        "1e8e2946-c77f-4b3b-b52b-7b2f04dd597b",  # William Raveis (Todd Weiss)
-        "0d4066eb-b81a-43b7-a85e-c3d0fe7ff45a",  # Monettes (Marissa)
-        "efb93378-45ce-4386-b316-423a7a21b1b1",  # Next Campus
-        "ad71a442-957f-4dfc-83ce-d34a07570869",  # BlackSync
-        # Added Thursday Nov 26 (paused from then on: the pause window already covers it).
-        "1c48dce6-d76b-4897-8986-7e996d9ba01c",  # Compass Multi Family SF
-        "2a737b25-174e-4756-a478-29495520d972",  # Brad Roth Group Inc
-        "d0ce0a2b-bc1d-4146-bf01-ba2e618f808e",  # Lions Gate Real Estate
-    },
-}]
+HOLIDAY_PAUSES: list[dict] = []  # none: outbound calling is never blocked for holidays (Thanksgiving 2026 pause lifted)
 
 
 def holiday_pause_end(campaign, now_utc: datetime) -> datetime | None:
