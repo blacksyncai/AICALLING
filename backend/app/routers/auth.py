@@ -70,6 +70,7 @@ def org_to_dict(o: Organization) -> dict:
         "onboarding": o.onboarding or None,
         "lead_credits": o.lead_credits_balance or 0,
         "lead_credits_unlimited": o.lead_credits_unlimited is True,
+        "max_dials_per_contact": o.max_dials_per_contact,
         "created_at": o.created_at.isoformat() if o.created_at else None,
     }
 

@@ -2380,8 +2380,8 @@ class BoldTrail(Provider):
 _KV_STATUS = {0: "New", 1: "Client", 2: "Closed", 3: "Sphere", 4: "Active", 5: "Contract", 6: "Archived", 7: "Prospect"}
 
 
-_LOFTY_OUTCOME = {"voicemail": "VoiceMessage", "no_answer": "NoAnswer", "failed": "NoAnswer",
-                  "wrong_number": "BadNumber", "do_not_call": "DNCContact"}
+_LOFTY_OUTCOME = {"voicemail": "VoiceMessage", "no_answer": "NoAnswer", "failed": "BadNumber",
+                  "disconnected": "BadNumber", "wrong_number": "BadNumber", "do_not_call": "DNCContact"}
 
 
 class Lofty(Provider):
@@ -2471,7 +2471,7 @@ class Lofty(Provider):
             "leadId": int(external_id), "logType": "logCall", "content": call.note()[:5000],
             "leadPhoneNumber": _digits10(call.phone) or call.phone,
             "callingOutcome": "Talked" if call.connected else _LOFTY_OUTCOME.get(call.outcome or "", "NoAnswer"),
-            "outboundOrInbound": "outbound", "isPin": False})
+            "outboundOrInbound": "inbound" if call.direction == "inbound" else "outbound", "isPin": False})
 
     async def list_contacts(self, http, config, limit=500, since=None, filters=None):
         out: list[Contact] = []
@@ -2515,15 +2515,20 @@ class Lofty(Provider):
             deal_stage=c.stage, status=c.stage, source=r.get("source") or "",
             deal_open=not c.dnc and (c.stage or "").lower() not in ("trash", "closed", "dead", "lost"),
             # Lofty's list gives no stage-entry timestamp, so "stuck" is never fabricated from lastUpdateTime.
-            tags=c.tags, dnc=c.dnc)
+            tags=c.tags, dnc=c.dnc, extra={"phones": [str(p) for p in r.get("phones") or [] if p]})
 
     async def _activities(self, http, lead_id: str) -> list[dict]:
         page = await http.request("GET", f"/v2.0/leads/{int(lead_id)}/activities")
         return (page or {}).get("activities") or [] if isinstance(page, dict) else []
 
     def _apply_activities(self, s, acts: list[dict]) -> None:
-        calls = [a for a in acts if "call" in str(a.get("communicationType") or a.get("channel") or "").lower()]
-        outbound = [a for a in calls if str(a.get("direction") or "outbound").lower().startswith("out")]
+        def kind(a):  # timeline items name their type differently (logged calls, dialer calls, texts, emails)
+            return " ".join(str(a.get(k) or "") for k in ("communicationType", "channel", "type", "activityType",
+                                                          "logType")).lower()
+
+        calls = [a for a in acts if "call" in kind(a)]
+        outbound = [a for a in calls if str(a.get("direction") or a.get("outboundOrInbound") or "outbound")
+                    .lower().startswith("out")]
         connected = [a for a in outbound if str(a.get("callingOutcome") or "").lower() in self._TALKED]
         last = max(outbound, key=lambda a: str(a.get("activityTime") or "")) if outbound else None
         s.calls, s.connected_calls, s.calls_known = len(outbound), len(connected), True

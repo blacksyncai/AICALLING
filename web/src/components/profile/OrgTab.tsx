@@ -9,6 +9,7 @@ import { fetcher, patch } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import type { OrgDetail } from "@/lib/types";
 import { formatDateTime } from "@/lib/utils";
+import { CallingLimitsCard } from "./CallingLimitsCard";
 import { FeaturesCard } from "./FeaturesCard";
 import { CopyButton, ROLE_TONE } from "./shared";
 
@@ -139,6 +140,7 @@ export function OrgTab() {
           )}
         </form>
       </Card>
+      <CallingLimitsCard canManage={data.can_manage} />
       <FeaturesCard canManage={data.can_manage} />
 
       <Card>

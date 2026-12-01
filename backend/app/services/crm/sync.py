@@ -256,6 +256,9 @@ async def save_contacts(db, conn: CrmConnection, contacts: list[Contact], tag: s
         db.add(lead)
         existing[phone] = lead
         created.append(lead)
+    from app.services import suppression
+
+    await suppression.mark_imported(db, conn.org_id, created)  # do-not-call anywhere in the account stays so
     await db.flush()
     return created, updated
 

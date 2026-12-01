@@ -154,14 +154,15 @@ async def scan(key: str, ctx: ManagerDep, db: DbDep, quick: bool = False, depth:
                                            cursor=previous.result.get("next") if previous else None, state=state)
     except CrmError as exc:
         raise HTTPException(status_code=400, detail=f"Couldn't scan {p.name}: {exc}") from exc
-    # Skip anyone already on BlackSync's do-not-call list.
-    dnc = {normalize_phone(x) for x in (await db.execute(select(Lead.phone).where(
-        Lead.org_id == ctx.org.id, Lead.do_not_call.is_(True)))).scalars()}
+    # Skip anyone whose number is do-not-call anywhere in the account (any contact, any number, any past request).
+    from app.services import suppression
+
+    dnc = await suppression.suppressed(db, ctx.org.id, [s.phone for s in signals])
     for s in signals:
         if normalize_phone(s.phone) in dnc:
             s.dnc = True
-    if contacts_only:
-        await radar_history.enrich(db, ctx.org.id, key, signals)
+    # BlackSync's own calls count on every scan, so contacts it already called never show as "never contacted".
+    await radar_history.enrich(db, ctx.org.id, key, signals)
     batch = radar_history.build(signals)
     result = radar.merge(previous.result, batch) if previous else batch
     result.update(quick=depth == "quick", depth=depth, next=state.get("next"),

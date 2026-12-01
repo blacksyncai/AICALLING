@@ -12,41 +12,68 @@ def aware(value):
 
 
 async def enrich(db, org_id, provider, signals):
-    ids = {s.external_id for s in signals}
-    if not ids:
+    """Merge BlackSync's own call history into CRM contacts, matched by phone number (not only by a saved CRM link):
+    contacts imported from a CSV or another source are the same people the CRM has, and calls to them count.
+    Counts are merged with the CRM's (max, not sum), since calls BlackSync logged to the CRM appear in both."""
+    if not signals:
         return
-    leads = (await db.execute(select(Lead.id, Lead.phone, Lead.crm_refs).where(
-        Lead.org_id == org_id, Lead.crm_refs[provider].as_string().in_(ids)))).all()
-    by_key = {(s.external_id, normalize_phone(s.phone)): s for s in signals}
-    mapped = {lead.id: by_key[(str(lead.crm_refs[provider]), normalize_phone(lead.phone))]
-              for lead in leads if (str(lead.crm_refs[provider]), normalize_phone(lead.phone)) in by_key}
-    if not mapped:
+    by_phone: dict[str, list] = {}
+    for s in signals:
+        for n in {normalize_phone(s.phone), *(normalize_phone(x) for x in s.extra.get("phones", []) or [])}:
+            if n:
+                by_phone.setdefault(n, []).append(s)
+    if not by_phone:
         return
-    rows = (await db.execute(select(CallLog.lead_id, CallLog.call_type, CallLog.outcome,
-        CallLog.started_at, CallLog.duration_seconds, CallLog.to_phone, CallLog.from_phone).where(
-        CallLog.org_id == org_id, CallLog.lead_id.in_(mapped), CallLog.status.in_(("completed", "failed", "no_answer")),
-        CallLog.call_type.in_(("outbound", "inbound"))).order_by(CallLog.started_at))).all()
+    nums = list(by_phone)
+    rows = []
+    for i in range(0, len(nums), 500):
+        chunk = nums[i:i + 500]
+        rows += (await db.execute(select(CallLog.call_type, CallLog.outcome, CallLog.started_at,
+            CallLog.duration_seconds, CallLog.to_phone, CallLog.from_phone, CallLog.status).where(
+            CallLog.org_id == org_id, CallLog.call_type.in_(("outbound", "inbound")),
+            CallLog.status.in_(("completed", "failed", "no_answer")),
+            ((CallLog.call_type == "outbound") & CallLog.to_phone.in_(chunk))
+            | ((CallLog.call_type == "inbound") & CallLog.from_phone.in_(chunk)))
+            .order_by(CallLog.started_at))).all()
+    stats: dict[int, dict] = {}
     for call in rows:
-        s = mapped[call.lead_id]
-        phone = call.from_phone if call.call_type == "inbound" else call.to_phone
+        phone = normalize_phone(call.from_phone if call.call_type == "inbound" else call.to_phone)
         when = aware(call.started_at)
-        if not when or normalize_phone(phone) != normalize_phone(s.phone):
+        if not when:
             continue
-        if call.outcome == "do_not_call":
-            s.dnc = True
         connected = (call.duration_seconds or 0) > 0 and call.outcome not in (
             "voicemail", "screened", "no_answer", "failed", "wrong_number")
+        for s in by_phone.get(phone, []):
+            st = stats.setdefault(id(s), {"s": s, "calls": 0, "connected": 0, "last_call": None, "result": "",
+                                          "last_in": None, "last": None, "dnc": False})
+            st["last"] = max(filter(None, [st["last"], when]))
+            if call.outcome == "do_not_call":
+                st["dnc"] = True
+            if call.call_type == "outbound" and call.status != "failed":  # a carrier failure never rang them
+                st["calls"] += 1
+                st["last_call"], st["result"] = when, call.outcome or ""
+            elif call.call_type == "inbound" and connected:
+                st["last_in"] = when
+            if connected:
+                st["connected"] += 1
+    for st in stats.values():
+        s = st["s"]
         s.extra["blacksync_history"] = True
-        s.last_activity_at = max(filter(None, [s.last_activity_at, when]))
-        if call.call_type == "outbound":
+        s.extra["blacksync_calls"] = st["calls"]
+        if st["dnc"]:
+            s.dnc = True
+        s.last_activity_at = max(filter(None, [s.last_activity_at, st["last"]]), default=None)
+        if st["calls"]:
             if s.contacted is False:
-                s.contacted = None  # Saved attempts supersede a stale CRM untouched flag.
-            s.calls += 1
-            s.last_call_at, s.last_call_result = when, call.outcome or ""
-        elif connected:
-            s.last_inbound_at, s.inbound_kind = when, "Called your BlackSync agent"
-        if connected:
-            s.connected_calls += 1
+                s.contacted = None  # BlackSync's attempts supersede a stale CRM "not contacted" flag
+            s.calls = max(s.calls if s.calls_known else 0, st["calls"])
+            s.calls_known = True
+            if not s.last_call_at or st["last_call"] > s.last_call_at:
+                s.last_call_at, s.last_call_result = st["last_call"], st["result"]
+        if st["last_in"] and (not s.last_inbound_at or st["last_in"] > s.last_inbound_at):
+            s.last_inbound_at, s.inbound_kind = st["last_in"], "Called your BlackSync agent"
+        if st["connected"]:
+            s.connected_calls = max(s.connected_calls, st["connected"])
             s.contacted = True
 
 

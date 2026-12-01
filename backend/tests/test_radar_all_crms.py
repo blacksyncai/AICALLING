@@ -13,11 +13,11 @@ class FutureCRM(Provider):
 
     async def list_contacts(self, http, config, limit=500, since=None, filters=None):
         assert limit == 500
-        return [Contact(external_id="a", name="Available", phone="4155550101"),
+        return [Contact(external_id="a", name="Available", phone="4155558401"),
                 Contact(external_id="b", name="Suppressed", phone="4155550102", tags=["DNC"]),
                 Contact(external_id="c", name="Local DNC", phone="4155550103"),
                 Contact(external_id="d", name="Missing phone"),
-                Contact(external_id="a", name="Duplicate", phone="+14155550101")]
+                Contact(external_id="a", name="Duplicate", phone="+14155558401")]
 
 
 def test_new_contact_adapter_inherits_radar_without_scan_flag():

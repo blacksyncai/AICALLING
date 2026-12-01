@@ -50,6 +50,8 @@ class Organization(Base):
     # Lead-lookup credits — separate from calling credits. 1 credit = 1 property owner found.
     lead_credits_balance: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
     lead_credits_unlimited: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    # Most outbound dials one contact can get, across every campaign and all of its numbers (None = no cap).
+    max_dials_per_contact: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Fraction of a calling credit (thousandths) carried to the next call, so per-second billing adds up exactly.
     credit_carry_milli: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
     # Lead-lookup prepaid balance in cents (restricted to lead data; separate from calling credits).

@@ -326,6 +326,9 @@ async def import_contacts(body: ContactImport, ctx: CtxDep, db: DbDep):
                     intent_source="csv", status="new", tags=tags, **row)
         db.add(lead)
         created.append(lead)
+    from app.services import suppression
+
+    await suppression.mark_imported(db, ctx.org.id, created)  # numbers already do-not-call in the account stay so
     if campaign:
         campaign.total_targets = (campaign.total_targets or 0) + len(created)
     await db.commit()

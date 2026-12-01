@@ -47,6 +47,8 @@ class OrgUpdate(BaseModel):
     name: str | None = None
     # IANA time zone for reports, e.g. "America/Chicago".
     timezone: str | None = None
+    # Most calls one contact can get across all campaigns and numbers; 0 clears the cap.
+    max_dials_per_contact: int | None = None
 
 
 class InviteCreate(BaseModel):
@@ -187,6 +189,10 @@ async def rename_org(body: OrgUpdate, ctx: ManagerDep, db: DbDep):
         if not is_valid_timezone(tz):
             raise HTTPException(status_code=400, detail="Pick a time zone from the list (e.g. America/New_York).")
         org.timezone = tz
+    if body.max_dials_per_contact is not None:
+        if not 0 <= body.max_dials_per_contact <= 100:
+            raise HTTPException(status_code=400, detail="Pick a limit between 1 and 100 calls (or 0 for no limit).")
+        org.max_dials_per_contact = body.max_dials_per_contact or None
     await db.commit()
     return org_to_dict(org)
 

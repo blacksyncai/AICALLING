@@ -380,6 +380,14 @@ class CallService:
             except Exception as exc:
                 log.info("crm_context_failed", error=str(exc))
         phone = validate_e164(to_phone or (lead.phone if lead else ""))
+        from app.services import suppression
+
+        dnc_org = (agent.org_id if agent else None) or (lead.org_id if lead else None)
+        if dnc_org and await suppression.suppressed(db, dnc_org, [phone]):
+            if lead is not None:
+                lead.do_not_call = True
+                await db.commit()
+            raise CallSetupError("This number asked not to be called (do-not-call), so it isn't dialed from any campaign.")
         campaign_id = campaign_id or (lead.campaign_id if lead else None)
 
         if agent is None and campaign_id:
@@ -612,6 +620,13 @@ class CallService:
                 lead_values["do_not_call"] = True  # the contact asked not to be called again
             await db.execute(update(Lead).where(Lead.id == call_log.lead_id).values(**lead_values))
             await _mark_number(db, call_log.lead_id, call_log.to_phone, outcome)
+
+        if outcome == "do_not_call" and call_log.org_id:
+            from app.services import suppression
+
+            # The number, not just this contact: every contact with it, in every campaign, stops being dialed.
+            await suppression.suppress_number(db, call_log.org_id, call_log.from_phone if call_log.call_type == "inbound"
+                                              else call_log.to_phone)
 
         if call_log.call_type == "inbound":
             # A callback where the person talked to us: none of the account's campaigns redials that number.
@@ -916,6 +931,11 @@ async def _analyze(call_log_id: str, force: bool = False) -> None:
             lead = await db.get(Lead, call_log.lead_id)
             if lead:
                 lead.do_not_call = True
+        if call_log.outcome == "do_not_call" and call_log.org_id:
+            from app.services import suppression
+
+            await suppression.suppress_number(db, call_log.org_id, call_log.from_phone if call_log.call_type == "inbound"
+                                              else call_log.to_phone)
         # Save evidence and enqueue durable Radar work in the same analysis transaction.
         from app.services.crm.automations import on_analyzed_call
         await db.flush()

@@ -1215,6 +1215,23 @@ async def _process_call_queue(campaign_id: str) -> None:
                     blocked, free_at = _pacing_blocked(campaign_id) if per_number else (frozenset(), None)
                     # Read by the caller-ID pick during this dispatch (this dialer task only); reset every call.
                     number_health.pacing_blocked.set(blocked)
+                    from app.models.account import Organization
+                    from app.services import suppression
+
+                    blocked_by = await suppression.dial_block(db, await db.get(Organization, campaign.org_id), lead, number)
+                    if blocked_by:
+                        # Do-not-call somewhere in the account, or out of calls under the account's per-contact cap:
+                        # this contact is done in every campaign (no dial, no retry).
+                        if blocked_by == "cap":
+                            lead.attempts = max(lead.attempts or 0, calling_rules(campaign)["max_attempts"])
+                            lead.next_attempt_at = None
+                            for p in (lead.phones or []):
+                                if isinstance(p, dict):
+                                    p["round"] = lead_phones.rounds(campaign)
+                            lead.phones = [dict(p) for p in (lead.phones or [])] or lead.phones
+                        log.info("dial_blocked", campaign_id=campaign_id, lead_id=str(lead.id), reason=blocked_by)
+                        await db.commit()
+                        continue
                     try:
                         _record_attempt(lead, campaign, now, number)
                         call_log = await outbound_call_service.dispatch_call(lead, db, to_phone=number)
