@@ -320,3 +320,60 @@ async def connect_lions_gate_form() -> None:
         await db.commit()
         LIONS_GATE_FORM_RESULT.update(status="created", label=label)
         log.info("lions_gate_form_connected", label=label)
+
+
+LIONS_GATE_START_SMALL: dict = {}
+_LG_KEEP = {"00828c0d-42b7-492e-952e-5cfea38b75da": "A · Zane", "ea5e8c13-7a53-4072-b8ba-5934ef06bfa9": "B · Marissa"}
+_LG_DELETE = ("d2d02e48-4751-44c0-8f0e-7d74d28b6331", "2701ede9-20a3-4e10-bb9f-89c157d22c28")
+
+
+async def lions_gate_start_small(per_agent: int = 50) -> None:
+    """Start Lions Gate slow: 50 leads on agent A, 50 on agent B; the other draft campaigns go.
+
+    Leads taken out stay in her contacts (just not in a campaign), so batches can be added later.
+    Only touches drafts nobody has dialed, so it is a no-op once calling starts.
+    """
+    from sqlalchemy import func, select, update
+
+    from app.database import AsyncSessionLocal
+    from app.models.campaign import Campaign
+    from app.models.lead import Lead
+    from app.services.inbound import deactivate
+
+    org_id = uuid.UUID(LIONS_GATE_ORG)
+    async with AsyncSessionLocal() as db:
+        out: dict = {}
+        for cid in _LG_DELETE:
+            camp = await db.get(Campaign, uuid.UUID(cid))
+            if not camp or camp.org_id != org_id:
+                out[cid[:8]] = "gone"
+                continue
+            if camp.status != "draft":
+                out[cid[:8]] = f"kept ({camp.status})"
+                continue
+            await db.execute(update(Lead).where(Lead.campaign_id == camp.id).values(campaign_id=None))
+            await deactivate(db, camp)
+            await db.delete(camp)
+            out[cid[:8]] = f"deleted {camp.name}"
+        for cid, label in _LG_KEEP.items():
+            camp = await db.get(Campaign, uuid.UUID(cid))
+            if not camp or camp.org_id != org_id or camp.status != "draft":
+                out[label] = "skipped"
+                continue
+            ids = (await db.execute(select(Lead.id).where(Lead.campaign_id == camp.id)
+                                    .order_by(Lead.created_at, Lead.id))).scalars().all()
+            dialed = (await db.execute(select(func.count()).select_from(Lead).where(
+                Lead.campaign_id == camp.id, Lead.status != "new"))).scalar_one()
+            if dialed:
+                out[label] = f"skipped ({dialed} already called)"
+                continue
+            extra = ids[per_agent:]
+            if extra:
+                await db.execute(update(Lead).where(Lead.id.in_(extra)).values(campaign_id=None))
+            camp.name = f"Dec 3 Expired Listings | {label} · first {per_agent}"
+            camp.description = (f"Expired listings from Oksana's December 2 export. Starting slow: {per_agent} leads "
+                                "per agent; more get added gradually.")
+            out[label] = f"{min(len(ids), per_agent)} leads ({len(extra)} moved out)"
+        await db.commit()
+        LIONS_GATE_START_SMALL.update(status="done", result=out)
+        log.info("lions_gate_start_small", result=out)
