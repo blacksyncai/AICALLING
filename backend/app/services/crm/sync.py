@@ -140,6 +140,8 @@ async def push_call_to(db, conn: CrmConnection, data: dict, *, raise_errors: boo
         call.url = ""
     contact = data.get("contact") or {}
     lead = await db.get(Lead, uuid.UUID(contact["id"])) if contact.get("id") else None
+    if conn.provider == "hubspot_form":
+        await _full_record(db, conn, call, lead, contact, data)
     c = Contact(name=contact.get("name") or "", phone=contact.get("phone") or call.phone,
                 email=contact.get("email") or data.get("prospect_email") or "", company=contact.get("company") or "")
     try:
@@ -179,6 +181,25 @@ async def push_call_to(db, conn: CrmConnection, data: dict, *, raise_errors: boo
                       call_id=uuid.UUID(call.call_id) if call.call_id else None)
         if raise_errors:
             raise
+
+
+async def _full_record(db, conn: CrmConnection, call: CallInfo, lead: Lead | None, contact: dict, data: dict) -> None:
+    """Contact fields and the meeting's start, for integrations that submit the whole record (HubSpot form)."""
+    from app.services import meeting_time
+
+    custom = {k: v for k, v in ((lead.custom_fields or {}) if lead else {}).items() if isinstance(v, (str, int, float))}
+    call.contact = {**{k: str(v) for k, v in custom.items()}, "name": (lead.name if lead else contact.get("name")) or "",
+                    "email": (lead.email if lead else contact.get("email")) or data.get("prospect_email") or "",
+                    "phone": (lead.phone if lead else contact.get("phone")) or call.phone}
+    if call.meeting_time:
+        org = await db.get(Organization, conn.org_id)
+        booked = data.get("ended_at") or call.started_at
+        if isinstance(booked, str):
+            try:
+                booked = dt.datetime.fromisoformat(booked.replace("Z", "+00:00"))
+            except ValueError:
+                booked = None
+        call.meeting_start = meeting_time.parse(call.meeting_time, booked, (org.timezone if org else None))
 
 
 async def _move_stage(db, conn: CrmConnection, p: Provider, http, ref: str, call: CallInfo, c: Contact) -> str | None:

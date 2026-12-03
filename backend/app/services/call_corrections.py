@@ -274,3 +274,49 @@ async def email_helcim_status(org_id: str) -> bool:
     commit = (os.environ.get("RAILWAY_GIT_COMMIT_SHA") or "local")[:7]
     return await send_email(settings.support_notify_email, f"Helcim subscription: {org.name}", body,
                             kind="admin_report", idempotency_key=f"helcim-{org_id[:8]}-{commit}")
+
+
+LIONS_GATE_ORG = "d0ce0a2b-bc1d-4146-bf01-ba2e618f808e"
+LIONS_GATE_FORM = "https://41dfzc.share-na2.hsforms.com/24Sl1fn8aSEOkSX2icWi-Pw"
+LIONS_GATE_FORM_RESULT: dict = {}
+
+
+async def connect_lions_gate_form() -> None:
+    """Oksana (Lions Gate) wants calls pushed to her HubSpot form, not through CRM access. Connect it once.
+
+    Only reads the form's definition to verify it; nothing is submitted until a real call qualifies.
+    """
+    from sqlalchemy import select
+
+    from app.database import AsyncSessionLocal
+    from app.models.account import Organization
+    from app.models.crm import CrmConnection
+    from app.services import secret_store
+    from app.services.crm import sync
+    from app.services.crm.providers import PROVIDERS
+
+    org_id = uuid.UUID(LIONS_GATE_ORG)
+    async with AsyncSessionLocal() as db:
+        if not await db.get(Organization, org_id):
+            LIONS_GATE_FORM_RESULT.update(status="no_account")
+            return
+        conn = (await db.execute(select(CrmConnection).where(
+            CrmConnection.org_id == org_id, CrmConnection.provider == "hubspot_form"))).scalar_one_or_none()
+        if conn:
+            LIONS_GATE_FORM_RESULT.update(status="exists", label=conn.account_label, connection_status=conn.status,
+                                          settings={k: conn.settings.get(k) for k in ("log_calls", "only_outcomes")}
+                                          if conn.settings else None)
+            return
+        p = PROVIDERS["hubspot_form"]
+        label = await p.verify(p.native_http(LIONS_GATE_FORM, {}), {})
+        conn = CrmConnection(org_id=org_id, provider="hubspot_form", method="api_key", config={},
+                             account_label=label[:255], secret_enc=secret_store.encrypt_value(LIONS_GATE_FORM),
+                             settings={**sync.defaults(), "create_contacts": True,
+                                       # Leads worth her follow-up, not every dial (each submission is a HubSpot contact).
+                                       "only_outcomes": ["meeting_booked", "interested", "callback", "transferred"]})
+        db.add(conn)
+        await db.flush()
+        await sync.add_log(db, conn, "test", "ok", f"Connected to HubSpot form ({label}).")
+        await db.commit()
+        LIONS_GATE_FORM_RESULT.update(status="created", label=label)
+        log.info("lions_gate_form_connected", label=label)

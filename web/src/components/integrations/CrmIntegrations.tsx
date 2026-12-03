@@ -99,13 +99,13 @@ export interface Activity {
 const BRAND: Record<string, string> = {
   followupboss: "bg-[#1f6feb]", close: "bg-[#2f3e4e]", hubspot: "bg-[#ff7a59]", highlevel: "bg-[#188bf6]",
   pipedrive: "bg-[#1a1a1a]", salesforce: "bg-[#00a1e0]", zoho: "bg-[#e42527]", attio: "bg-[#0f0f0f]",
-  google_sheets: "bg-[#0f9d58]", slack: "bg-[#4a154b]",
+  google_sheets: "bg-[#0f9d58]", slack: "bg-[#4a154b]", hubspot_form: "bg-[#ff7a59]",
 };
 
 const DOMAIN: Record<string, string> = {
   followupboss: "followupboss.com", close: "close.com", hubspot: "hubspot.com", highlevel: "gohighlevel.com",
   pipedrive: "pipedrive.com", salesforce: "salesforce.com", zoho: "zoho.com", attio: "attio.com",
-  google_sheets: "sheets.google.com", slack: "slack.com", boldtrail: "kvcore.com", lofty: "lofty.com",
+  google_sheets: "sheets.google.com", slack: "slack.com", hubspot_form: "hubspot.com", boldtrail: "kvcore.com", lofty: "lofty.com",
   sierra: "sierrainteractive.com", oracle_sales: "oracle.com", realgeeks: "realgeeks.com", boomtown: "boomtownroi.com", brivity: "brivity.com", apollo: "apollo.io", rechat: "rechat.com", totalexpert: "totalexpert.com", cloze: "cloze.com",
 };
 

@@ -55,6 +55,10 @@ class CallInfo:
     direction: str = "outbound"
     transcript: str = ""
     response_analysis: dict = field(default_factory=dict)
+    # The contact's saved details (name, email, phone, custom fields like property_address) and the
+    # booked meeting's start as an aware datetime. Filled for integrations that need the whole record.
+    contact: dict = field(default_factory=dict)
+    meeting_start: dt.datetime | None = None
 
     @property
     def routing_outcome(self):
@@ -2236,6 +2240,172 @@ class Slack(Provider):
         return []
 
 
+# ── HubSpot form (Forms API submission, no CRM access) ───────────────────────
+
+
+def parse_hubspot_form_link(raw: str) -> tuple[str, str, str]:
+    """(portal id, form guid, region) from a share link, an embed snippet or "portalId/formGuid"."""
+    import base64
+    import uuid as _uuid
+    from urllib.parse import urlparse
+
+    raw = (raw or "").strip()
+    pair = re.search(r"(\d{3,12})\s*[/,: ]\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", raw, re.I)
+    if pair:
+        region = "eu1" if "eu1" in raw else "na1"
+        return pair.group(1), pair.group(2).lower(), region
+    url = urlparse(raw if "://" in raw else "https://" + raw)
+    host = (url.hostname or "").lower()
+    token = url.path.strip("/").split("/")[0] if url.path else ""
+    if not host.endswith("hsforms.com") or len(token) < 23:
+        raise CrmError("Paste the form's share link (…hsforms.com/…) or “portalId/formGuid”.")
+    try:
+        guid = str(_uuid.UUID(bytes=base64.urlsafe_b64decode(token[1:23] + "==")))
+    except (ValueError, TypeError) as exc:
+        raise CrmError("That form link doesn't look right. Copy the share link from HubSpot again.") from exc
+    sub = host.split(".")[0]
+    if host.count(".") >= 3 and sub not in ("share", "www"):
+        portal = str(int(sub, 36))          # 41dfzc.share-na2.hsforms.com
+    elif token[23:]:
+        portal = str(int(token[23:], 36))   # share.hsforms.com/1<guid><portal>
+    else:
+        raise CrmError("Couldn't read the HubSpot account from that link. Paste “portalId/formGuid” instead.")
+    return portal, guid, "eu1" if "eu1" in host else ("na2" if "na2" in host else "na1")
+
+
+_FORM_DEFS: dict[str, tuple[float, dict]] = {}
+_IN_PERSON = re.compile(r"in[- ]person|at the (property|house|home)|walk[- ]?through|meet (you )?(there|at)", re.I)
+
+
+class HubSpotForm(Provider):
+    """Submits each qualifying call to a HubSpot form, for accounts that won't share CRM access."""
+
+    key, name = "hubspot_form", "HubSpot form"
+    category = "notify"
+    description = "Submit each call to a HubSpot form: contact, property, appointment, summary and transcript. No CRM access needed."
+    auth_fields = [AuthField("api_key", "Form share link", placeholder="https://…share.hsforms.com/2…",
+                             help="HubSpot → Marketing → Forms → your form → Share → copy the link.")]
+    can_import = False
+    can_new_leads = False
+
+    def native_http(self, secret, config):
+        parse_hubspot_form_link(secret)
+        http = NativeHttp("")
+        http.form_link = secret
+        return http
+
+    @staticmethod
+    def _ids(http) -> tuple[str, str, str]:
+        return parse_hubspot_form_link(getattr(http, "form_link", ""))
+
+    async def definition(self, http) -> dict:
+        """{name: {label, type, required, options}} for the form's live fields (cached 10 minutes)."""
+        import time
+
+        portal, guid, region = self._ids(http)
+        hit = _FORM_DEFS.get(guid)
+        if hit and time.monotonic() - hit[0] < 600:
+            return hit[1]
+        host = "forms.hsforms.com" if region == "na1" else f"forms-{region}.hsforms.com"
+        res = await http.request("GET", f"https://{host}/embed/v4/render-definition/{portal}/{guid}")
+        fields: dict[str, dict] = {}
+
+        def walk(m):
+            if isinstance(m, dict):
+                ref = m.get("propertyReference") or ""
+                if ref.startswith("0-1/"):
+                    fields[ref[4:]] = {"label": m.get("label") or ref[4:], "type": m.get("type"),
+                                       "required": bool(m.get("required")),
+                                       "options": [o.get("value") for o in m.get("options") or [] if o.get("value")],
+                                       "values": m.get("values") or []}
+                for v in m.values():
+                    walk(v)
+            elif isinstance(m, list):
+                for v in m:
+                    walk(v)
+
+        walk((res or {}).get("form") or {})
+        if not fields:
+            raise CrmError("HubSpot didn't return that form's fields. Check the link and that the form is published.")
+        _FORM_DEFS[guid] = (time.monotonic(), fields)
+        return fields
+
+    async def verify(self, http, config):
+        portal, _guid, _r = self._ids(http)
+        fields = await self.definition(http)
+        return f"HubSpot form · account {portal} · {len(fields)} fields"
+
+    async def find_or_create(self, http, config, c, create):
+        return "form"
+
+    @staticmethod
+    def values(call: CallInfo, fields: dict) -> dict[str, str]:
+        """The form's field values for one call. Only fields the form has; dropdowns only with a listed option."""
+        c, x = call.contact or {}, call.extracted or {}
+        full = (c.get("full_name") or c.get("name") or "").strip()
+        first, last = split_name(full)
+        if c.get("first_name"):
+            first = c["first_name"]
+        if c.get("last_name"):
+            last = c["last_name"]
+        address = c.get("property_address") or x.get("property_address") or x.get("address") or ""
+        city = c.get("property_city") or ""
+        if address and city and city.lower() not in address.lower():
+            address = f"{address}, {city}"
+        review = call.response_analysis or {}
+        start = call.meeting_start
+        talk = " ".join(str(v) for v in (call.meeting_time, call.summary, x.get("meeting_type"), x.get("appointment_type")) if v)
+        out = {
+            "firstname": first or "Unknown", "lastname": last or "-",
+            "email": c.get("email") or "", "phone": normalize_phone(c.get("phone") or call.phone) or "",
+            "bsync_phone": normalize_phone(c.get("phone") or call.phone) or call.phone,
+            "bsync_property_address": address or "Not provided",
+            "bsync_call_result": call.outcome_label,
+            "bsync_next_step": (review.get("next_action") or "").replace("_", " ") if review.get("version") == 1 else "",
+            "bsync_call_summary": call.summary, "bsync_call_transcript": (call.transcript or "")[:60000],
+            "bsync_call_link": call.url,
+        }
+        if call.outcome == "meeting_booked" or start:
+            out["bsync_appointment_type"] = "In-Person" if _IN_PERSON.search(talk) else "Phone Call"
+            if start:
+                day = dt.datetime(start.year, start.month, start.day, tzinfo=UTC)
+                out["bsync_appointment_date__time"] = str(int(day.timestamp() * 1000))
+                out["bsync_appointment_time"] = start.strftime("%I:%M %p").lstrip("0") + (f" {start.tzname()}" if start.tzname() else "")
+            elif call.meeting_time:
+                out["bsync_appointment_time"] = call.meeting_time
+            out["bsync_appointment_notes"] = "\n".join(v for v in (call.meeting_time and f"Agreed: {call.meeting_time}",
+                                                                   call.meeting_link, call.summary) if v)
+        # Dropdowns from the contact's fields when a value matches the form's options exactly.
+        guesses = {"lead_type": [c.get("lead_type"), x.get("lead_type")],
+                   "lead_source": [c.get("lead_source"), c.get("listing_status"), x.get("lead_source")]}
+        for name, vals in guesses.items():
+            opts = {o.lower(): o for o in (fields.get(name) or {}).get("options") or []}
+            hit = next((opts[str(v).strip().lower()] for v in vals if v and str(v).strip().lower() in opts), None)
+            if hit:
+                out[name] = hit
+        for name, f in fields.items():  # hidden fields keep their fixed value (e.g. lead_source_vendor = BSync)
+            if f.get("type") == "hidden" and f.get("values"):
+                out[name] = str(f["values"][0])
+        return {k: str(v) for k, v in out.items() if k in fields and v not in (None, "")}
+
+    async def log_call(self, http, config, external_id, call):
+        if call.outcome == "do_not_call":
+            return  # a form submission would add them as a lead
+        portal, guid, region = self._ids(http)
+        fields = await self.definition(http)
+        vals = self.values(call, fields)
+        missing = [f["label"] for n, f in fields.items() if f["required"] and n not in vals]
+        if missing:
+            raise CrmError("Missing required form fields: " + ", ".join(missing))
+        api = "api-eu1.hsforms.com" if region == "eu1" else "api.hsforms.com"
+        body = {"fields": [{"objectTypeId": "0-1", "name": k, "value": v} for k, v in vals.items()],
+                "context": {"pageName": "BlackSync AI call", **({"pageUri": call.url} if call.url else {})}}
+        await http.request("POST", f"https://{api}/submissions/v3/integration/submit/{portal}/{guid}", json=body)
+
+    async def list_contacts(self, http, config, limit=500, since=None, filters=None):
+        return []
+
+
 # ── Google Sheets (OAuth via Nango) ───────────────────────────────────────────
 
 
@@ -3703,7 +3873,7 @@ class BlackSyncCloud(Provider):
 
 PROVIDERS: dict[str, Provider] = {p.key: p for p in (
     BlackSyncCloud(), FollowUpBoss(), Close(), HubSpot(), HighLevel(), Pipedrive(), Salesforce(), ZohoCrm(), Attio(),
-    BoldTrail(), Lofty(), SierraInteractive(), OracleSales(), RealGeeks(), Brivity(), Apollo(), Rechat(), BoomTown(), TotalExpert(), Cloze(), GoogleSheets(), Slack(),
+    BoldTrail(), Lofty(), SierraInteractive(), OracleSales(), RealGeeks(), Brivity(), Apollo(), Rechat(), BoomTown(), TotalExpert(), Cloze(), GoogleSheets(), Slack(), HubSpotForm(),
 )}
 
 
