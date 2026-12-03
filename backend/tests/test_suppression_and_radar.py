@@ -145,3 +145,31 @@ def test_lofty_reads_logged_calls_and_logs_direction():
         {"communicationType": "Text", "direction": "inbound", "activityTime": "2026-11-22T10:00:00Z"}])
     assert s.calls == 2 and s.connected_calls == 1 and s.inbound_kind == "Texted you"
     assert _LOFTY_OUTCOME["failed"] == "BadNumber"  # a carrier failure isn't logged as "no answer"
+
+
+def test_test_call_to_a_do_not_call_number_needs_an_override_that_is_logged(client, make_client, monkeypatch):
+    """Your own number got marked do-not-call: the test call asks first, then goes out as the business's decision."""
+    from app.config import settings
+    from app.services import outbound_call
+    from tests.test_phone_numbers import _FakeLK
+
+    org, owner = _account(client, make_client, "DNC Override Co", credits=50)
+    org_id = uuid.UUID(org["id"])
+    _run(_setup(org_id))
+    monkeypatch.setattr(outbound_call, "_lk", lambda: _FakeLK([]))
+    monkeypatch.setattr(settings, "livekit_sip_outbound_trunk_id", "ST_test")
+    agent = owner.post("/api/agents/", json={"template": "sales_sdr"}).json()
+
+    r = owner.post(f"/api/agents/{agent['id']}/phone-call", json={"to_phone": "+12055550101"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "do_not_call"
+    assert "your business's decision" in r.json()["detail"]["override"]
+
+    r = owner.post(f"/api/agents/{agent['id']}/phone-call", json={"to_phone": "+12055550101", "override_dnc": True})
+    assert r.status_code == 200, r.text
+    record = owner.get(f"/api/calls/{r.json()['call_id']}").json()["dnc_override"]
+    assert record["decision"] == "business" and record["number"] == "+12055550101" and record["user_id"]
+
+    async def still_blocked():
+        async with AsyncSessionLocal() as db:  # the number stays do-not-call for everything else
+            assert await suppression.suppressed(db, org_id, ["+12055550101"]) == {"+12055550101"}
+    _run(still_blocked())

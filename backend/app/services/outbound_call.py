@@ -47,6 +47,10 @@ class CallSetupError(RuntimeError):
     """Raised when a call can't be placed because something isn't configured."""
 
 
+class DoNotCallBlocked(CallSetupError):
+    """The number is do-not-call. A one-off manual call can still go out when the business overrides it."""
+
+
 class CampaignScheduleClosed(CallSetupError):
     """Campaign-linked calls must obey the saved campaign timezone and window."""
 
@@ -339,14 +343,17 @@ class CallService:
 
     async def dispatch_call(self, lead: Lead | None, db: AsyncSession, *, agent: Agent | None = None,
                             to_phone: str | None = None, campaign_id: uuid.UUID | None = None,
-                            from_number: str | None = None, variables: dict | None = None) -> CallLog:
+                            from_number: str | None = None, variables: dict | None = None,
+                            dnc_override: dict | None = None) -> CallLog:
         """Dial a phone number with the given agent — refusing a contact that's already being called.
 
         variables: extra {{template}} values for a call with no contact (e.g. a Track Desk load's details).
+        dnc_override: {user_id, email} when a person on the account chose to call a do-not-call number anyway
+        (a one-off manual call; recorded on the call as the business's decision).
         """
         if lead is None:
             return await self._dispatch(lead, db, agent=agent, to_phone=to_phone, campaign_id=campaign_id,
-                                        from_number=from_number, variables=variables)
+                                        from_number=from_number, variables=variables, dnc_override=dnc_override)
         recent = datetime.now(timezone.utc) - timedelta(minutes=20)
         last = lead.last_called_at
         if last is not None and last.tzinfo is None:
@@ -362,7 +369,8 @@ class CallService:
 
     async def _dispatch(self, lead: Lead | None, db: AsyncSession, *, agent: Agent | None = None,
                         to_phone: str | None = None, campaign_id: uuid.UUID | None = None,
-                        from_number: str | None = None, variables: dict | None = None) -> CallLog:
+                        from_number: str | None = None, variables: dict | None = None,
+                        dnc_override: dict | None = None) -> CallLog:
         """Dial a phone number via LiveKit SIP outbound with the given agent."""
         if not (settings.livekit_sip_outbound_trunk_id or settings.signalwire_sip_outbound_trunk_id):
             raise CallSetupError(
@@ -383,11 +391,16 @@ class CallService:
         from app.services import suppression
 
         dnc_org = (agent.org_id if agent else None) or (lead.org_id if lead else None)
+        dnc_overridden = None
         if dnc_org and await suppression.suppressed(db, dnc_org, [phone]):
-            if lead is not None:
-                lead.do_not_call = True
-                await db.commit()
-            raise CallSetupError("This number asked not to be called (do-not-call), so it isn't dialed from any campaign.")
+            if dnc_override is None or lead is not None or campaign_id:
+                if lead is not None:
+                    lead.do_not_call = True
+                    await db.commit()
+                raise DoNotCallBlocked("This number asked not to be called (do-not-call), so it isn't dialed from any campaign.")
+            dnc_overridden = {**dnc_override, "number": phone, "at": datetime.now(timezone.utc).isoformat(),
+                              "decision": "business"}
+            log.warning("dnc_override", org_id=str(dnc_org), number=phone, user_id=dnc_override.get("user_id"))
         campaign_id = campaign_id or (lead.campaign_id if lead else None)
 
         if agent is None and campaign_id:
@@ -444,6 +457,9 @@ class CallService:
             status="initiated",
             started_at=datetime.now(timezone.utc),
         )
+        if dnc_overridden:
+            # The account placed this call itself, past the do-not-call block: on record as its decision.
+            call_log.extracted_data = {**(call_log.extracted_data or {}), "_dnc_override": dnc_overridden}
         carrier = await telephony.carrier_of(db, org.id, from_number)
         trunk_id = outbound_trunk(carrier)
         if carrier != "bandwidth" and not trunk_id:
@@ -839,11 +855,13 @@ async def _analyze(call_log_id: str, force: bool = False) -> None:
             result = {**result, "outcome": call_log.outcome}
         reviewed = new_review and isinstance(result.get("response_analysis"), dict)
         manual_summary = (call_log.extracted_data or {}).get("_manual_summary")
+        dnc_record = (call_log.extracted_data or {}).get("_dnc_override")
         call_log.summary = manual_summary or result.get("summary")  # a summary written by hand stays
         call_log.sentiment = result.get("sentiment")
         call_log.extracted_data = {**(result.get("extracted") or {}), "_successful": result.get("successful"),
                                    "_callback_request": result.get("callback_request"),
-                                   **({"_manual_summary": manual_summary} if manual_summary else {})}
+                                   **({"_manual_summary": manual_summary} if manual_summary else {}),
+                                   **({"_dnc_override": dnc_record} if dnc_record else {})}
         # The analyzer's outcome only fills in when the agent didn't pick a specific one — or, when
         # re-analyzing on request, replaces anything but a hard result the agent confirmed.
         replaceable = call_log.outcome in (None, "completed", "failed") or (

@@ -121,6 +121,7 @@ def call_to_dict(c: CallLog, lead: Lead | None, agent: Agent | None, campaign: C
     if full:
         d["transcript"] = _without_voice_tags(c.transcript or [])
         d["extracted_data"] = c.extracted_data or {}
+        d["dnc_override"] = (c.extracted_data or {}).get("_dnc_override")
         d["metrics"] = c.metrics or None
         d["prospect_email"] = c.prospect_email
         d["livekit_room_name"] = c.livekit_room_name

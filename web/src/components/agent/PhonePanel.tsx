@@ -4,7 +4,7 @@ import { ExternalLink, Phone } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import useSWR from "swr";
-import { fetcher, post } from "@/lib/api";
+import { ApiError, fetcher, post } from "@/lib/api";
 import type { MyPhoneNumbers } from "@/lib/types";
 import { Button, Field, Input, Notice, Select } from "../ui";
 
@@ -31,21 +31,35 @@ export function PhonePanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [callId, setCallId] = useState<string | null>(null);
+  // Set when the number is do-not-call: the person can still place this one call as the business's decision.
+  const [dncPrompt, setDncPrompt] = useState("");
 
-  async function call(e: React.FormEvent) {
-    e.preventDefault();
+  async function place(overrideDnc: boolean) {
     setError("");
     setCallId(null);
-    if (!(await beforeStart())) return;
     setBusy(true);
     try {
-      const res = await post<{ call_id: string }>(`/api/agents/${agentId}/phone-call`, { to_phone: phone.trim(), from_number: from });
+      const res = await post<{ call_id: string }>(`/api/agents/${agentId}/phone-call`, {
+        to_phone: phone.trim(),
+        from_number: from,
+        override_dnc: overrideDnc,
+      });
+      setDncPrompt("");
       setCallId(res.call_id);
     } catch (err) {
-      setError((err as Error).message);
+      const detail = err instanceof ApiError ? (err.body?.detail as { code?: string; override?: string } | undefined) : undefined;
+      if (detail?.code === "do_not_call" && !overrideDnc) setDncPrompt(detail.override || (err as Error).message);
+      else setError((err as Error).message);
     } finally {
       setBusy(false);
     }
+  }
+
+  async function call(e: React.FormEvent) {
+    e.preventDefault();
+    setDncPrompt("");
+    if (!(await beforeStart())) return;
+    await place(false);
   }
 
   return (
@@ -76,6 +90,21 @@ export function PhonePanel({
         </Notice>
       )}
       {error && <Notice tone="red">{error}</Notice>}
+      {dncPrompt && (
+        <div role="alertdialog" aria-label="Number is on the do-not-call list" className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-100">
+          <p className="font-medium">This number is on your do-not-call list.</p>
+          <p>{dncPrompt}</p>
+          <p className="text-xs opacity-80">Only this one call goes out. The number stays do-not-call for campaigns, and the override is saved on the call with your name.</p>
+          <div className="flex gap-2">
+            <Button type="button" variant="primary" loading={busy} onClick={() => place(true)}>
+              Call anyway
+            </Button>
+            <Button type="button" onClick={() => setDncPrompt("")} disabled={busy}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
       {callId && (
         <Notice tone="green">
           Dialing… your phone should ring in a few seconds.{" "}

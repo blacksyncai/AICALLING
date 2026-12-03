@@ -144,6 +144,8 @@ class PhoneCallRequest(BaseModel):
     name: str = ""
     # One of the account's numbers to call from; empty = the agent's caller ID (or the account default).
     from_number: str = ""
+    # The person confirmed calling a do-not-call number anyway (logged as the business's decision).
+    override_dnc: bool = False
 
 
 def catalog_specialty(a: Agent) -> str | None:
@@ -579,10 +581,18 @@ async def start_phone_call(agent_id: uuid.UUID, body: PhoneCallRequest, ctx: Ctx
     """Have the agent call a phone number right now (e.g. your own mobile)."""
     from app.services.outbound_call import CallSetupError, call_service
 
+    from app.services.outbound_call import DoNotCallBlocked
+
     agent = await _get_agent(db, ctx, agent_id)
+    override = {"user_id": str(ctx.user.id), "email": getattr(ctx.user, "email", "") or ""} if body.override_dnc else None
     try:
         call = await call_service.dispatch_call(None, db, agent=agent, to_phone=body.to_phone,
-                                                from_number=body.from_number.strip() or None)
+                                                from_number=body.from_number.strip() or None, dnc_override=override)
+    except DoNotCallBlocked as exc:
+        raise HTTPException(status_code=409, detail={
+            "code": "do_not_call", "message": str(exc),
+            "override": "This number is on your do-not-call list. You can still call it yourself: the call is logged "
+                        "as your business's decision, not BlackSync's."})
     except PlanLimit as exc:
         raise exc.http()
     except InsufficientCredits as exc:
