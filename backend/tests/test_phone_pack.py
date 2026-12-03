@@ -208,3 +208,37 @@ def test_fresh_number_every_month_swaps_before_renewal(client, make_client, stri
 
     on, at, default, caller = _run(check())
     assert on and at and default and caller == new  # the new number took over and keeps swapping monthly
+
+
+def test_monthly_swap_follows_plivos_renewal_date_not_ours(client, make_client, monkeypatch):
+    """Our record said bought Nov 4, Plivo bills on Dec 3: the swap moves to Dec 2 so Plivo never renews it."""
+    from app.database import AsyncSessionLocal
+    from app.models.billing import PhoneNumber
+    from app.services import phone_pack, plivo
+
+    org, _ = _account(client, make_client, "Swap Align Co")
+    num = "+1512555" + str(uuid.uuid4().int)[:4]
+
+    async def seed():
+        async with AsyncSessionLocal() as db:
+            row = PhoneNumber(id=uuid.uuid4(), org_id=uuid.UUID(org["id"]), number=num, source="purchased",
+                              provider_sid=num, carrier="plivo", status="active",
+                              created_at=datetime(2026, 11, 4, 9, tzinfo=timezone.utc), auto_refresh=True)
+            row.auto_refresh_at = phone_pack.renewal_eve(row, datetime(2026, 11, 20, tzinfo=timezone.utc))
+            db.add(row)
+            await db.commit()
+            return row.id, row.auto_refresh_at
+
+    row_id, ours = _run(seed())
+    assert ours.date().isoformat() == "2026-12-03"  # a day late: Plivo bills on the 3rd
+
+    async def dates():
+        return {num: "2026-12-03"}
+    monkeypatch.setattr(plivo, "renewal_dates", dates)
+
+    async def align():
+        async with AsyncSessionLocal() as db:
+            await phone_pack.align_to_carrier(db)
+            row = await db.get(PhoneNumber, row_id)
+            return row.auto_refresh_at.replace(tzinfo=timezone.utc) if row.auto_refresh_at.tzinfo is None else row.auto_refresh_at
+    assert _run(align()) == datetime(2026, 12, 2, tzinfo=timezone.utc)

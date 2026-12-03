@@ -205,6 +205,33 @@ async def set_auto_refresh(db: AsyncSession, row: PhoneNumber, on: bool) -> None
     await db.flush()
 
 
+async def align_to_carrier(db: AsyncSession, now: datetime | None = None) -> int:
+    """Pull each "fresh number every month" Plivo number's swap time to the day before Plivo actually bills it.
+
+    The purchase date we keep can be a day off Plivo's, and then Plivo renews first and the month is paid for.
+    """
+    from app.services import plivo
+
+    now = now or _now()
+    rows = (await db.execute(select(PhoneNumber).where(
+        PhoneNumber.status == "active", PhoneNumber.auto_refresh.is_(True), PhoneNumber.carrier == "plivo"))).scalars().all()
+    if not rows:
+        return 0
+    dates = await plivo.renewal_dates()
+    moved = 0
+    for row in rows:
+        raw = dates.get(row.number)
+        if not raw:
+            continue
+        renew = datetime.fromisoformat(raw).replace(tzinfo=timezone.utc)
+        eve = renew - timedelta(days=1)  # midnight UTC the day before Plivo bills it
+        if row.auto_refresh_at is None or _aware(row.auto_refresh_at) > eve:
+            row.auto_refresh_at = eve
+            moved += 1
+    await db.commit()
+    return moved
+
+
 async def refresh_auto_due(db: AsyncSession, now: datetime | None = None) -> int:
     """Swap every "fresh number every month" number whose renewal is tomorrow: buy a new one in the same area code
     on the same carrier, move it into the old one's place, then release the old one so it isn't renewed."""
@@ -241,7 +268,8 @@ async def refresh_auto_due(db: AsyncSession, now: datetime | None = None) -> int
                 break
         old = await db.get(PhoneNumber, old_id)
         if new is None:
-            # No replacement right now: keep the old number working (it renews) and try again next month.
+            # No replacement right now: keep the old number working. For Plivo, align_to_carrier pulls this back
+            # to the day before Plivo bills it, so the next hourly run tries again until the renewal happens.
             old.auto_refresh_at = renewal_eve(old, now + timedelta(days=2))
             await db.commit()
             log.warning("auto_refresh_no_replacement", org_id=str(org_id), number=number[-4:])
@@ -273,6 +301,9 @@ async def refresh_auto_due(db: AsyncSession, now: datetime | None = None) -> int
     return swapped
 
 
+LAST_RUN: dict = {}
+
+
 async def tick() -> None:
     from app.database import AsyncSessionLocal
 
@@ -287,8 +318,17 @@ async def tick() -> None:
             except Exception as exc:
                 await db.rollback()
                 log.warning("phone_pack_reconcile_failed", org_id=str(org_id), error=str(exc)[:200])
-        await refresh_due(db)
-        await refresh_auto_due(db)
+        # Each step on its own: one failing must not stop the monthly swaps.
+        for step in (refresh_due, align_to_carrier, refresh_auto_due):
+            try:
+                await step(db)
+            except Exception as exc:
+                await db.rollback()
+                log.warning("phone_pack_step_failed", step=step.__name__, error=str(exc)[:200])
+                LAST_RUN[step.__name__] = f"failed: {type(exc).__name__}: {str(exc)[:150]}"
+            else:
+                LAST_RUN[step.__name__] = "ok"
+        LAST_RUN["at"] = _now().isoformat()
 
 
 def start_worker() -> asyncio.Task:

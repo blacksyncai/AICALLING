@@ -55,7 +55,7 @@ async def run() -> dict:
                           "by_carrier": {c: sum(1 for r in active if (r.carrier or "twilio") == c)
                                          for c in sorted({r.carrier or "twilio" for r in active})},
                           "released_last_45_days": sum(1 for r in rows if r.status != "active" and r.released_at
-                                                       and r.released_at >= datetime.now(timezone.utc) - timedelta(days=45)),
+                                                       and (r.released_at if r.released_at.tzinfo else r.released_at.replace(tzinfo=timezone.utc)) >= datetime.now(timezone.utc) - timedelta(days=45)),
                           "accounts": len({r.org_id for r in active})}
 
     # Plivo: every number with its renewal date.
@@ -78,6 +78,8 @@ async def run() -> dict:
                 "platform_carrier_mismatch": bool(row and (row.carrier or "") != "plivo"),
                 "org_id": str(row.org_id) if row else None,
                 "auto_refresh": bool(row and row.auto_refresh),
+                "swap_at": row.auto_refresh_at.isoformat() if row and row.auto_refresh_at else None,
+                "created_on_platform": str(row.created_at.date()) if row and row.created_at else None,
             })
         plivo_set = {"+" + str(o.get("number") or "").lstrip("+") for o in objs}
         missing = [r for r in active if r.carrier == "plivo" and r.number not in plivo_set]
@@ -112,6 +114,8 @@ async def run() -> dict:
             report["carrier_warnings"] = warnings
     except Exception as exc:
         report["other_carriers_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    from app.services.phone_pack import LAST_RUN
+    report["swap_worker"] = dict(LAST_RUN)
     REPORT.clear()
     REPORT.update(report)
     log.info("number_audit_done", plivo=report.get("plivo", {}).get("total"), platform=len(active))

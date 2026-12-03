@@ -149,6 +149,21 @@ async def inventory_numbers() -> set[str]:
     raise PlivoError("Plivo inventory pagination limit reached; no local numbers changed.")
 
 
+async def renewal_dates() -> dict[str, str]:
+    """{+number: "YYYY-MM-DD"} — the day Plivo next bills each number in the account."""
+    out: dict[str, str] = {}
+    if not ready():
+        return out
+    for page in range(50):
+        data = await _request("GET", "Number/", params={"limit": 20, "offset": page * 20})
+        for item in data.get("objects") or []:
+            if isinstance(item, dict) and item.get("renewal_date"):
+                out["+" + str(item.get("number") or "").lstrip("+")] = str(item["renewal_date"])[:10]
+        if not (data.get("meta") or {}).get("next"):
+            break
+    return out
+
+
 async def number_exists(number: str) -> bool:
     try:
         data = await _request("GET", f"Number/{number.lstrip('+')}/")
