@@ -417,8 +417,15 @@ async def lions_gate_form_all_conversations() -> None:
             CallLog.started_at < datetime(2026, 12, 4, tzinfo=timezone.utc))
             .order_by(CallLog.started_at))).scalars().all()
         pushed, failed = [], []
+        # Browser test calls have no phone and never belong in her HubSpot; clear the errors a first pass logged for them.
+        from sqlalchemy import delete
+        await db.execute(delete(CrmSyncLog).where(CrmSyncLog.connection_id == conn.id, CrmSyncLog.status == "error",
+                                                  CrmSyncLog.message.like("%Missing required form fields%")))
+        if conn.status == "error" and "Missing required form fields" in (conn.last_error or ""):
+            conn.status, conn.last_error = "connected", None
+        await db.commit()
         for call in calls:
-            if call.id in sent:
+            if call.id in sent or call.call_type == "web" or not (call.to_phone or call.from_phone):
                 continue
             lead = await db.get(Lead, call.lead_id) if call.lead_id else None
             agent = await db.get(Agent, call.agent_id) if call.agent_id else None
