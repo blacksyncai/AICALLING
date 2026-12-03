@@ -45,5 +45,10 @@ def test_trims_to_fifty_and_deletes_other_drafts(client, make_client, monkeypatc
 
     a, b, hold, total = asyncio.run(check())
     assert (a, b, hold, total) == (50, 50, None, 268)
+
+    async def shown():
+        async with AsyncSessionLocal() as db:
+            return [(await db.get(Campaign, uuid.UUID(ids[k]))).total_targets for k in ("a", "b")]
+    assert asyncio.run(shown()) == [50, 50]
     asyncio.run(cc.lions_gate_start_small())  # second run is a no-op
     assert asyncio.run(check())[:2] == (50, 50)

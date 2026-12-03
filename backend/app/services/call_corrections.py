@@ -370,6 +370,7 @@ async def lions_gate_start_small(per_agent: int = 50) -> None:
             extra = ids[per_agent:]
             if extra:
                 await db.execute(update(Lead).where(Lead.id.in_(extra)).values(campaign_id=None))
+            camp.total_targets = min(len(ids), per_agent)  # the count the campaign page shows
             camp.name = f"Dec 3 Expired Listings | {label} · first {per_agent}"
             camp.description = (f"Expired listings from Oksana's December 2 export. Starting slow: {per_agent} leads "
                                 "per agent; more get added gradually.")
