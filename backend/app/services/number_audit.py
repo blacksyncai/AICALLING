@@ -105,7 +105,7 @@ async def run() -> dict:
         for carrier in sorted({o["carrier"] for o in owned}):
             have = {o["number"] for o in owned if o["carrier"] == carrier}
             plat = {r.number for r in active if (r.carrier or "twilio") == carrier}
-            report[carrier] = {"total": len(have), "on_platform": len(have & plat),
+            report["plivo_inventory_check" if carrier == "plivo" else carrier] = {"total": len(have), "on_platform": len(have & plat),
                                "not_on_platform": sorted(_mask(n) for n in have - plat),
                                "platform_but_missing": sorted(_mask(n) for n in plat - have)}
         if warnings:
