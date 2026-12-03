@@ -52,6 +52,7 @@ jobs:
           tests/test_account_brand_kits.py
           tests/test_crm.py
           tests/test_hubspot_form.py
+          tests/test_spoken_street.py
           tests/test_fub_pipelines.py
           tests/test_call_date_range.py
           tests/test_connector_tools.py

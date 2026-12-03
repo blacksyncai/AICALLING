@@ -19,17 +19,89 @@ _HOUSE_NO = re.compile(r"^\s*\d+[a-zA-Z]?(?:-[a-zA-Z0-9]+)?\s+")
 _UNIT = re.compile(r"\s+(?:apt|apartment|unit|suite|ste|#)\s*\S+$", re.I)
 
 
+# Street-type abbreviations as they're said out loud (USPS suffixes people actually see in lists).
+_SUFFIX = {
+    "rd": "Road", "dr": "Drive", "drv": "Drive", "st": "Street", "str": "Street", "ave": "Avenue", "av": "Avenue",
+    "ln": "Lane", "ct": "Court", "crt": "Court", "cir": "Circle", "cr": "Circle", "blvd": "Boulevard",
+    "pkwy": "Parkway", "pky": "Parkway", "hwy": "Highway", "pl": "Place", "ter": "Terrace", "terr": "Terrace",
+    "trl": "Trail", "tr": "Trail", "cv": "Cove", "xing": "Crossing", "pt": "Point", "sq": "Square", "way": "Way",
+    "wy": "Way", "aly": "Alley", "bnd": "Bend", "cyn": "Canyon", "crk": "Creek", "cres": "Crescent",
+    "est": "Estates", "ests": "Estates", "expy": "Expressway", "fwy": "Freeway", "gln": "Glen", "grv": "Grove",
+    "hl": "Hill", "hls": "Hills", "holw": "Hollow", "hts": "Heights", "jct": "Junction", "lk": "Lake",
+    "lndg": "Landing", "lp": "Loop", "mdw": "Meadow", "mdws": "Meadows", "ml": "Mill", "mnr": "Manor",
+    "pass": "Pass", "path": "Path", "pike": "Pike", "plz": "Plaza", "rdg": "Ridge", "riv": "River",
+    "row": "Row", "run": "Run", "spg": "Spring", "spgs": "Springs", "sta": "Station", "trce": "Trace",
+    "trak": "Track", "tpke": "Turnpike", "vly": "Valley", "vw": "View", "vis": "Vista", "vlg": "Village",
+    "walk": "Walk", "wls": "Wells", "cswy": "Causeway", "ctr": "Center", "cmn": "Common", "frk": "Fork",
+    "frst": "Forest", "gdns": "Gardens", "gtwy": "Gateway", "hbr": "Harbor", "isle": "Isle", "knl": "Knoll",
+    "ldg": "Lodge", "mews": "Mews", "orch": "Orchard", "oval": "Oval", "pnes": "Pines", "prk": "Park",
+    "shr": "Shore", "smt": "Summit", "trwy": "Throughway", "wds": "Woods",
+}
+_LEADING = {"st": "Saint", "mt": "Mount", "ft": "Fort"}
+_COMPASS = {"n": "North", "s": "South", "e": "East", "w": "West",
+            "ne": "Northeast", "nw": "Northwest", "se": "Southeast", "sw": "Southwest"}
+
+
 def street_name(address: str) -> str:
     """"214 Asheville Street, Houston, TX" → "Asheville Street" (how people say an address on the phone)."""
     street = (address or "").split(",")[0].strip()
     return _UNIT.sub("", _HOUSE_NO.sub("", street)).strip()
 
 
+def spoken_street(address: str) -> str:
+    """The street as a person says it on a call: no house or unit number, abbreviations read as words.
+
+    "9608 Indian Beech NW Ave #3" → "Indian Beech Avenue"; "717 E 8th St" → "East 8th Street";
+    "12 ST ANDREWS RD" → "Saint Andrews Road". A leading direction is part of the name and is said in full;
+    one inside or after the name (county grid letters like NW) is dropped, as locals do.
+    """
+    words = [w.strip(".") for w in street_name(address).replace(".", ". ").split() if w.strip(".")]
+    if not words:
+        return ""
+    shout = all(not any(c.islower() for c in w) for w in words)
+    out: list[str] = []
+    last = len(words) - 1
+    for i, w in enumerate(words):
+        key = w.lower()
+        if key in _COMPASS and len(words) > 1:
+            if i == 0:
+                out.append(_COMPASS[key])
+            continue  # NW in "Donnington NW Lane" / "Main Street NW"
+        if i == 0 and key in _LEADING and len(words) > 2:
+            out.append(_LEADING[key])
+        elif key in _SUFFIX and i > 0 and (i == last or all(x.lower() in _COMPASS for x in words[i + 1:])):
+            out.append(_SUFFIX[key])
+        elif shout and w.isalpha():
+            out.append(w.capitalize())
+        elif shout and re.fullmatch(r"\d+(st|nd|rd|th)", key):
+            out.append(key)
+        else:
+            out.append(w)
+    return " ".join(out)
+
+
+# Names lists use when the owner is unknown. Saying them ("Hey, is this No?") gives the call away.
+_PLACEHOLDER_NAMES = {"no name", "no", "unknown", "n/a", "none", "null", "owner", "current owner",
+                      "resident", "current resident", "homeowner", "occupant", "test", "-", "?"}
+
+
 def with_derived(variables: dict | None) -> dict:
-    """Contact fields plus the ones scripts derive from them (property_street from property_address)."""
+    """Contact fields plus the ones scripts derive from them.
+
+    property_street is always the spoken form (from property_address when the list has no street column),
+    and placeholder names like "No Name" are dropped so the agent asks for the owner instead.
+    """
     out = dict(variables or {})
-    if not out.get("property_street") and out.get("property_address"):
-        out["property_street"] = street_name(str(out["property_address"]))
+    street = out.get("property_street") or out.get("property_address")
+    if street:
+        out["property_street"] = spoken_street(str(street)) or out.get("property_street") or ""
+    full = str(out.get("full_name") or "").strip().lower()
+    for key in ("name", "first_name", "full_name"):
+        val = str(out.get(key) or "").strip().lower()
+        if val in _PLACEHOLDER_NAMES or (full in _PLACEHOLDER_NAMES and key != "full_name" and full):
+            out.pop(key, None)
+    if full in _PLACEHOLDER_NAMES:
+        out.pop("full_name", None)
     return out
 
 
@@ -117,7 +189,7 @@ async def runtime_for(db, agent, *, secrets: bool = False) -> dict:
 
 def missing_vars(text: str, variables: dict | None) -> list[str]:
     """Placeholders in `text` with no value for this contact."""
-    have = {k for k, v in (variables or {}).items() if v not in (None, "")}
+    have = {k for k, v in with_derived(variables).items() if v not in (None, "")}
     return [m.group(1) for m in _VAR_RE.finditer(text or "") if m.group(1) not in have]
 
 
