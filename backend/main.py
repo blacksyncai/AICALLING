@@ -126,6 +126,13 @@ async def lifespan(app: FastAPI):
             LIONS_GATE_START_SMALL.update(status="error", error=f"{type(exc).__name__}: {str(exc)[:200]}")
             log.warning("lions_gate_start_small_failed", error=str(exc)[:300])
         try:
+            from app.services.call_corrections import lions_gate_form_all_conversations
+            await lions_gate_form_all_conversations()
+        except Exception as exc:
+            from app.services.call_corrections import LIONS_GATE_FORM_WIDEN
+            LIONS_GATE_FORM_WIDEN.update(status="error", error=f"{type(exc).__name__}: {str(exc)[:200]}")
+            log.warning("lions_gate_form_widen_failed", error=str(exc)[:300])
+        try:
             from app.services.call_corrections import book_brian_melin
             await book_brian_melin()
         except Exception as exc:
@@ -344,6 +351,7 @@ async def health():
         # Black Friday: each emailed account's skip-trace balance after the 20 free were added.
         "maxwell_stripe_code": __import__("app.services.billing.promos", fromlist=["MAXWELL_STRIPE"]).MAXWELL_STRIPE or None,
         "number_audit": __import__("app.services.number_audit", fromlist=["REPORT"]).REPORT or None,
+        "lions_gate_form_widen": __import__("app.services.call_corrections", fromlist=["LIONS_GATE_FORM_WIDEN"]).LIONS_GATE_FORM_WIDEN or None,
         "lions_gate_start_small": __import__("app.services.call_corrections", fromlist=["LIONS_GATE_START_SMALL"]).LIONS_GATE_START_SMALL or None,
         "lions_gate_form": __import__("app.services.call_corrections", fromlist=["LIONS_GATE_FORM_RESULT"]).LIONS_GATE_FORM_RESULT or None,
         "black_friday_skip_traces": __import__("app.services.billing.promos", fromlist=["GRANT_RESULT"]).GRANT_RESULT or None,

@@ -378,3 +378,55 @@ async def lions_gate_start_small(per_agent: int = 50) -> None:
         await db.commit()
         LIONS_GATE_START_SMALL.update(status="done", result=out)
         log.info("lions_gate_start_small", result=out)
+
+
+LIONS_GATE_FORM_WIDEN: dict = {}
+# Every call where the owner actually talked: yes, no, maybe, sold, went to the bank. Not voicemails or no-answers.
+LIONS_GATE_FORM_OUTCOMES = ["meeting_booked", "interested", "callback", "transferred", "qualified", "not_qualified",
+                            "not_interested", "no_decision", "potential_follow_up", "information_requested",
+                            "declined_conversation"]
+
+
+async def lions_gate_form_all_conversations() -> None:
+    """Oksana wants every real conversation in her HubSpot form, not only the warm ones; send the ones already missed."""
+    from sqlalchemy import select
+
+    from app.database import AsyncSessionLocal
+    from app.models.agent import Agent
+    from app.models.call_log import CallLog
+    from app.models.crm import CrmConnection, CrmSyncLog
+    from app.models.lead import Lead
+    from app.services.crm import sync
+    from app.services.crm.blacksync_delivery import completed_call_data
+
+    org_id = uuid.UUID(LIONS_GATE_ORG)
+    async with AsyncSessionLocal() as db:
+        conn = (await db.execute(select(CrmConnection).where(
+            CrmConnection.org_id == org_id, CrmConnection.provider == "hubspot_form"))).scalar_one_or_none()
+        if not conn:
+            LIONS_GATE_FORM_WIDEN.update(status="no_form")
+            return
+        conn.settings = {**(conn.settings or {}), "only_outcomes": LIONS_GATE_FORM_OUTCOMES}
+        await db.commit()
+        sent = set((await db.execute(select(CrmSyncLog.call_id).where(
+            CrmSyncLog.connection_id == conn.id, CrmSyncLog.kind == "call", CrmSyncLog.status == "ok",
+            CrmSyncLog.call_id.is_not(None)))).scalars().all())
+        calls = (await db.execute(select(CallLog).where(
+            CallLog.org_id == org_id, CallLog.outcome.in_(LIONS_GATE_FORM_OUTCOMES),
+            # Backfill only the calls made before the change; later ones are pushed as they finish.
+            CallLog.started_at < datetime(2026, 12, 4, tzinfo=timezone.utc))
+            .order_by(CallLog.started_at))).scalars().all()
+        pushed, failed = [], []
+        for call in calls:
+            if call.id in sent:
+                continue
+            lead = await db.get(Lead, call.lead_id) if call.lead_id else None
+            agent = await db.get(Agent, call.agent_id) if call.agent_id else None
+            try:
+                await sync.push_call_to(db, conn, completed_call_data(call, lead, agent), raise_errors=True)
+                pushed.append(f"{(lead.name if lead else '') or call.to_phone[-4:]} ({call.outcome})")
+            except Exception as exc:  # one bad record doesn't stop the rest
+                failed.append(f"{call.id}: {str(exc)[:120]}")
+            await db.commit()
+        LIONS_GATE_FORM_WIDEN.update(status="done", pushed=pushed, failed=failed)
+        log.info("lions_gate_form_widened", pushed=len(pushed), failed=len(failed))
