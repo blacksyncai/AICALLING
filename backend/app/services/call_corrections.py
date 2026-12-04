@@ -437,3 +437,29 @@ async def lions_gate_form_all_conversations() -> None:
             await db.commit()
         LIONS_GATE_FORM_WIDEN.update(status="done", pushed=pushed, failed=failed)
         log.info("lions_gate_form_widened", pushed=len(pushed), failed=len(failed))
+
+
+FRED_STOP_RESULT: dict = {}
+
+
+async def stop_fred_auto_calls() -> None:
+    """Fred (Romvari Realty) paused everything but Follow Up Boss "speed to lead" kept dialing with Maya. Turn it off."""
+    from sqlalchemy import select
+
+    from app.database import AsyncSessionLocal
+    from app.models.crm import CrmConnection
+
+    org_id = uuid.UUID("fa6a54b5-bc1d-4d36-866c-515154f464d5")
+    async with AsyncSessionLocal() as db:
+        conns = (await db.execute(select(CrmConnection).where(CrmConnection.org_id == org_id))).scalars().all()
+        changed = []
+        for conn in conns:
+            s = dict(conn.settings or {})
+            for key in ("speed_to_lead_agent_id", "activity_agent_id"):
+                if s.get(key):
+                    changed.append(f"{conn.provider}.{key}")
+                    s[key] = None
+            s["pending"], s["activity_pending"] = [], []
+            conn.settings = s
+        await db.commit()
+        FRED_STOP_RESULT.update(status="done", turned_off=changed)

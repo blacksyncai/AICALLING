@@ -597,7 +597,7 @@ async def process_queue(db, conn: CrmConnection, now: dt.datetime | None = None)
     for inst in installs:
         agent = await db.get(Agent, uuid.UUID(inst["agent_id"]))
         queue_id, calling_id = _stage(inst, "queued"), _stage(inst, "calling")
-        if not agent or agent.org_id != conn.org_id or not queue_id:
+        if not agent or agent.org_id != conn.org_id or not queue_id or _agent_off(agent):
             continue
         # Retry people who didn't pick up: back into the queue after the wait, up to the max tries in total.
         retry = inst.get("retry") or {}
@@ -700,8 +700,24 @@ def _in_hours(org: Organization | None, now: dt.datetime) -> bool:
     return CALL_HOURS[0] <= local.hour < CALL_HOURS[1]
 
 
+RECENT_DIAL = dt.timedelta(minutes=30)
+
+
+def _agent_off(agent: Agent) -> bool:
+    """A paused (or draft/archived) agent never dials from a CRM trigger: pausing it has to stop the calls."""
+    return (agent.status or "") != "active"
+
+
 async def _call_lead(db, conn: CrmConnection, agent: Agent, lead: Lead) -> str:
     from app.services.outbound_call import call_service
+
+    if _agent_off(agent):
+        raise ValueError(f"{agent.name} is paused")
+    last = lead.last_called_at
+    if last and last.tzinfo is None:
+        last = last.replace(tzinfo=UTC)
+    if last and dt.datetime.now(UTC) - last < RECENT_DIAL:
+        raise ValueError(f"{lead.name or lead.phone} was just called")  # never redial the same person in a loop
 
     call = await call_service.dispatch_call(lead, db, agent=agent)
     return str(call.id)
@@ -718,6 +734,9 @@ async def check_new_leads(db, conn: CrmConnection, now: dt.datetime | None = Non
     if not agent or agent.org_id != conn.org_id:
         conn.settings = {**cfg, "speed_to_lead_agent_id": None}
         await add_log(db, conn, "new_lead", "error", "Speed to lead was turned off: its agent no longer exists.")
+        return 0
+    if _agent_off(agent):
+        conn.settings = {**cfg, "speed_to_lead_since": now.isoformat(), "pending": []}
         return 0
     since = dt.datetime.fromisoformat(cfg["speed_to_lead_since"]) if cfg.get("speed_to_lead_since") else now
     pending: list[str] = list(cfg.get("pending") or [])
@@ -764,6 +783,9 @@ async def check_activity(db, conn: CrmConnection, now: dt.datetime | None = None
     agent = await db.get(Agent, uuid.UUID(agent_id))
     if not agent or agent.org_id != conn.org_id:
         conn.settings = {**cfg, "activity_agent_id": None}
+        return 0
+    if _agent_off(agent):
+        conn.settings = {**cfg, "activity_since": now.isoformat(), "activity_pending": []}
         return 0
     since = dt.datetime.fromisoformat(cfg["activity_since"]) if cfg.get("activity_since") else now
     pending: list[str] = list(cfg.get("activity_pending") or [])
