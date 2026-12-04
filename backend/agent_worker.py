@@ -42,6 +42,7 @@ from livekit.plugins.turn_detector.multilingual import MultilingualModel
 from app.agent.prompt import build_system_prompt
 from app.agent.mistral_tts import is_mistral_voice, make_livekit_tts
 from app.agent.elevenlabs_tts import is_elevenlabs_voice, make_livekit_tts as make_elevenlabs_tts
+from app.agent.openai_tts import is_openai_voice, make_livekit_tts as make_openai_tts
 from app.agent.inference_tts import is_inference_voice, make_livekit_tts as make_inference_tts, provider_of as inference_provider
 from app.agent.models import CARTESIA_STT_LANGUAGES, MISTRAL_MODELS, NEEDS_USER_TURN, stt_language
 from app.agent.runtime import contact_turns, should_hold_hangup
@@ -1375,6 +1376,8 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     def expression_tts(emotion):
         return (make_elevenlabs_tts(voice_id, speed=float(cfg.get("voice_speed") or 1.0), language=language)
         if is_elevenlabs_voice(voice_id) else
+        make_openai_tts(voice_id, speed=float(cfg.get("voice_speed") or 1.0))
+        if is_openai_voice(voice_id) else
         make_inference_tts(voice_id, speed=float(cfg.get("voice_speed") or 1.0), language=language,
                            emotion=emotion if expressions_enabled else None,
                            volume=tuning["volume"] if expressions_enabled else None)
@@ -1863,7 +1866,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     log.info("call_config", room=ctx.room.name, call_type=call_type, model=model,
              has_first_message=bool((cfg.get("first_message") or "").strip()), voicemail_action=vm_action,
              stt_provider="cartesia" if language in CARTESIA_STT_LANGUAGES else "deepgram", language=language,
-             tts_provider="elevenlabs" if is_elevenlabs_voice(voice_id) else inference_provider(voice_id) if is_inference_voice(voice_id) else "mistral" if is_mistral_voice(voice_id) and settings.mistral_api_key else "cartesia",
+             tts_provider="elevenlabs" if is_elevenlabs_voice(voice_id) else "openai" if is_openai_voice(voice_id) else inference_provider(voice_id) if is_inference_voice(voice_id) else "mistral" if is_mistral_voice(voice_id) and settings.mistral_api_key else "cartesia",
              background_audio=bool(cfg.get("background_audio")), turn_detection="semantic" if turn_detector else "vad",
              preemptive_generation=True, preemptive_tts=True,
              short_sentence_streaming=settings.voice_short_sentence_streaming, trace_enabled=settings.voice_turn_trace,

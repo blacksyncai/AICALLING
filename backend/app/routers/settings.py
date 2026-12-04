@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.agent.models import LANGUAGES, RUNTIME_DEFAULT_MODEL, model_catalog, model_groups
 from app.agent import inference_tts
 from app.agent.mistral_tts import MISTRAL_TTS_MODEL, is_mistral_voice, synthesize_wav
-from app.agent import elevenlabs_tts
+from app.agent import elevenlabs_tts, openai_tts
 from app.agent.voices import FEATURED_VOICES, HIDDEN_VOICE_IDS, VOICE_MODELS
 from app.config import settings
 from app.services.auth import CtxDep, DbDep, ManagerDep, get_current_user
@@ -144,8 +144,10 @@ def _normalize(raw: dict, *, owned: bool, premium: bool, can_preview: bool) -> d
         "voice_expressions_supported": enabled_for({"voice_id": raw.get("id"),
             "voice_tuning": {"expressions_enabled": True}}),
         "preview": bool(settings.elevenlabs_api_key) if raw.get("provider") == "elevenlabs" else
+                   bool(settings.openai_api_key) if raw.get("provider") == "openai" else
                    settings.livekit_ready if inference_tts.is_inference_voice(raw.get("id")) else can_preview,
         "models": [elevenlabs_tts.MODEL] if raw.get("provider") == "elevenlabs" else
+                  [openai_tts.MODEL] if raw.get("provider") == "openai" else
                   [inference_tts.model_of(raw["id"])] if inference_tts.is_inference_voice(raw.get("id")) else
                   [MISTRAL_TTS_MODEL] if raw.get("provider") == "mistral" else list(VOICE_MODELS),
         "status": "available",
@@ -388,6 +390,21 @@ async def preview_voice(body: VoicePreview):
                         raise HTTPException(status_code=502, detail="Couldn't combine this voice preview. Try again.")
                     output.writeframes(audio.readframes(audio.getnframes()))
         return Response(content=merged.getvalue(), media_type="audio/wav")
+    if openai_tts.is_openai_voice(voice_id):
+        if not settings.openai_api_key:
+            raise HTTPException(status_code=400, detail="Voice previews aren't available yet.")
+        key = (voice_id, round(body.speed, 2), body.text)
+        if key not in _preview_cache:
+            try:
+                _preview_cache[key] = await openai_tts.synthesize_wav(voice_id, body.text, speed=body.speed)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc))
+            except httpx.HTTPError:
+                raise HTTPException(status_code=502, detail="Couldn't generate this voice preview. Please try again.")
+            while len(_preview_cache) > _PREVIEW_CACHE_MAX:
+                _preview_cache.popitem(last=False)
+        _preview_cache.move_to_end(key)
+        return Response(content=_preview_cache[key], media_type="audio/wav")
     if elevenlabs_tts.is_elevenlabs_voice(voice_id):
         if not settings.elevenlabs_api_key:
             raise HTTPException(status_code=400, detail="Voice previews aren't available yet.")
