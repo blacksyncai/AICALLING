@@ -139,6 +139,7 @@ HIDDEN_VOICE_IDS = {
     "b77472c7-ed40-40ae-b022-2a264719d520",  # "Giovanna" (was briefly listed as Lina by mistake)
     "e26d5a55-fe5a-4f79-a8e9-ef5580e134cc",  # "lina" (Cartesia) — Leena uses the Mistral clones instead
     "3a5cc58b-260a-4da6-9840-4966242e109e",  # "Leena" (Cartesia) — Leena uses the Mistral clones instead
+    "29808250-968f-4974-a25e-916ff7418f40",  # "justine" clone — owner asked to remove it from the picker
 }
 
 # New agents start with Marissa M (Version 1, the Cartesia house clone).
