@@ -843,13 +843,7 @@ function CalcomSettings({ draft, set }: { draft: Agent; set: <K extends keyof Ag
         </div>
       </Field>
       <div className="grid gap-4 sm:grid-cols-2">
-        {calendly ? (
-          <CalendlyEventType draft={draft} set={set} canLoad={keySaved || !!draft.calcom_api_key} />
-        ) : (
-          <Field label="Event type ID" hint="The number in the event type's URL in Cal.com.">
-            <Input inputMode="numeric" value={draft.calcom_event_type_id} onChange={(e) => set("calcom_event_type_id", e.target.value.replace(/\D/g, ""))} placeholder="e.g. 4374694" />
-          </Field>
-        )}
+        <CalendlyEventType key={calendly ? "calendly" : "calcom"} provider={calendly ? "calendly" : "calcom"} draft={draft} set={set} canLoad={keySaved || !!draft.calcom_api_key} />
         <TimezonePicker value={tz} onChange={(v) => set("calendar_timezone", v)} />
       </div>
       <label className="flex items-start gap-2 text-sm text-zinc-700">
@@ -868,8 +862,8 @@ function CalcomSettings({ draft, set }: { draft: Agent; set: <K extends keyof Ag
   );
 }
 
-/** Pick a Calendly event type from the account's own list (loaded with the token; nothing to copy by hand). */
-function CalendlyEventType({ draft, set, canLoad }: { draft: Agent; set: <K extends keyof Agent>(key: K, value: Agent[K]) => void; canLoad: boolean }) {
+/** Pick a Cal.com or Calendly event type from the account's own list (loaded with the key; nothing to copy by hand). */
+function CalendlyEventType({ draft, set, canLoad, provider }: { draft: Agent; set: <K extends keyof Agent>(key: K, value: Agent[K]) => void; canLoad: boolean; provider: "calcom" | "calendly" }) {
   const [types, setTypes] = useState<CalendlyType[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -879,7 +873,7 @@ function CalendlyEventType({ draft, set, canLoad }: { draft: Agent; set: <K exte
     setBusy(true);
     setError("");
     try {
-      const out = await post<{ event_types: CalendlyType[] }>(`/api/agents/${draft.id}/calendly/event-types`, { api_key: token });
+      const out = await post<{ event_types: CalendlyType[] }>(`/api/agents/${draft.id}/${provider}/event-types`, { api_key: token });
       setTypes(out.event_types);
       if (out.event_types.length === 1 && !draft.calcom_event_type_id) set("calcom_event_type_id", out.event_types[0].id);
     } catch (e) {
@@ -888,11 +882,11 @@ function CalendlyEventType({ draft, set, canLoad }: { draft: Agent; set: <K exte
     } finally {
       setBusy(false);
     }
-  }, [draft.id, draft.calcom_event_type_id, token, set]);
+  }, [draft.id, draft.calcom_event_type_id, token, set, provider]);
 
-  // Saved token: show the list right away. A pasted one loads as soon as it looks complete.
+  // Saved key: show the list right away. A pasted one loads as soon as it looks complete.
   useEffect(() => {
-    if (canLoad && types === null && !busy && !error && (draft.calcom_key_set || token.length > 40)) void load();
+    if (canLoad && types === null && !busy && !error && (draft.calcom_key_set || token.length > (provider === "calcom" ? 20 : 40))) void load();
   }, [canLoad, types, busy, error, draft.calcom_key_set, token, load]);
 
   const chosen = types?.find((t) => t.id === draft.calcom_event_type_id);
@@ -906,8 +900,8 @@ function CalendlyEventType({ draft, set, canLoad }: { draft: Agent; set: <K exte
           : chosen
             ? `${chosen.duration ?? ""}${chosen.duration ? " min · " : ""}books into ${chosen.name}`
             : canLoad
-              ? "Pick which Calendly event the agent books."
-              : "Paste your token first.")
+              ? `Pick which ${provider === "calcom" ? "Cal.com" : "Calendly"} event the agent books.`
+              : provider === "calcom" ? "Paste your API key first." : "Paste your token first.")
       }
     >
       <div className="flex gap-2">
@@ -915,9 +909,10 @@ function CalendlyEventType({ draft, set, canLoad }: { draft: Agent; set: <K exte
           value={draft.calcom_event_type_id}
           disabled={!types?.length}
           onChange={(e) => set("calcom_event_type_id", e.target.value)}
-          aria-label="Calendly event type"
+          aria-label="Event type"
         >
           <option value="">{busy ? "Loading…" : types ? (types.length ? "Choose an event type" : "No active event types") : draft.calcom_event_type_id ? "Saved event type" : "—"}</option>
+          {types && draft.calcom_event_type_id && !chosen && <option value={draft.calcom_event_type_id}>Event type {draft.calcom_event_type_id}</option>}
           {types?.map((t) => (
             <option key={t.id} value={t.id}>
               {t.name}

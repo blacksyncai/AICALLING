@@ -618,3 +618,97 @@ def remember_slots(known: list[dict], new: list[dict]) -> list[dict]:
     """Keep every slot offered during the call bookable (deduped by start time)."""
     seen = {s["start"] for s in known}
     return known + [s for s in new if s["start"] not in seen]
+
+
+# ── Cal.com: pick an event type, and read / change the contact's own bookings ─────────────────────────────
+
+_CAL = "https://api.cal.com/v2"
+
+
+def _cal_headers(key: str, version: str) -> dict:
+    return {"Authorization": f"Bearer {key}", "cal-api-version": version}
+
+
+async def calcom_event_types(api_key: str) -> list[dict]:
+    """The key owner's event types, for picking one in the agent editor (no ids to copy by hand)."""
+    async with asyncio.timeout(10.0), httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.get(f"{_CAL}/event-types", headers=_cal_headers(api_key.strip(), "2024-06-14"))
+    resp.raise_for_status()
+    data = (resp.json() or {}).get("data") or []
+    if isinstance(data, dict):  # older shape: grouped by owner/team
+        data = [e for g in data.get("eventTypeGroups") or [] for e in g.get("eventTypes") or []]
+    out = []
+    for e in data:
+        if not isinstance(e, dict) or e.get("hidden"):
+            continue
+        out.append({"id": str(e.get("id")), "name": e.get("title") or e.get("slug") or "Meeting",
+                    "duration": e.get("lengthInMinutes") or e.get("length"), "slug": e.get("slug") or "",
+                    "locations": [(x.get("type") if isinstance(x, dict) else str(x)) for x in e.get("locations") or []]})
+    return out
+
+
+def _booking_summary(b: dict, tz: str | None) -> dict:
+    start = b.get("start") or b.get("startTime") or ""
+    return {"uid": b.get("uid") or str(b.get("id") or ""), "start": start, "label": _label(start, tz) if start else "",
+            "title": b.get("title") or "", "status": (b.get("status") or "").lower(),
+            "event_type_id": str((b.get("eventType") or {}).get("id") or b.get("eventTypeId") or "")}
+
+
+async def find_bookings(api_key: str | None, *, email: str = "", name: str = "", tz: str | None = None) -> list[dict]:
+    """The contact's upcoming Cal.com bookings (matched by attendee email, else name). Read only."""
+    key = _key(api_key)
+    if not key or not (email or name):
+        return []
+    params = {"status": "upcoming", "take": 10}
+    if email:
+        params["attendeeEmail"] = email.strip().lower()
+    else:
+        params["attendeeName"] = name.strip()
+    try:
+        async with asyncio.timeout(8.0), httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(f"{_CAL}/bookings", headers=_cal_headers(key, "2024-08-13"), params=params)
+        resp.raise_for_status()
+        data = (resp.json() or {}).get("data") or []
+    except Exception as exc:
+        log.warning("calcom_find_bookings_failed", error=type(exc).__name__)
+        raise CalendarUnavailable("Bookings could not be read") from exc
+    if isinstance(data, dict):
+        data = data.get("bookings") or []
+    rows = [_booking_summary(b, tz) for b in data if isinstance(b, dict)]
+    return sorted([r for r in rows if r["status"] not in ("cancelled", "rejected")], key=lambda r: r["start"])
+
+
+async def reschedule_booking(api_key: str | None, uid: str, start: str, reason: str = "") -> str:
+    """Move a booking to a new start. Returns the new booking's link; raises BookingRejected if Cal.com refuses."""
+    key = _key(api_key)
+    if not key or not uid:
+        raise CalendarUnavailable("Calendar is not connected")
+    body = {"start": _utc_start(start), "reschedulingReason": (reason or "Rescheduled on a call")[:200]}
+    try:
+        async with asyncio.timeout(10.0), httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(f"{_CAL}/bookings/{uid}/reschedule", headers=_cal_headers(key, "2024-08-13"), json=body)
+    except Exception as exc:
+        raise CalendarUnavailable("Reschedule result unavailable; do not retry automatically") from exc
+    if 400 <= resp.status_code < 500:
+        raise _rejection(resp)
+    if resp.status_code >= 300:
+        raise CalendarUnavailable("Reschedule result unavailable; do not retry automatically")
+    data = (resp.json() or {}).get("data") or {}
+    new_uid = data.get("uid") or data.get("id") or uid
+    return f"https://cal.com/booking/{new_uid}"
+
+
+async def cancel_booking(api_key: str | None, uid: str, reason: str = "") -> None:
+    key = _key(api_key)
+    if not key or not uid:
+        raise CalendarUnavailable("Calendar is not connected")
+    try:
+        async with asyncio.timeout(10.0), httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(f"{_CAL}/bookings/{uid}/cancel", headers=_cal_headers(key, "2024-08-13"),
+                                     json={"cancellationReason": (reason or "Cancelled on a call")[:200]})
+    except Exception as exc:
+        raise CalendarUnavailable("Cancel result unavailable; do not retry automatically") from exc
+    if 400 <= resp.status_code < 500:
+        raise _rejection(resp)
+    if resp.status_code >= 300:
+        raise CalendarUnavailable("Cancel result unavailable; do not retry automatically")

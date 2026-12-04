@@ -126,7 +126,8 @@ def _us_number_missing_1(digits: str) -> bool:
 
 
 def _build_metadata(call_log: CallLog, agent: Agent | None, variables: dict, call_type: str,
-                    lead: Lead | None, max_seconds: int | None = None, pronunciations: list | None = None) -> str:
+                    lead: Lead | None, max_seconds: int | None = None, pronunciations: list | None = None,
+                    text_tools: list | None = None) -> str:
     meta: dict = {
         "call_log_id": str(call_log.id),
         "call_type": call_type,
@@ -144,6 +145,8 @@ def _build_metadata(call_log: CallLog, agent: Agent | None, variables: dict, cal
         meta["agent_id"] = str(agent.id)
         from app.agent.runtime import with_pronunciations
         meta["agent"] = with_pronunciations(agent_to_runtime(agent), pronunciations)
+        if text_tools:
+            meta["agent"]["text_tools"] = text_tools
         if max_seconds:
             meta["agent"]["max_duration_seconds"] = min(meta["agent"].get("max_duration_seconds") or 600, max_seconds)
     raw = json.dumps(meta)
@@ -482,8 +485,10 @@ class CallService:
             conns = (await db.execute(select(CrmConnection).where(CrmConnection.org_id == org.id))).scalars().all()
             variables = crm_vars.apply(variables, lead, agent, list(conns))
         from app.agent.runtime import account_pronunciations
+        from app.services.texting import tools_for as _text_tools
         metadata = _build_metadata(call_log, agent, variables, "outbound", lead, max_seconds=max_seconds,
-                                   pronunciations=await account_pronunciations(db, agent.org_id if agent else None))
+                                   pronunciations=await account_pronunciations(db, agent.org_id if agent else None),
+                                   text_tools=await _text_tools(db, agent))
         if record and carrier in ("signalwire", "plivo") and settings.recording_via_twilio:
             # Twilio-recording mode: carriers off the Twilio trunk are recorded in our worker instead.
             call_log.recording_key = recordings.key_for(org.id, call_log.id)
@@ -1192,6 +1197,10 @@ async def emit_call_events(call_id: uuid.UUID) -> None:
     if push:
         from app.services.crm.sync import schedule_push
         schedule_push(call.org_id, data)
+    if call.call_type in ("outbound", "inbound"):
+        from app.services.texting import schedule_after_call
+        schedule_after_call(call.org_id, {**data, "direction": call.call_type,
+                                          "to_phone": call.from_phone if call.call_type == "inbound" else call.to_phone})
     if call.outcome == "meeting_booked":
         await emit_event(call.org_id, "meeting.booked", data)
 

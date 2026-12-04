@@ -142,3 +142,19 @@ async def call_outcome(
     )
     background_tasks.add_task(analyze_and_store, call_log_id)
     return {"message": "Outcome recorded", "call_log_id": call_log_id}
+
+
+class TextIn(BaseModel):
+    automation_id: str
+
+
+@router.post("/calls/{call_log_id}/text")
+async def send_text_during_call(call_log_id: uuid.UUID, body: TextIn, db: Annotated[AsyncSession, Depends(get_db)]):
+    """The agent sends one of its during-call texts to the person it's talking to."""
+    from app.models.call_log import CallLog
+    from app.services import texting
+
+    call = await db.get(CallLog, call_log_id)
+    if call is None or call.org_id is None:
+        return {"message": "Texting isn't available on this call. Don't promise a text."}
+    return {"message": await texting.send_during_call(db, call, body.automation_id)}

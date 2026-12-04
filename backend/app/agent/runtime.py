@@ -183,8 +183,16 @@ def with_pronunciations(cfg: dict, shared: list[dict] | None) -> dict:
 
 async def runtime_for(db, agent, *, secrets: bool = False) -> dict:
     """agent_to_runtime plus the account-wide pronunciations (applied after the agent's own)."""
-    return with_pronunciations(agent_to_runtime(agent, secrets=secrets),
-                               await account_pronunciations(db, getattr(agent, "org_id", None)))
+    cfg = with_pronunciations(agent_to_runtime(agent, secrets=secrets),
+                              await account_pronunciations(db, getattr(agent, "org_id", None)))
+    try:
+        from app.services.texting import tools_for
+        tools = await tools_for(db, agent)
+    except Exception:
+        tools = []
+    if tools:
+        cfg["text_tools"] = tools
+    return cfg
 
 
 def missing_vars(text: str, variables: dict | None) -> list[str]:

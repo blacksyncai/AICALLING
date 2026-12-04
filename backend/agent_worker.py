@@ -995,7 +995,8 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 address: Where to meet, only if the calendar asked for an address and the contact gave one.
             """
             if run.meeting_time:
-                return f"Already booked for {run.meeting_time}. Do not create a second booking; changes need a teammate."
+                return (f"Already booked for {run.meeting_time}. Do not create a second booking; to change it use "
+                        "find_existing_meeting and reschedule_meeting.")
             if not run.slots:
                 return "No slots offered yet. Call check_availability first."
             chosen = _cal.pick_slot(run.slots, slot, cfg.get("calendar_timezone"), run.last_found)
@@ -1078,6 +1079,120 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 return "Booking is not confirmed. Do not retry or promise confirmation; offer a teammate follow-up."
 
         tools += [function_tool(check_availability), function_tool(book_appointment)]
+
+        if (cfg.get("calendar_provider") or "calcom") == "calcom":
+            # Read and change the contact's own Cal.com bookings (never anyone else's: matched by their email).
+            existing: dict = {}
+
+            def _contact_email() -> str:
+                return (run.email or (cfg_vars or {}).get("email") or "").strip()
+
+            async def find_existing_meeting(context: RunContext, email: str = "") -> str:
+                """Look up the contact's upcoming meetings on the calendar. Use it when they mention a meeting they
+                already have, want to change or cancel one, or ask when it is.
+
+                Args:
+                    email: The contact's email if they just gave it; empty to use the one on file.
+                """
+                from app.agent.runtime import normalize_email
+                who = normalize_email(email) if email else _contact_email()
+                if not who:
+                    return "No email on file. Ask for the email they booked with (have them spell it), then call this again."
+                try:
+                    found = await _cal.find_bookings(cfg.get("calcom_api_key"), email=who, tz=cfg.get("calendar_timezone"))
+                except _cal.CalendarUnavailable:
+                    _record("find_existing_meeting", {}, {"error": "calendar unavailable"}, success=False)
+                    return "Couldn't read the calendar right now. Don't guess; offer to have the team follow up."
+                existing["list"], existing["email"] = found, who
+                _record("find_existing_meeting", {"email": who}, {"meetings": [b["label"] for b in found]})
+                if not found:
+                    return f"No upcoming meeting under {who}. Ask if they booked with a different email, or offer to book one."
+                return ("Upcoming: " + "; ".join(f"{b['label']} ({b['title']})" if b["title"] else b["label"] for b in found)
+                        + ". To move it, use check_availability then reschedule_meeting; to cancel, cancel_meeting.")
+
+            async def reschedule_meeting(slot: str, context: RunContext, meeting: str = "") -> str:
+                """Move their existing meeting to one of the slots from check_availability. Confirm the new time
+                with them first.
+
+                Args:
+                    slot: The exact label of the new slot, as returned by check_availability.
+                    meeting: Which existing meeting (its time as said by find_existing_meeting) if they have several.
+                """
+                rows = existing.get("list") or []
+                if not rows:
+                    return "Call find_existing_meeting first."
+                target = next((b for b in rows if meeting and meeting.lower() in b["label"].lower()), rows[0])
+                chosen = _cal.pick_slot(run.slots, slot, cfg.get("calendar_timezone"), run.last_found) if run.slots else None
+                if not chosen:
+                    return "No new time chosen. Call check_availability, offer times, then pass the label they pick."
+                from app.agent.committed_actions import ActionUncertain, NoAction
+
+                async def _move():
+                    try:
+                        link = await _cal.reschedule_booking(cfg.get("calcom_api_key"), target["uid"], chosen["start"])
+                    except _cal.BookingRejected as exc:
+                        _record("reschedule_meeting", {"slot": slot}, {"error": exc.reason}, success=False)
+                        if exc.slot_taken:
+                            run.slots = [s for s in run.slots if s["start"] != chosen["start"]]
+                            raise NoAction("Not moved: that time was just taken. Check availability again.") from exc
+                        raise NoAction("Not moved: the calendar refused. Keep the original time and say the team "
+                                       "will follow up to move it.") from exc
+                    run.meeting_link, run.meeting_time = link, chosen["label"]
+                    run.email = run.email or existing.get("email") or ""
+                    target["label"], target["start"] = chosen["label"], chosen["start"]
+                    _record("reschedule_meeting", {"from": target.get("uid"), "slot": slot}, {"moved_to": chosen["label"]})
+                    return f"Moved to {chosen['label']}. Confirm the new time with them."
+                try:
+                    return await run.actions.run(("booking",), _move, context=context)
+                except NoAction as exc:
+                    return str(exc)
+                except (ActionUncertain, _cal.CalendarUnavailable):
+                    return "The change isn't confirmed. Don't retry; tell them the team will confirm the time."
+
+            async def cancel_meeting(context: RunContext, reason: str = "", meeting: str = "") -> str:
+                """Cancel their existing meeting, only after they clearly ask to cancel (offer to reschedule first).
+
+                Args:
+                    reason: Why, in a few words, if they said.
+                    meeting: Which meeting (its time) if they have several.
+                """
+                rows = existing.get("list") or []
+                if not rows:
+                    return "Call find_existing_meeting first."
+                target = next((b for b in rows if meeting and meeting.lower() in b["label"].lower()), rows[0])
+                try:
+                    await _cal.cancel_booking(cfg.get("calcom_api_key"), target["uid"], reason)
+                except _cal.CalendarUnavailable:
+                    _record("cancel_meeting", {}, {"error": "not confirmed"}, success=False)
+                    return "The cancellation isn't confirmed. Tell them the team will take care of it."
+                existing["list"] = [b for b in rows if b is not target]
+                _record("cancel_meeting", {"meeting": target["label"], "reason": reason}, {"cancelled": target["label"]})
+                return f"Cancelled {target['label']}. Let them know, and ask if they'd like a different time."
+
+            tools += [function_tool(find_existing_meeting), function_tool(reschedule_meeting), function_tool(cancel_meeting)]
+
+    text_tools = [t for t in (cfg.get("text_tools") or []) if isinstance(t, dict) and t.get("id")]
+    if text_tools and run.call_type in ("outbound", "inbound") and run.call_log_id:
+        by_name = {(t.get("name") or "").strip().lower(): t for t in text_tools}
+        menu = "\n".join(f"- {t.get('name')}: {t.get('when') or 'when it fits'}" for t in text_tools)
+
+        async def send_text(which: str, context: RunContext) -> str:
+            """Text the person you're talking to (their phone number on this call). Only send what's listed."""
+            pick = by_name.get((which or "").strip().lower()) or (text_tools[0] if len(text_tools) == 1 else None)
+            if pick is None:
+                return "Unknown text. Pass one of: " + "; ".join(t.get("name") or "" for t in text_tools)
+            try:
+                resp = await _api_post(f"/internal/calls/{run.call_log_id}/text", json={"automation_id": pick["id"]})
+                msg = (resp.json() or {}).get("message") or "Not sent."
+            except Exception as exc:
+                log.warning("send_text_failed", error=str(exc)[:200])
+                msg = "The text didn't go through. Don't say it was sent."
+            _record("send_text", {"text": pick.get("name")}, {"result": msg[:200]})
+            return msg
+
+        tools.append(function_tool(send_text, description=(
+            "Send a text message to the person on this call. Say you're sending it, then call this. "
+            "Pass the text's name. Texts you can send, and when:\n" + menu)))
 
     transfer_to = (cfg.get("transfer_number") or "").strip()
     if transfer_to and run.call_type in ("outbound", "inbound"):  # the prompt offers it on every phone call

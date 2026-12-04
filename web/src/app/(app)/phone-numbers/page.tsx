@@ -5,6 +5,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import useSWR from "swr";
 import { useToast } from "@/components/toast";
 import { TextingCard } from "@/components/phone/TextingCard";
+import { TextAutomations } from "@/components/phone/TextAutomations";
 import { NumberPackCard } from "@/components/phone/NumberPackCard";
 import { CallbackCard } from "@/components/phone/CallbackCard";
 import MatteAlertFeedback from "@/components/ui/matte-alert-feedback";
@@ -141,6 +142,7 @@ export default function PhoneNumbersPage() {
             <CallbackCard />
             <NumberPackCard onChanged={() => void mutate()} />
             <TextingCard />
+            <TextAutomations />
             {data.requests.length > 0 && (
               <Card>
                 <CardHeader title="Your requests" />

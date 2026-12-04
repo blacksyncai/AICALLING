@@ -2,7 +2,7 @@
 
 import { MessageSquareText } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import useSWR from "swr";
+import useSWR, { mutate as refreshKey } from "swr";
 import { useToast } from "@/components/toast";
 import { Badge, Button, Card, CardHeader, Field, Input, Notice } from "@/components/ui";
 import { del, fetcher, post, put } from "@/lib/api";
@@ -64,6 +64,7 @@ export function TextingCard() {
         messaging_profile_id: profile.trim(),
       });
       await mutate();
+      void refreshKey("/api/texting");
       setEditing(false);
       setSecret("");
       toast("Texting connected");
@@ -81,9 +82,11 @@ export function TextingCard() {
       const r = await post<{ to: string }>("/api/phone-numbers/messaging/test", { to: testTo.trim() });
       toast(`Test text sent to ${r.to}`);
       await mutate();
+      void refreshKey("/api/texting");
     } catch (err) {
       toast((err as Error).message, "error");
       await mutate();
+      void refreshKey("/api/texting");
     } finally {
       setBusy(null);
     }
@@ -95,6 +98,7 @@ export function TextingCard() {
     try {
       await del("/api/phone-numbers/messaging");
       await mutate();
+      void refreshKey("/api/texting");
     } catch (err) {
       toast((err as Error).message, "error");
     } finally {

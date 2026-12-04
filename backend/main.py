@@ -76,6 +76,8 @@ async def lifespan(app: FastAPI):
     track_desk_task = start_track_desk() if settings.run_startup_jobs else asyncio.create_task(asyncio.sleep(0))
     from app.services.call_alerts import start_worker as start_alerts
     alert_task = start_alerts() if settings.run_startup_jobs else asyncio.create_task(asyncio.sleep(0))
+    from app.services.texting import start_worker as start_texting
+    texting_task = start_texting() if settings.run_startup_jobs else asyncio.create_task(asyncio.sleep(0))
     from app.services.outbound_call import fix_mislabeled_outcomes
     from app.services.outbound_call import repair_contact_statuses
 
@@ -255,6 +257,7 @@ async def lifespan(app: FastAPI):
     manual_plan_task.cancel()
     after_start_task.cancel()
     alert_task.cancel()
+    texting_task.cancel()
     track_desk_task.cancel()
     repair_task.cancel()
     log.info("pounce_shutting_down")
@@ -321,6 +324,8 @@ from app.routers import admin_emails  # noqa: E402
 app.include_router(admin_emails.router)
 from app.routers import bandwidth_hooks  # noqa: E402
 app.include_router(bandwidth_hooks.router)
+from app.routers import texting as texting_router  # noqa: E402
+app.include_router(texting_router.router)
 from app.routers import resend_hooks  # noqa: E402
 app.include_router(resend_hooks.router)
 from app.routers import mcp, oauth  # noqa: E402

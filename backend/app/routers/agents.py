@@ -382,6 +382,29 @@ async def calendly_event_types(agent_id: uuid.UUID, body: CalendlyIn, ctx: CtxDe
         raise HTTPException(status_code=502, detail="Couldn't reach Calendly. Try again.") from exc
 
 
+@router.post("/{agent_id}/calcom/event-types")
+async def calcom_event_types(agent_id: uuid.UUID, body: CalendlyIn, ctx: CtxDep, db: DbDep):
+    """The event types a Cal.com key can book, to pick one in the editor (nothing is saved here)."""
+    from app.services.calendar import calcom_event_types as list_types
+    from app.services.secret_store import decrypt_value
+
+    agent = await _get_agent(db, ctx, agent_id)
+    key = body.api_key.strip()
+    if not key and (agent.calendar_provider or "calcom") == "calcom":
+        key = decrypt_value(agent.calcom_api_key_enc) or ""
+    if not key:
+        raise HTTPException(status_code=400, detail="Paste your Cal.com API key first.")
+    try:
+        return {"event_types": await list_types(key)}
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (401, 403):
+            raise HTTPException(status_code=400, detail="Cal.com didn't accept that key. Create one under Cal.com → "
+                                "Settings → Developer → API keys.") from exc
+        raise HTTPException(status_code=502, detail="Couldn't reach Cal.com. Try again.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Couldn't reach Cal.com. Try again.") from exc
+
+
 @router.get("/{agent_id}/versions")
 async def list_versions(agent_id: uuid.UUID, ctx: CtxDep, db: DbDep):
     from app.models.playbook import AgentVersion

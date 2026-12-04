@@ -62,6 +62,8 @@ class Lead(Base):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Never dial this contact (NULL = False).
     do_not_call: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    # Replied STOP to a text: never texted again (calls are separate; do_not_call covers those).
+    sms_opt_out: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
 
     # ── Source ────────────────────────────────────────────────────────────────
     intent_source: Mapped[str] = mapped_column(
