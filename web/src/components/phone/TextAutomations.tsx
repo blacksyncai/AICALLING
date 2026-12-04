@@ -1,7 +1,7 @@
 "use client";
 
-import { Megaphone, Plus, Trash2, Workflow } from "lucide-react";
-import { useState } from "react";
+import { ArrowLeft, Megaphone, Plus, Send, Trash2, Workflow } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { useToast } from "@/components/toast";
 import { Badge, Button, Card, CardHeader, Field, Input, Modal, Notice, Select, Tabs, Textarea } from "@/components/ui";
@@ -44,6 +44,7 @@ interface Overview {
   blasts: Blast[];
   agents: { id: string; name: string }[];
   variables: string[];
+  unread: number;
 }
 
 interface Text {
@@ -99,7 +100,7 @@ function triggerLabel(t: Trigger) {
 /** Texting automations, blasts and the text log. Shown under the texting connection once it's set up. */
 export function TextAutomations() {
   const { data, mutate } = useSWR<Overview>("/api/texting", fetcher);
-  const [tab, setTab] = useState<"automations" | "blasts" | "texts">("automations");
+  const [tab, setTab] = useState<"inbox" | "automations" | "blasts" | "texts">("inbox");
   if (!data?.connected) return null;
   return (
     <Card>
@@ -109,18 +110,20 @@ export function TextAutomations() {
             <Workflow className="h-4 w-4 text-brand-600" /> Texting automations
           </span>
         }
-        description="Texts your agents send during calls, after calls, and when nobody picks up, plus one-off blasts."
+        description="Replies, texts your agents send during calls, after calls and when nobody picks up, and one-off blasts."
       />
       <div className="space-y-4 p-5">
         <Tabs
           value={tab}
           onChange={setTab}
           tabs={[
+            { value: "inbox", label: `Inbox${data.unread ? ` (${data.unread})` : ""}` },
             { value: "automations", label: `Automations${data.automations.length ? ` (${data.automations.length})` : ""}` },
             { value: "blasts", label: "Blasts" },
             { value: "texts", label: "Texts" },
           ]}
         />
+        {tab === "inbox" && <Inbox onRead={() => void mutate()} />}
         {tab === "automations" && <AutomationList data={data} onChanged={() => void mutate()} />}
         {tab === "blasts" && <Blasts data={data} onChanged={() => void mutate()} />}
         {tab === "texts" && <TextLog />}
@@ -555,6 +558,183 @@ function Replies({ data }: { data: Overview }) {
       </button>{" "}
       (replaces your number's current incoming-text setting), or paste this into it:
       <code className="mt-1 block break-all rounded bg-white px-2 py-1 text-zinc-700 ring-1 ring-zinc-200">{data.reply_url}</code>
+    </div>
+  );
+}
+
+interface Conversation {
+  phone: string;
+  lead_id: string | null;
+  name: string;
+  opted_out: boolean;
+  last_body: string;
+  last_direction: "in" | "out";
+  last_at: string;
+  unread: number;
+  replied: boolean;
+}
+
+interface Thread {
+  phone: string;
+  name: string;
+  lead_id: string | null;
+  blocked: string | null;
+  messages: { id: string; direction: "in" | "out"; body: string; status: string; error: string | null; at: string; source: string }[];
+}
+
+function when(iso: string) {
+  const d = new Date(iso);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    : d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+/** Two-way texting: every conversation, newest first; open one to read and reply. */
+function Inbox({ onRead }: { onRead: () => void }) {
+  const [onlyReplies, setOnlyReplies] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  const { data, mutate } = useSWR<{ conversations: Conversation[] }>("/api/texting/conversations", fetcher, { refreshInterval: 10000 });
+  if (!data) return null;
+  const list = data.conversations.filter((c) => !onlyReplies || c.replied);
+  if (open) {
+    return (
+      <ThreadView
+        phone={open}
+        onBack={() => {
+          setOpen(null);
+          void mutate();
+        }}
+        onRead={() => {
+          onRead();
+          void mutate();
+        }}
+      />
+    );
+  }
+  return (
+    <div className="space-y-2">
+      <label className="flex items-center gap-2 text-xs text-zinc-600">
+        <input type="checkbox" className="h-3.5 w-3.5 accent-brand-600" checked={onlyReplies} onChange={(e) => setOnlyReplies(e.target.checked)} />
+        Only people who replied
+      </label>
+      {list.length === 0 ? (
+        <p className="text-sm text-zinc-500">{onlyReplies ? "No replies yet." : "No texts yet. Conversations show up here once texts go out or someone texts your number."}</p>
+      ) : (
+        <ul className="max-h-[28rem] divide-y divide-zinc-100 overflow-y-auto rounded-lg border border-zinc-200">
+          {list.map((c) => (
+            <li key={c.phone}>
+              <button type="button" onClick={() => setOpen(c.phone)} className="flex w-full items-start gap-3 px-4 py-2.5 text-left hover:bg-zinc-50">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 text-sm">
+                    <span className={cn("truncate text-zinc-900", c.unread > 0 && "font-semibold")}>{c.name || c.phone}</span>
+                    {c.opted_out && <Badge tone="gray">Opted out</Badge>}
+                  </div>
+                  <div className={cn("truncate text-xs", c.unread ? "text-zinc-800" : "text-zinc-500")}>
+                    {c.last_direction === "out" ? "You: " : ""}
+                    {c.last_body}
+                  </div>
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-1">
+                  <span className="text-[11px] text-zinc-400">{when(c.last_at)}</span>
+                  {c.unread > 0 && <span className="rounded-full bg-brand-600 px-1.5 text-[10px] font-semibold text-white">{c.unread}</span>}
+                </div>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function ThreadView({ phone, onBack, onRead }: { phone: string; onBack: () => void; onRead: () => void }) {
+  const toast = useToast();
+  const key = `/api/texting/conversations/${encodeURIComponent(phone)}`;
+  const { data, mutate } = useSWR<Thread>(key, fetcher, { refreshInterval: 8000 });
+  const [body, setBody] = useState("");
+  const [busy, setBusy] = useState(false);
+  const end = useRef<HTMLDivElement>(null);
+  const count = data?.messages.length ?? 0;
+
+  useEffect(() => {
+    if (count) onRead();
+    end.current?.scrollIntoView({ block: "nearest" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [count]);
+
+  async function send() {
+    if (!body.trim()) return;
+    setBusy(true);
+    try {
+      await post(`${key}/reply`, { body: body.trim() });
+      setBody("");
+      await mutate();
+    } catch (e) {
+      toast((e as Error).message, "error");
+      await mutate();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <button type="button" onClick={onBack} className="rounded p-1 text-zinc-500 hover:bg-zinc-100" aria-label="Back to conversations">
+          <ArrowLeft className="h-4 w-4" />
+        </button>
+        <div className="min-w-0">
+          <div className="truncate text-sm font-medium text-zinc-900">{data?.name || phone}</div>
+          {data?.name && <div className="text-xs text-zinc-500">{phone}</div>}
+        </div>
+      </div>
+      <div className="max-h-[24rem] space-y-2 overflow-y-auto rounded-lg border border-zinc-200 bg-zinc-50/60 p-3">
+        {data?.messages.map((m) => (
+          <div key={m.id} className={cn("flex", m.direction === "out" ? "justify-end" : "justify-start")}>
+            <div className="max-w-[80%]">
+              <div
+                className={cn(
+                  "whitespace-pre-line rounded-2xl px-3 py-2 text-sm",
+                  m.direction === "out" ? "bg-brand-600 text-white" : "bg-white text-zinc-800 ring-1 ring-zinc-200",
+                  m.status === "failed" && "bg-red-50 text-red-800 ring-1 ring-red-200",
+                  m.status === "queued" && "opacity-60",
+                )}
+              >
+                {m.body}
+              </div>
+              <div className={cn("mt-0.5 text-[11px] text-zinc-400", m.direction === "out" && "text-right")}>
+                {m.status === "queued" ? "Scheduled " : ""}
+                {when(m.at)}
+                {m.source ? ` · ${m.source}` : ""}
+                {m.status === "failed" ? ` · Not sent: ${m.error ?? ""}` : ""}
+              </div>
+            </div>
+          </div>
+        ))}
+        <div ref={end} />
+      </div>
+      {data?.blocked ? (
+        <Notice tone="amber">You can't text them: {data.blocked}</Notice>
+      ) : (
+        <div className="flex items-end gap-2">
+          <Textarea
+            rows={2}
+            maxLength={600}
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+            placeholder="Type a reply…"
+          />
+          <Button variant="primary" loading={busy} disabled={!body.trim()} onClick={() => void send()} aria-label="Send">
+            <Send className="h-4 w-4" />
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

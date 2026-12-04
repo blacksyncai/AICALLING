@@ -94,7 +94,7 @@ def _clean_steps(steps: list[Step], trigger: str) -> list[dict]:
 
 
 def inbound_url(token: str) -> str:
-    base = (settings.app_url or "").rstrip("/")
+    base = (settings.app_url or "https://blacksync.si").rstrip("/")  # the provider needs a full URL
     return f"{base}/api/texting/inbound/{token}"
 
 
@@ -123,6 +123,8 @@ async def overview(ctx: CtxDep, db: DbDep):
         "blasts": [{"id": str(b.id), "name": b.name, "body": b.body, "status": b.status, "total": b.total,
                     "counts": counts.get(b.id, {}), "created_at": b.created_at.isoformat()} for b in blasts],
         "agents": [{"id": str(k), "name": v} for k, v in agents.items()],
+        "unread": (await db.execute(select(func.count()).select_from(TextMessage).where(
+            TextMessage.org_id == ctx.org.id, TextMessage.direction == "in", TextMessage.seen_at.is_(None)))).scalar() or 0,
         "variables": ["first_name", "name", "agent_name", "business_name", "meeting_time", "meeting_link",
                       "property_street", "property_address", "company", "email"],
     }
@@ -222,6 +224,107 @@ async def cancel_message(message_id: uuid.UUID, ctx: ManagerDep, db: DbDep):
     m.status, m.error = "cancelled", "Cancelled by you"
     await db.commit()
     return {"ok": True}
+
+
+# ── Inbox: conversations, one per phone number ────────────────────────────────
+
+class ReplyIn(BaseModel):
+    body: str = Field(min_length=1, max_length=texting.MAX_BODY)
+
+
+@router.get("/conversations")
+async def conversations(ctx: CtxDep, db: DbDep, limit: int = 100):
+    rows = (await db.execute(select(TextMessage).where(TextMessage.org_id == ctx.org.id,
+                                                       TextMessage.status != "cancelled")
+                             .order_by(TextMessage.created_at.desc()).limit(3000))).scalars().all()
+    threads: dict[str, dict] = {}
+    for r in rows:
+        if r.status == "queued" or not r.phone:
+            continue
+        t = threads.get(r.phone)
+        if t is None:
+            if len(threads) >= min(max(limit, 1), 300):
+                continue
+            t = threads[r.phone] = {"phone": r.phone, "lead_id": r.lead_id, "last": r, "unread": 0, "replied": False}
+        t["lead_id"] = t["lead_id"] or r.lead_id
+        if r.direction == "in":
+            t["replied"] = True
+            if r.seen_at is None:
+                t["unread"] += 1
+    ids = {t["lead_id"] for t in threads.values() if t["lead_id"]}
+    leads = {l.id: l for l in (await db.execute(select(Lead).where(Lead.id.in_(ids)))).scalars().all()} if ids else {}
+    out = []
+    for t in threads.values():
+        lead, last = leads.get(t["lead_id"]), t["last"]
+        out.append({"phone": t["phone"], "lead_id": str(lead.id) if lead else None,
+                    "name": lead.name if lead else "", "opted_out": bool(lead and lead.sms_opt_out),
+                    "last_body": last.body[:160], "last_direction": last.direction,
+                    "last_at": (last.sent_at or last.created_at).isoformat(), "unread": t["unread"],
+                    "replied": t["replied"]})
+    return {"conversations": out}
+
+
+def _phone_arg(phone: str) -> str:
+    from app.services.contacts import normalize_phone
+
+    p = normalize_phone(phone or "")
+    if not p:
+        raise HTTPException(status_code=400, detail="That isn't a phone number.")
+    return p
+
+
+async def _lead_for(db, org_id, phone: str) -> Lead | None:
+    return (await db.execute(select(Lead).where(Lead.org_id == org_id, Lead.phone == phone)
+                             .order_by(Lead.created_at.desc()))).scalars().first()
+
+
+@router.get("/conversations/{phone}")
+async def conversation(phone: str, ctx: CtxDep, db: DbDep):
+    from sqlalchemy import update
+
+    phone = _phone_arg(phone)
+    rows = (await db.execute(select(TextMessage).where(TextMessage.org_id == ctx.org.id, TextMessage.phone == phone,
+                                                       TextMessage.status != "cancelled")
+                             .order_by(TextMessage.created_at.desc()).limit(300))).scalars().all()
+    await db.execute(update(TextMessage).where(TextMessage.org_id == ctx.org.id, TextMessage.phone == phone,
+                                               TextMessage.direction == "in", TextMessage.seen_at.is_(None))
+                     .values(seen_at=texting.now()))
+    await db.commit()
+    lead = await _lead_for(db, ctx.org.id, phone)
+    autos = {a.id: a.name for a in (await db.execute(select(TextAutomation).where(
+        TextAutomation.org_id == ctx.org.id))).scalars().all()}
+    return {
+        "phone": phone, "name": lead.name if lead else "", "lead_id": str(lead.id) if lead else None,
+        "blocked": await texting.blocked(db, lead, phone, ctx.org.id),
+        "messages": [{
+            "id": str(r.id), "direction": r.direction, "body": r.body, "status": r.status, "error": r.error,
+            "at": (r.sent_at or r.send_at or r.created_at).isoformat(),
+            "source": ("You" if r.user_id else autos.get(r.automation_id, "") if r.automation_id
+                       else "Text blast" if r.blast_id else ""),
+        } for r in reversed(rows)],
+    }
+
+
+@router.post("/conversations/{phone}/reply")
+async def reply(phone: str, body: ReplyIn, ctx: CtxDep, db: DbDep):
+    """Text a contact back from the inbox. Sent right away (a person is answering them)."""
+    phone = _phone_arg(phone)
+    conn = await texting.connection(db, ctx.org.id)
+    if conn is None:
+        raise HTTPException(status_code=409, detail="Connect Twilio or Telnyx first.")
+    lead = await _lead_for(db, ctx.org.id, phone)
+    why = await texting.blocked(db, lead, phone, ctx.org.id)
+    if why:
+        raise HTTPException(status_code=409, detail=f"Can't text them: {why}")
+    msg = TextMessage(org_id=ctx.org.id, lead_id=lead.id if lead else None, phone=phone, direction="out",
+                      body=body.body.strip(), status="queued", send_at=texting.now(), user_id=ctx.user.id)
+    db.add(msg)
+    await db.flush()
+    await texting._send_one(db, conn, msg)
+    await db.commit()
+    if msg.status != "sent":
+        raise HTTPException(status_code=400, detail=msg.error or "It didn't send.")
+    return {"id": str(msg.id), "status": msg.status}
 
 
 @router.post("/blasts")
