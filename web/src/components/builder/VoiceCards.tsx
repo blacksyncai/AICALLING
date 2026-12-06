@@ -48,6 +48,7 @@ export function suggestedVoices(
   language: string,
   selected: string,
   pinned: string[] = [],
+  house: string[] = HOUSE_VOICES,
 ): Voice[] {
   const all = [...(voices?.featured ?? []), ...(voices?.voices ?? [])];
   const seen = new Set<string>();
@@ -61,7 +62,7 @@ export function suggestedVoices(
   const standard = pool.filter((v) => v.category !== "premium");
   const premium = pool.filter((v) => v.category === "premium");
   const byId = (id: string) => unique.find((v) => v.id === id);
-  const fixed = [...HOUSE_VOICES, ...pinned]
+  const fixed = [...house, ...pinned]
     .map(byId)
     .filter((v): v is Voice => !!v);
   const ids = new Set<string>();
@@ -147,6 +148,7 @@ export function VoiceCards({
   language,
   onChange,
   pinned,
+  house,
 }: {
   voices: VoicesResponse | undefined;
   value: string;
@@ -154,6 +156,8 @@ export function VoiceCards({
   onChange: (id: string) => void;
   /** Voice ids to show right after the selected one. */
   pinned?: string[];
+  /** Replaces the house voices (the first cards, in order). */
+  house?: string[];
 }) {
   const [libraryOpen, setLibraryOpen] = useState(false);
   // Voices in the library, counting a speaker with several tones or versions once (as the picker shows them).
@@ -173,8 +177,8 @@ export function VoiceCards({
   );
   const { playing, loading, error, toggle, stop } = usePreview(language);
   const picks = useMemo(
-    () => suggestedVoices(voices, language, value, pinned),
-    [voices, language, value, pinned],
+    () => suggestedVoices(voices, language, value, pinned, house),
+    [voices, language, value, pinned, house],
   );
   const surcharge = rates?.premium_voice_surcharge ?? 0;
   const canPreview = voices?.source !== "fallback";

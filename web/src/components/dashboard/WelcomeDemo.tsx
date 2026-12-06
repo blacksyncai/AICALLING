@@ -18,6 +18,13 @@ const key = (orgId: string) => `blacksync:welcome-demo-hidden:${orgId}`;
 /** First visit: pick a voice for Synchro (the welcome demo agent) and talk to it in the browser. */
 // Zain (Version 1) right after the selected voice on the demo.
 const DEMO_PINNED = ["fishaudio:v_goYxyDbAUbfP"];
+// Marissa, Zane, Vivian, Mia (Vivian takes Lauren's place on the demo).
+const DEMO_HOUSE = [
+  "97f03c16-fab2-4747-b655-9caefbd68fcf",
+  "67076421-33a2-4dc5-b8b3-49dfdea3ae69",
+  "37f2ad99-0bb7-421c-aaaa-5a57f2f6699c",
+  "26def8d4-b397-4d79-b5f1-d554d16ba4fe",
+];
 
 export function WelcomeDemo() {
   const { session } = useSession();
@@ -89,7 +96,7 @@ export function WelcomeDemo() {
       <div className="grid gap-5 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="min-w-0">
           <p className="mb-2 text-xs font-medium text-zinc-700">1. Choose her voice</p>
-          <VoiceCards voices={voices} value={voice ?? demo.voice_id} language={demo.language || "en"} onChange={(id) => void pickVoice(id)} pinned={DEMO_PINNED} />
+          <VoiceCards voices={voices} value={voice ?? demo.voice_id} language={demo.language || "en"} onChange={(id) => void pickVoice(id)} pinned={DEMO_PINNED} house={DEMO_HOUSE} />
         </div>
         <div className="min-w-0">
           <p className="mb-2 text-xs font-medium text-zinc-700">2. Say hi</p>
