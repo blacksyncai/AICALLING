@@ -33,6 +33,7 @@ const PREVIEW_LINE =
 export const HOUSE_VOICES = [
   "97f03c16-fab2-4747-b655-9caefbd68fcf",
   "67076421-33a2-4dc5-b8b3-49dfdea3ae69",
+  "37f2ad99-0bb7-421c-aaaa-5a57f2f6699c", // Vivian · Version 1
   "26def8d4-b397-4d79-b5f1-d554d16ba4fe",
   "91e4713f-2150-4be6-8564-2d121bbd8c10",
   "lkcartesia:v_ZMqDxhK7B6i6",
