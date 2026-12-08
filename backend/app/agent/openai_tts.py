@@ -48,6 +48,10 @@ async def synthesize_wav(voice_id: str, text: str, *, speed: float = 1.0) -> byt
             "https://api.openai.com/v1/audio/speech", headers={"Authorization": f"Bearer {settings.openai_api_key}"},
             json={"model": MODEL, "voice": provider_voice_id(voice_id), "input": text, "speed": _speed(speed),
                   "instructions": INSTRUCTIONS, "response_format": "pcm"})
+        if response.status_code >= 400:
+            import structlog
+            structlog.get_logger(__name__).warning("openai_tts_failed", status=response.status_code,
+                                                   body=response.text[:300])
         response.raise_for_status()
     if not response.content or len(response.content) % 2:
         raise ValueError("Invalid OpenAI audio response")
@@ -56,3 +60,24 @@ async def synthesize_wav(voice_id: str, text: str, *, speed: float = 1.0) -> byt
         wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(24000)
         wav.writeframes(response.content)
     return output.getvalue()
+
+
+# Startup check, shown on /api/health: what OpenAI answers for these voices with this account's key.
+CHECK: dict = {}
+
+
+async def check() -> None:
+    if not settings.openai_api_key:
+        CHECK["error"] = "no key"
+        return
+    async with httpx.AsyncClient(timeout=30) as client:
+        for model in (MODEL, "gpt-4o-mini-tts-2025-12-15", "tts-1"):
+            for voice in ("marin", "alloy"):
+                payload = {"model": model, "voice": voice, "input": "Hi.", "response_format": "pcm"}
+                try:
+                    r = await client.post("https://api.openai.com/v1/audio/speech", json=payload,
+                                          headers={"Authorization": f"Bearer {settings.openai_api_key}"})
+                    CHECK[f"{model}/{voice}"] = (r.status_code if r.status_code < 400
+                                                 else f"{r.status_code}: {r.text[:160]}")
+                except Exception as exc:
+                    CHECK[f"{model}/{voice}"] = f"{type(exc).__name__}: {str(exc)[:120]}"

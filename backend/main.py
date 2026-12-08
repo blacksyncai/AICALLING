@@ -121,6 +121,11 @@ async def lifespan(app: FastAPI):
             LIONS_GATE_FORM_RESULT.update(status="error", error=f"{type(exc).__name__}: {str(exc)[:200]}")
             log.warning("lions_gate_form_failed", error=str(exc)[:300])
         try:
+            from app.agent import openai_tts as _otts
+            await _otts.check()
+        except Exception as exc:
+            log.warning("openai_voice_check_failed", error=str(exc)[:300])
+        try:
             from app.services.call_corrections import lions_gate_start_small
             await lions_gate_start_small()
         except Exception as exc:
@@ -362,6 +367,7 @@ async def health():
         # Black Friday: each emailed account's skip-trace balance after the 20 free were added.
         "maxwell_stripe_code": __import__("app.services.billing.promos", fromlist=["MAXWELL_STRIPE"]).MAXWELL_STRIPE or None,
         "number_audit": __import__("app.services.number_audit", fromlist=["REPORT"]).REPORT or None,
+        "openai_voice_check": __import__("app.agent.openai_tts", fromlist=["CHECK"]).CHECK or None,
         "fred_stop": __import__("app.services.call_corrections", fromlist=["FRED_STOP_RESULT"]).FRED_STOP_RESULT or None,
         "lions_gate_form_widen": __import__("app.services.call_corrections", fromlist=["LIONS_GATE_FORM_WIDEN"]).LIONS_GATE_FORM_WIDEN or None,
         "lions_gate_start_small": __import__("app.services.call_corrections", fromlist=["LIONS_GATE_START_SMALL"]).LIONS_GATE_START_SMALL or None,
