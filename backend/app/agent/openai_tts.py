@@ -70,6 +70,17 @@ async def check() -> None:
     if not settings.openai_api_key:
         CHECK["error"] = "no key"
         return
+    try:
+        wav = await synthesize_wav("openai:marin", "Hey there, this is a quick preview of how I'll sound.", speed=1.0)
+        CHECK["synthesize_wav"] = f"ok {len(wav)} bytes"
+    except Exception as exc:
+        CHECK["synthesize_wav"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    try:
+        from app.routers import settings as routes
+        r = await routes.preview_voice(routes.VoicePreview(voice_id="openai:cedar", text="Hey there, quick preview."))
+        CHECK["preview_route"] = f"{r.status_code} {r.media_type} {len(r.body)} bytes"
+    except Exception as exc:
+        CHECK["preview_route"] = f"{type(exc).__name__}: {getattr(exc, 'detail', None) or str(exc)[:200]}"
     async with httpx.AsyncClient(timeout=30) as client:
         for model in (MODEL, "gpt-4o-mini-tts-2025-12-15", "tts-1"):
             for voice in ("marin", "alloy"):
