@@ -131,8 +131,41 @@ export function Logo({ p }: { p: Provider }) {
 // Native connectors on the roadmap (shown as "coming soon" next to the ones the API lists as not ready yet).
 const UPCOMING = [
   { key: "monday", name: "Monday.com", domain: "monday.com", description: "Log AI calls on items and import contacts from boards." },
-  { key: "calendly", name: "Calendly", domain: "calendly.com", description: "Book meetings straight into your Calendly event types." },
 ];
+
+// Calendars connect per agent (the agent's Actions tab): these rows take you there.
+const CALENDARS = [
+  { key: "calendly", name: "Calendly", domain: "calendly.com", description: "Your agent books meetings straight into your Calendly event types." },
+  { key: "calcom", name: "Cal.com", domain: "cal.com", description: "Your agent books, reschedules and cancels meetings in Cal.com." },
+] as const;
+
+/** Pick which agent books into the calendar, then open that agent's calendar settings. */
+function CalendarPicker({ calendar, onClose }: { calendar: (typeof CALENDARS)[number]; onClose: () => void }) {
+  const router = useRouter();
+  const { data: agents } = useSWR<{ id: string; name: string; status: string }[]>("/api/agents/", fetcher);
+  const go = (id: string) => router.push(`/agents/${id}?section=actions&calendar=${calendar.key}`);
+  return (
+    <Modal open onClose={onClose} title={`Connect ${calendar.name}`}>
+      <p className="mb-3 text-sm text-zinc-600">Pick the agent that should book into {calendar.name}. You&apos;ll add your key and event type in its calendar settings.</p>
+      {!agents ? (
+        <Spinner />
+      ) : agents.length === 0 ? (
+        <Notice tone="blue">Create an agent first, then connect {calendar.name} to it.</Notice>
+      ) : (
+        <ul className="divide-y divide-zinc-100 rounded-xl ring-1 ring-zinc-200">
+          {agents.map((a) => (
+            <li key={a.id}>
+              <button type="button" onClick={() => go(a.id)} className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm hover:bg-zinc-50">
+                <span className="font-medium text-zinc-900">{a.name}</span>
+                <ChevronRight className="h-4 w-4 text-zinc-400" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Modal>
+  );
+}
 
 function SoonLogo({ name, domain }: { name: string; domain?: string }) {
   const [failed, setFailed] = useState(false);
@@ -164,6 +197,7 @@ export const errText = (e: unknown) => (e instanceof Error ? e.message : "Someth
 export function CrmIntegrations() {
   const { data, error, mutate } = useSWR<Overview>("/api/integrations/crm", fetcher);
   const [connecting, setConnecting] = useState<Provider | null>(null);
+  const [calendar, setCalendar] = useState<(typeof CALENDARS)[number] | null>(null);
   const router = useRouter();
 
   if (error) return <Notice tone="red">Couldn&apos;t load CRM integrations: {error.message}</Notice>;
@@ -258,6 +292,29 @@ export function CrmIntegrations() {
             ))}
           </Group>
         )}
+
+        <Group title="Calendars">
+          {CALENDARS.map((c) => (
+            <li key={c.key} className="relative">
+              <button type="button" onClick={() => setCalendar(c)} className="group flex w-full items-center gap-4 px-4 py-3.5 text-left transition-colors hover:bg-zinc-50">
+                <SoonLogo name={c.name} domain={c.domain} />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2">
+                    <span className="text-[15px] font-medium text-zinc-900">{c.name}</span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-1.5 py-px text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Live
+                    </span>
+                  </span>
+                  <span className="block truncate text-xs text-zinc-500">{c.description}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5 text-sm text-zinc-500 transition-colors group-hover:text-brand-600">
+                  Set up <ChevronRight className="h-4 w-4" />
+                </span>
+              </button>
+            </li>
+          ))}
+        </Group>
+        {calendar && <CalendarPicker calendar={calendar} onClose={() => setCalendar(null)} />}
 
         <AssistantRows />
 

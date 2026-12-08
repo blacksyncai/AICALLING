@@ -140,6 +140,26 @@ export default function AgentEditorPage({ params }: { params: Promise<{ id: stri
     if (saved && !draft) setDraft(saved);
   }, [saved, draft]);
 
+  // Arriving from Integrations → Calendars: open this agent's booking settings on that calendar.
+  const linked = useRef(false);
+  useEffect(() => {
+    if (!draft || linked.current) return;
+    linked.current = true;
+    const q = new URLSearchParams(window.location.search);
+    const cal = q.get("calendar");
+    if (q.get("section") === "actions" || cal) setSection("actions");
+    if (cal === "calendly" || cal === "calcom") {
+      setDraft((d) => {
+        if (!d) return d;
+        const current = d.calendar_provider ?? "calcom";
+        // Don't wipe a calendar that's already set up on the other provider.
+        const switchable = current !== cal && !(d.calcom_key_set && d.calcom_event_type_id);
+        return { ...d, enable_booking: true, ...(switchable ? { calendar_provider: cal, calcom_event_type_id: "" } : {}) };
+      });
+      setTimeout(() => document.getElementById("booking-calendar")?.scrollIntoView({ behavior: "smooth", block: "center" }), 400);
+    }
+  }, [draft]);
+
   useEffect(() => {
     if (status?.capabilities.web_call) setTestTab((t) => (t === "chat" ? "voice" : t));
   }, [status?.capabilities.web_call]);
@@ -560,7 +580,7 @@ export default function AgentEditorPage({ params }: { params: Promise<{ id: stri
                 label="Book appointments"
                 description="The agent can check your calendar for open times and book the meeting straight into your Cal.com or Calendly calendar."
               />
-              {draft.enable_booking && <CalcomSettings draft={draft} set={set} />}
+              {draft.enable_booking && <div id="booking-calendar"><CalcomSettings draft={draft} set={set} /></div>}
               <VoicemailSettings draft={draft} set={set} />
               <CallFromSettings draft={draft} set={set} />
               <TransferSettings draft={draft} set={set} />
