@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     cerebras_api_key: str = ""
     # Mistral (OpenAI-compatible API) — the "BlackSync Flash" models.
     mistral_api_key: str = ""
+    gemini_api_key: str = ""  # Google AI Studio key: the Gemini tools on the BlackSync Admin connector
+    gemini_model: str = "gemini-2.5-pro"
     groq_api_key: str = ""  # "BlackSync Ultra Fast"
     amd_model: str = ""  # answering-machine detection model; empty = first provider with a key
     # Nango (OAuth for CRMs like Salesforce, HubSpot, Close); integrations configured in Nango show up in the app.

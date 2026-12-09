@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from app.connector.admin_tools import ADMIN_TOOLS, AdminSession, parse_account_id, with_account_id
+from app.connector import gemini_tools  # noqa: F401  (registers the gemini_* admin tools)
 from app.connector.tools import TOOLS, ToolError
 from app.database import AsyncSessionLocal
 from app.models.account import Organization, User
