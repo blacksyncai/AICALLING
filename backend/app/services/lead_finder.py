@@ -313,12 +313,13 @@ async def start_lookup(db, org: Organization, user_id, addr: dict, key: str,
 
 _hits: dict = {}
 MAX_REQUESTS_PER_MINUTE = 10
+API_REQUESTS_PER_MINUTE = 60  # skip-trace calls through the public API (per account)
 
 
-def throttle(user_id) -> None:
+def throttle(user_id, per_minute: int = MAX_REQUESTS_PER_MINUTE) -> None:
     now = datetime.now(timezone.utc).timestamp()
     recent = [t for t in _hits.get(user_id, []) if now - t < 60]
-    if len(recent) >= MAX_REQUESTS_PER_MINUTE:
+    if len(recent) >= per_minute:
         raise LookupError_(429, "throttled", "Too many lookup requests. Wait a minute and try again.")
     recent.append(now)
     _hits[user_id] = recent

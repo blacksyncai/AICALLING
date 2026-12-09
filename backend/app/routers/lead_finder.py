@@ -200,7 +200,10 @@ async def create_lookup(body: LookupRequest, ctx: CtxDep, db: DbDep):
         return {"lookup": lookup_to_dict(cached, full=True), "cached": True, "usage": await usage_payload(db, ctx)}
 
     try:
-        lf.throttle(ctx.user.id)
+        if ctx.role == "api":  # an API key: per-account limit sized for software integrations
+            lf.throttle(("api", ctx.org.id), lf.API_REQUESTS_PER_MINUTE)
+        else:
+            lf.throttle(ctx.user.id)
     except lf.LookupError_ as exc:
         return _error(exc)
     if not settings.skiptrace_api_key:
