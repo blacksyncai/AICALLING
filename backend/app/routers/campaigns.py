@@ -932,13 +932,11 @@ async def _wait_for_capacity(campaign_uuid: uuid.UUID, keep_going: set[str] | fr
                 if _AGENT_PAUSED_LOGGED.get(campaign_id_str := str(campaign_uuid)) != agent.id:
                     _AGENT_PAUSED_LOGGED[campaign_id_str] = agent.id
                     log.info("campaign_waiting_agent_paused", campaign_id=campaign_id_str, agent_id=str(agent.id))
-                await asyncio.sleep(15)
-                continue
-            _AGENT_PAUSED_LOGGED.pop(str(campaign_uuid), None)
-            if oc.carrier_backoff_seconds() > 0:
-                await asyncio.sleep(min(5.0, oc.carrier_backoff_seconds()))
-                continue
-            if active < limit:
+                pause = 15.0
+            else:
+                _AGENT_PAUSED_LOGGED.pop(str(campaign_uuid), None)
+                pause = min(5.0, oc.carrier_backoff_seconds())
+            if not pause and active < limit:
                 org_limit = int(await settings_store.get(db, "account_max_concurrent_calls") or 0)
                 org_active = (await db.execute(
                     select(func.count()).select_from(CallLog).where(
@@ -950,7 +948,8 @@ async def _wait_for_capacity(campaign_uuid: uuid.UUID, keep_going: set[str] | fr
                 )).scalar_one() if org_limit else 0
                 if not org_limit or org_active < org_limit:
                     return True
-        await asyncio.sleep(3)
+        # Sleep outside the session: an open one holds a database connection (and locks SQLite) while it waits.
+        await asyncio.sleep(pause or 3)
 
 
 SAME_NUMBER_MIN_GAP_MINUTES = 15  # never dial the same number again sooner than this

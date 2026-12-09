@@ -34,7 +34,8 @@ def test_orphaned_call_is_closed(client, monkeypatch):
 
     monkeypatch.setattr(type(settings), "livekit_ready", property(lambda self: True))
     monkeypatch.setattr(outbound_call, "_lk", lambda: FakeLK())
-    assert asyncio.run(outbound_call.close_orphaned_calls()) == 1
+    # >= 1: other tests' calls in the shared test database can be orphans too once the suite runs past 2 minutes.
+    assert asyncio.run(outbound_call.close_orphaned_calls()) >= 1
 
     async def read():
         async with AsyncSessionLocal() as db:

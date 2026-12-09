@@ -166,6 +166,7 @@ def test_paused_agent_places_no_campaign_calls(client, monkeypatch):
         async with AsyncSessionLocal() as db:
             agent = await db.get(Agent, uuid.UUID(agent_id))
             agent.status = "active"
+            (await db.get(Campaign, camp_id)).status = "completed"  # leave nothing for a later test's dialer
             await db.commit()
 
     asyncio.run(run())
