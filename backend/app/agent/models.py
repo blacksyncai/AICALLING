@@ -65,6 +65,25 @@ LLM_MODELS: list[dict] = [
         "recommended_for": ["general"],
     },
     {
+        "id": "gemini-2.5-flash",
+        "group": "recommended",
+        "name": "Gemini 2.5 Flash",
+        "provider": "Google",
+        "description": "Google's fast Gemini model. Quick, natural replies and reliable tool use (booking, transfers).",
+        "speed": "fast",
+        "tags": ["fast"],
+        "recommended_for": ["general", "booking"],
+    },
+    {
+        "id": "gemini-2.5-flash-lite",
+        "name": "Gemini 2.5 Flash-Lite",
+        "provider": "Google",
+        "description": "Google's lightest Gemini: the lowest latency and cost, for simple, high-volume scripts.",
+        "speed": "fast",
+        "tags": ["fast"],
+        "recommended_for": [],
+    },
+    {
         "id": "gpt-4.1-mini",
         "group": "recommended",
         "name": "GPT-4.1 mini",
@@ -190,6 +209,9 @@ NEEDS_USER_TURN: set[str] = {"qwen-3.8-27b"}  # Claude and Mistral models are ad
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 # Served on Groq's LPU hardware, branded "BlackSync Ultra Fast".
 GROQ_MODELS = {"qwen/qwen3.8-27b"}
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+# Google Gemini through its OpenAI-compatible endpoint (key: GEMINI_API_KEY, a Google AI Studio key).
+GEMINI_MODELS = {"gemini-2.5-flash", "gemini-2.5-flash-lite"}
 MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
 # Mistral models, branded "BlackSync Flash" (Ministral 3B/8B/14B, Mistral Small, Mistral Medium).
 MISTRAL_MODELS = {"ministral-8b-latest", "ministral-3b-latest", "ministral-14b-latest", "mistral-small-latest",
@@ -198,7 +220,7 @@ MISTRAL_MODELS = {"ministral-8b-latest", "ministral-3b-latest", "ministral-14b-l
 
 # Claude ("At least one non-system message is required") and Mistral ("Expected last role User") refuse an
 # opening request too.
-NEEDS_USER_TURN |= MISTRAL_MODELS | GROQ_MODELS | {m["id"] for m in LLM_MODELS if m["id"].startswith("claude-")}
+NEEDS_USER_TURN |= MISTRAL_MODELS | GROQ_MODELS | GEMINI_MODELS | {m["id"] for m in LLM_MODELS if m["id"].startswith("claude-")}
 
 
 def is_anthropic_model(model_id: str | None) -> bool:
@@ -208,8 +230,8 @@ def is_anthropic_model(model_id: str | None) -> bool:
 def reasoning_effort_for(model_id: str | None) -> str | None:
     """Reasoning setting a live call wants: as little as the model allows (it's pure latency on a call)."""
     model_id = model_id or ""
-    if model_id in GROQ_MODELS:
-        return "none"
+    if model_id in GROQ_MODELS or model_id in GEMINI_MODELS:
+        return "none"  # Gemini 2.5 Flash thinks by default; "none" turns it off for live calls
     if model_id.startswith("gpt-oss"):
         return "low"
     return None
@@ -230,6 +252,8 @@ def llm_endpoint(model_id: str | None) -> tuple[str, str, bool]:
         return settings.mistral_api_key, MISTRAL_BASE_URL, True
     if model_id in GROQ_MODELS:
         return settings.groq_api_key, GROQ_BASE_URL, True
+    if model_id in GEMINI_MODELS:
+        return settings.gemini_api_key, GEMINI_BASE_URL, True
     return settings.openai_api_key, settings.openai_base_url, True
 
 GROUPS: list[tuple[str, str]] = [
@@ -309,6 +333,7 @@ def model_catalog() -> list[dict]:
         and (m["id"] not in CEREBRAS_MODELS or settings.cerebras_api_key)
         and (m["id"] not in MISTRAL_MODELS or settings.mistral_api_key)
         and (m["id"] not in GROQ_MODELS or settings.groq_api_key)
+        and (m["id"] not in GEMINI_MODELS or settings.gemini_api_key)
     ]
     known = {m["id"] for m in models}
     for extra in dict.fromkeys([settings.llm_model]):

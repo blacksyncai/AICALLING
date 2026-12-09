@@ -41,3 +41,18 @@ def test_gemini_tools_registered_and_call_the_api(monkeypatch):
     assert [m["id"] for m in models["models"]] == ["gemini-2.5-pro"]
     with pytest.raises(ToolError, match="private"):
         asyncio.run(gemini_tools.gemini_analyze_url(None, {"url": "https://localhost/x.png", "prompt": "what"}))
+
+
+def test_gemini_models_for_agents(monkeypatch):
+    from app.agent import models
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "gemini_api_key", "", raising=False)
+    assert not {"gemini-2.5-flash", "gemini-2.5-flash-lite"} & {m["id"] for m in models.model_catalog()}
+    monkeypatch.setattr(settings, "gemini_api_key", "g-key", raising=False)
+    catalog = {m["id"]: m for m in models.model_catalog()}
+    assert catalog["gemini-2.5-flash"]["provider"] == "Google" and "gemini-2.5-flash-lite" in catalog
+    key, base, temp = models.llm_endpoint("gemini-2.5-flash")
+    assert key == "g-key" and base.startswith("https://generativelanguage.googleapis.com/") and temp
+    assert models.reasoning_effort_for("gemini-2.5-flash") == "none"
+    assert "gemini-2.5-flash" in models.NEEDS_USER_TURN
