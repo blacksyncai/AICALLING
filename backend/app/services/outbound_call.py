@@ -477,8 +477,6 @@ class CallService:
             raise CallSetupError("This call isn't attached to an account.")
         await db.refresh(org, ["credits_balance", "status", "unlimited_credits"])
         ensure_can_call(org)  # raises InsufficientCredits
-        if agent is not None and campaign_id and agent.status == "paused":
-            raise CallSetupError("This campaign's agent is paused, so it places no calls. Turn the agent back on to dial.")
         if agent is not None:
             from app.services.entitlements import check_agent_can_call
 

@@ -877,7 +877,6 @@ def _dial_lock(campaign_id: str) -> asyncio.Lock:
 
 
 _IN_FLIGHT = ("initiated", "ringing", "connected")
-_AGENT_PAUSED_LOGGED: dict = {}
 
 
 async def _pause_for_credits(campaign_uuid: uuid.UUID, reason: str, kind: str = "credits") -> None:
@@ -916,7 +915,6 @@ async def _wait_for_capacity(campaign_uuid: uuid.UUID, keep_going: set[str] | fr
                 )
             )).scalar_one()
             from app.models.account import Organization
-            from app.models.agent import Agent
             from app.services import outbound_call as oc
             from app.services.billing import settings_store
 
@@ -925,17 +923,8 @@ async def _wait_for_capacity(campaign_uuid: uuid.UUID, keep_going: set[str] | fr
             limit = campaign.max_concurrent_calls or 1
             if cap is not None:
                 limit = min(limit, cap)  # a plan downgrade lowers running campaigns too
-            agent = await db.get(Agent, campaign.agent_id) if campaign.agent_id else None
-            if agent is not None and agent.status == "paused":
-                # A paused agent places no calls. The campaign stays as the account left it and dials again once
-                # the agent is turned back on (campaign 7448d48d dialed ~1,065 calls on a paused agent).
-                if _AGENT_PAUSED_LOGGED.get(campaign_id_str := str(campaign_uuid)) != agent.id:
-                    _AGENT_PAUSED_LOGGED[campaign_id_str] = agent.id
-                    log.info("campaign_waiting_agent_paused", campaign_id=campaign_id_str, agent_id=str(agent.id))
-                pause = 15.0
-            else:
-                _AGENT_PAUSED_LOGGED.pop(str(campaign_uuid), None)
-                pause = min(5.0, oc.carrier_backoff_seconds())
+            # An agent's "paused" status is its default until launched, and campaigns dial with it as before.
+            pause = min(5.0, oc.carrier_backoff_seconds())
             if not pause and active < limit:
                 org_limit = int(await settings_store.get(db, "account_max_concurrent_calls") or 0)
                 org_active = (await db.execute(

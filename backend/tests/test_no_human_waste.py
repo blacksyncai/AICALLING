@@ -1,7 +1,7 @@
 """Credits spent on calls where no person spoke (PorchLight, Dec 7-9: 1,532 dials, ~90% of credits on no-human calls).
 
-AI time only when a person talked; phone trees and looping recordings count as machines; dead numbers and paused
-agents are never dialed; the same number isn't redialed minutes later; a carrier over capacity backs every dialer off.
+AI time only when a person talked; phone trees and looping recordings count as machines; dead numbers are
+never redialed; the same number isn't redialed minutes later; a carrier over capacity backs every dialer off.
 """
 import asyncio
 import uuid
@@ -127,46 +127,28 @@ def test_intercepted_number_is_ruled_out(client):
     assert asyncio.run(check()) == "disconnected"
 
 
-def test_paused_agent_places_no_campaign_calls(client, monkeypatch):
-    from app.config import settings
+def test_paused_agent_status_still_dials_running_campaign(client):
+    """"paused" is an agent's default until launched; running campaigns on it keep dialing (Maxwell, Dec 9)."""
     from app.database import AsyncSessionLocal
     from app.models.agent import Agent
     from app.models.campaign import Campaign
-    from app.models.lead import Lead
     from app.routers.campaigns import _wait_for_capacity
-    from app.services.outbound_call import CallSetupError, outbound_call_service
 
-    monkeypatch.setattr(settings, "livekit_sip_outbound_trunk_id", "ST_test", raising=False)
-
-    async def open_hours(*_a, **_k):
-        return None
-
-    from app.services import outbound_call as oc
-    monkeypatch.setattr(oc, "_check_campaign_schedule", open_hours)
     me = client.get("/api/auth/me").json()
     agent_id = client.get("/api/agents/").json()[0]["id"]
     org_id = uuid.UUID(me["org"]["id"])
-    camp_id, lead_id = uuid.uuid4(), uuid.uuid4()
+    camp_id = uuid.uuid4()
 
     async def run():
         async with AsyncSessionLocal() as db:
             agent = await db.get(Agent, uuid.UUID(agent_id))
             agent.status = "paused"
             db.add(Campaign(id=camp_id, org_id=org_id, agent_id=agent.id, name="Paused agent", status="running"))
-            db.add(Lead(id=lead_id, org_id=org_id, campaign_id=camp_id, name="Lee", phone="+14155550991"))
             await db.commit()
-        # The dialer waits instead of placing calls...
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(_wait_for_capacity(camp_id), timeout=1.0)
-        # ...and a campaign dial is refused outright.
+        assert await asyncio.wait_for(_wait_for_capacity(camp_id), timeout=5.0) is True
         async with AsyncSessionLocal() as db:
-            lead = await db.get(Lead, lead_id)
-            with pytest.raises(CallSetupError, match="paused"):
-                await outbound_call_service.dispatch_call(lead, db)
-        async with AsyncSessionLocal() as db:
-            agent = await db.get(Agent, uuid.UUID(agent_id))
-            agent.status = "active"
-            (await db.get(Campaign, camp_id)).status = "completed"  # leave nothing for a later test's dialer
+            (await db.get(Agent, uuid.UUID(agent_id))).status = "active"
+            (await db.get(Campaign, camp_id)).status = "completed"
             await db.commit()
 
     asyncio.run(run())
