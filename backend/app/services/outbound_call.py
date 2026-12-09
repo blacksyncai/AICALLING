@@ -199,20 +199,38 @@ def _carrier_over_capacity(code: int, trunk_id: str | None) -> bool:
 
 
 def _back_off() -> float:
-    """Start or lengthen the backoff: 15 s, doubling to 5 min while the carrier keeps refusing."""
+    """Start or lengthen the backoff: 5 s, doubling to 60 s while the carrier keeps refusing.
+
+    Short on purpose: Plivo refuses calls started in the same second (calls-per-second limit), and a long backoff
+    made every campaign wake together and collide again (Dec 9: one call per 5 minutes platform-wide)."""
     now = time.monotonic()
-    step = 15.0 if now > _BACKOFF["until"] + 120 else min(300.0, max(15.0, _BACKOFF["step"] * 2))
+    step = 5.0 if now > _BACKOFF["until"] + 60 else min(60.0, max(5.0, _BACKOFF["step"] * 2))
     _BACKOFF.update(until=now + step, step=step)
     return step
 
 
 def _calm_down() -> None:
-    if time.monotonic() > _BACKOFF["until"] + 120:
+    if time.monotonic() > _BACKOFF["until"] + 60:
         _BACKOFF["step"] = 0.0
 
 
+# Dial starts are spaced across the whole process so campaigns never start calls in the same second.
+DIAL_SPACING_SECONDS = 1.5
+_DIAL_GATE = {"lock": None, "last": 0.0}
+
+
+async def _space_dial() -> None:
+    if _DIAL_GATE["lock"] is None:
+        _DIAL_GATE["lock"] = asyncio.Lock()
+    async with _DIAL_GATE["lock"]:
+        wait = _DIAL_GATE["last"] + DIAL_SPACING_SECONDS - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _DIAL_GATE["last"] = time.monotonic()
+
+
 async def _give_back_try(lead_id: uuid.UUID | None, number: str | None) -> None:
-    """A dial the carrier refused for capacity: undo the try it used, and dial the contact again in 5 minutes."""
+    """A dial the carrier refused for capacity: undo the try it used, and dial the contact again in a minute."""
     if not lead_id:
         return
     from app.database import AsyncSessionLocal
@@ -231,7 +249,7 @@ async def _give_back_try(lead_id: uuid.UUID | None, number: str | None) -> None:
                 p["attempts"] = max(0, (p.get("attempts") or 0) - 1)
         if rows:
             lead.phones = rows
-        lead.next_attempt_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+        lead.next_attempt_at = datetime.now(timezone.utc) + timedelta(minutes=1)
         await db.commit()
 
 
@@ -290,6 +308,7 @@ async def _dial_and_watch(req, call_id: uuid.UUID, lead_id: uuid.UUID | None, ro
                           recording_key: str | None = None) -> None:
     lk = _lk()
     try:
+        await _space_dial()
         resp = await lk.sip.create_sip_participant(req, timeout=60)
         _calm_down()
         log.info("livekit_sip_answered", room=room_name, to=req.sip_call_to, from_number=req.sip_number,

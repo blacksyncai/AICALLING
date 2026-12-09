@@ -165,8 +165,8 @@ def test_carrier_over_capacity_backs_off_and_gives_the_try_back(client, monkeypa
     monkeypatch.setitem(oc._BACKOFF, "step", 0.0)
     assert oc._carrier_over_capacity(503, "ST_twilio") and oc._carrier_over_capacity(403, "ST_plivo")
     assert not oc._carrier_over_capacity(403, "ST_twilio") and not oc._carrier_over_capacity(404, "ST_plivo")
-    assert oc._back_off() == 15 and oc.carrier_backoff_seconds() > 10
-    assert oc._back_off() == 30  # keeps refusing: longer
+    assert oc._back_off() == 5 and oc.carrier_backoff_seconds() > 3
+    assert oc._back_off() == 10  # keeps refusing: longer
 
     org_id = uuid.UUID(client.get("/api/auth/me").json()["org"]["id"])
     lead_id = uuid.uuid4()
