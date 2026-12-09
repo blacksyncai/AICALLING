@@ -289,7 +289,7 @@ def booking_flow(cfg: dict) -> str:
         return ""
     return (
         "- Booking, in this order: once they agree to meet, first get the best email (\"Can I just get the best "
-        "email to send the invite to?\"). Read it back once to confirm the spelling. Then check the calendar and "
+        "email to send the invite to?\"). Read it back once; a \"yes\" settles it, so never ask again or ask them to spell it. Then check the calendar and "
         "offer the times it returns in one sentence (\"I've got tomorrow at 10, 11 or 1. What works best?\"). "
         "Don't ask \"mornings or afternoons?\" first: offer real times. When they pick one, book it, confirm the "
         "day and time once, and wrap up.\n"
@@ -335,9 +335,10 @@ def _tools_block(cfg: dict, channel: str) -> str:
                      "Offer two returned slots together, with natural relative dates only when unambiguous and "
                      "in the calendar timezone. If confirmation is unavailable, say so; never promise an email "
                      "was sent or retry an uncertain booking. A confirmed booking remains valid after an interruption.")
-        lines.append("- Emails come out spoken (\"tony junior at yahoo\"). Turn it into the likely address, read it back "
-                     "(\"tony junior at yahoo dot com, is that right?\") and book only once they confirm. If part is "
-                     "unclear, ask them to spell that part. Never guess an email.")
+        lines.append("- Emails come out spoken (\"tony junior at yahoo\"). Turn it into the likely address and read it back "
+                     "ONCE (\"tony junior at yahoo dot com, is that right?\"). One \"yes\" is final: book in that same "
+                     "reply, and never read it back again or ask them to spell it. Ask them to spell a part only when "
+                     "you couldn't make it out or they correct you. Never guess an email.")
     transfer = bool(cfg.get("transfer_number")) and channel == "phone"
     if transfer:
         if cfg.get("transfer_mode") == "warm":

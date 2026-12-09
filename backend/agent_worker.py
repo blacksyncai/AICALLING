@@ -987,7 +987,7 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                     "again. To book, pass one of these labels: " + "; ".join(s["label"] for s in found) + ".")
 
         async def book_appointment(slot: str, email: str, context: RunContext, address: str = "") -> str:
-            """Book one of the slots from check_availability. Confirm the email spelling first.
+            """Book one of the slots from check_availability, as soon as they've confirmed the email once.
 
             Args:
                 slot: The exact label of the slot they chose, as returned by check_availability.
