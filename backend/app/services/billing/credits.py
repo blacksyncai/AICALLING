@@ -56,6 +56,23 @@ def exact(milli: int | None) -> float:
 
 # Calls that never connected (no answer, busy, failed dial) are never billed.
 UNBILLED_OUTCOMES = {"no_answer", "failed"}
+# Calls where no person talked with the agent: they pay only the phone line, never AI time.
+NO_HUMAN_OUTCOMES = {"voicemail", "no_answer", "screened", "failed", "busy"}
+
+
+def human_spoke(call) -> bool:
+    """AI time is billed only when a person actually talked on the call. Judged on the transcript (machine
+    greetings, screeners and phone trees excluded), not the outcome label: a silent pickup labeled "completed" or a
+    phone menu labeled "no_decision" used to bill AI time (PorchLight, Dec 7-9: ~90% of credits on calls with no
+    person). Inbound calls and calls without a transcript keep the old rule (the caller dialed us)."""
+    if call.call_type != "outbound":
+        return True
+    transcript = call.transcript
+    if not transcript:
+        return False
+    from app.agent.runtime import person_answered
+
+    return person_answered(transcript)
 
 
 async def _live_lots(db: AsyncSession, org_id: uuid.UUID) -> list[CreditLot]:
@@ -300,7 +317,8 @@ async def charge_call(db: AsyncSession, call: CallLog) -> CallUsage | None:
 
     Phone calls: connected seconds × the model's rate (1.0 or 1.2 credits/min), plus the phone line fee
     (PHONE_MINUTE_FEE credits per started minute, the way the carrier bills). Never-connected calls are free;
-    voicemails and calls shorter than min_ai_billable_seconds pay only the phone line fee.
+    calls where no person spoke (voicemail, silence, screeners, phone trees) and calls shorter than
+    min_ai_billable_seconds pay only the phone line fee.
     Browser tests: the account's free test minutes first, then seconds × the model's rate (no phone fee)."""
     from app.services.billing import settings_store
 
@@ -331,7 +349,7 @@ async def charge_call(db: AsyncSession, call: CallLog) -> CallUsage | None:
     billable = seconds - free
     # Voicemails and very short phone calls only cost the phone line, not AI time.
     min_ai = int(await settings_store.get(db, "min_ai_billable_seconds") or 0)
-    if phone and (call.outcome == "voicemail" or seconds < min_ai):
+    if phone and (call.outcome in NO_HUMAN_OUTCOMES or seconds < min_ai or not human_spoke(call)):
         billable = 0
     # Per second at the model's rate, kept to a thousandth of a credit: 66s at 1.0/min = 1.100 credits.
     ai_milli = round(billable * rate * 1000 / 60)

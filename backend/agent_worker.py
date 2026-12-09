@@ -1809,6 +1809,19 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             return
         if call_type != "outbound" or vm["detected"] or not getattr(ev, "is_final", False):
             return
+        if not screen["passed"]:
+            # A phone tree, at any point in the call: one menu prompt, or the same recording heard twice.
+            from app.agent.runtime import ivr_menu_match, repeated_recording
+
+            line = (getattr(ev, "transcript", "") or "").strip()
+            vm.setdefault("lines", []).append(line)
+            menu = ivr_menu_match(line) or ("recording on a loop" if repeated_recording(vm["lines"], min_words=10) else None)
+            if menu:
+                vm["detected"] = True
+                log.info("ivr_match", room=ctx.room.name, phrase=menu,
+                         after_s=round(_time.monotonic() - run.t0, 1) if run.t0 else None)
+                asyncio.create_task(_handle_voicemail())
+                return
         if run.t0 and _time.monotonic() - run.t0 > 45 and not screen["seen"]:
             return  # only the opening of the call (after a screener, its "not available, leave a message" can come late)
         text = getattr(ev, "transcript", "") or ""
@@ -2081,6 +2094,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     # Phone calls: hang up after a long silence (a voicemail that's recording, or a dead line) instead of
     # sitting on the line — and billing — until the carrier cuts it off.
     silence = {"agent": "", "user": "", "since": _time.monotonic(), "checked_in": False}
+    words = {"any": False}
 
     def _activity(kind: str):
         def _on(ev) -> None:
@@ -2132,6 +2146,8 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     owed: dict = {"text": "", "at": 0.0, "nudged": False}
 
     def _heard(ev) -> None:
+        if (getattr(ev, "transcript", "") or "").strip():
+            words["any"] = True  # any words at all from the line (interim or final)
         if silence.get("agent") == "speaking":
             text = (getattr(ev, "transcript", "") or "").strip()
             if getattr(ev, "is_final", False) and text:
@@ -2141,6 +2157,10 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             owed.update(text=ev.transcript.strip(), at=_time.monotonic(), nudged=False)
 
     CHECK_IN_AFTER, HANG_UP_AFTER = 7.0, 8.0  # quiet seconds: check in once, then hang up
+    # A pickup where the line never says a word. Line noise keeps the voice detector "hearing" something, which
+    # restarted the quiet clock above and left silent pickups on for 47-49 s with no check-in (PorchLight, Dec 8).
+    # Judged on words instead: check in once at 8 s after pickup, hang up at 15 s.
+    SILENT_PICKUP_CHECK_IN, SILENT_PICKUP_HANG_UP = 8.0, 15.0
     OWED_REPLY_AFTER = 3.5  # the contact spoke and the agent has said nothing back for this long
     from app.agent.runtime import check_in_line
 
@@ -2149,7 +2169,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             t.get("role") in ("user", "caller") and (t.get("text") or "").strip() for t in run.transcript))
     # How long to hold for a screened person. Real people come on within seconds of hearing who's calling;
     # waiting longer only bills the line until the screener says "not available, leave a message" (~40 s).
-    SCREENER_WAIT = 25.0
+    SCREENER_WAIT = 12.0  # was 25 s: screened calls ran ~37 s and the person almost never came on
 
     async def _hang_up_on_silence() -> None:
         while True:
@@ -2171,6 +2191,25 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             if run.transferring or run.handed_off:
                 silence["since"] = _time.monotonic()  # on hold for a warm transfer, or handed off
                 continue
+            if (call_type == "outbound" and run.t0 and not words["any"] and not opening.get("pending")
+                    and not _contact_said_anything() and silence["agent"] != "speaking"):
+                since_pickup = _time.monotonic() - run.t0
+                if not silence["checked_in"] and since_pickup > SILENT_PICKUP_CHECK_IN:
+                    silence["checked_in"] = True
+                    log.info("silent_pickup_check_in", room=ctx.room.name, seconds=round(since_pickup, 1))
+                    try:
+                        session.say(check_in_line(language), allow_interruptions=True)
+                    except Exception as exc:
+                        log.warning("silence_check_in_failed", error=str(exc)[:120])
+                    continue
+                if silence["checked_in"] and since_pickup > SILENT_PICKUP_HANG_UP:
+                    log.info("silent_pickup_hangup", room=ctx.room.name, seconds=round(since_pickup, 1))
+                    run.outcome = run.outcome or "no_answer"
+                    run.transcript.append({"role": "tool", "tool": "end_call", "args": {"reason": "silent_pickup"},
+                                           "result": {"success": True}, "ts": round(since_pickup, 2)})
+                    _mark_ended()
+                    await _delete_room(ctx.room.name)
+                    return
             quiet = silence["agent"] in ("listening", "") and silence["user"] != "speaking"
             if not quiet:
                 continue

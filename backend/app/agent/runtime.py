@@ -658,6 +658,10 @@ _VOICEMAIL_STRICT = (
     "call in english", "we're currently closed", "we are currently closed", "office is currently closed",
     "we're closed right now", "we're currently close right now", "normal business hours", "regular business hours", "our office is closed",
     "our offices are closed", "office hours are",
+    # Company switchboards ("Please enter your party's four digit extension", "To dial by name, press one").
+    "digit extension", "party's extension", "extension, you may", "enter the extension", "dial by name",
+    "to repeat these options", "to repeat this menu", "repeat these options", "return to the main menu",
+    "main menu", "press star", "listen carefully as our menu", "our menu options have changed",
 )
 # Chinese mailboxes and carrier messages (Mandarin, simplified and traditional), as Chinese speech-to-text writes
 # them: "请在嘀声后留言", "您拨打的用户暂时无法接通". A greeting cut short comes through as just "請留" / "请留".
@@ -748,6 +752,52 @@ def voicemail_greeting_match(text: str) -> str | None:
         return hit
     m = _MACHINE_PATTERNS.search(t)
     return m.group(0)[:40] if m else None
+
+
+_IVR = re.compile(
+    r"\bpress (?:one|two|three|four|five|six|seven|eight|nine|zero|star|pound|\d)\b"
+    r"|\b(?:digit|party's) extension\b|\bdial by name\b|\b(?:repeat|hear) (?:these|this|the) (?:options|menu)\b"
+    r"|\bmain menu\b|\benter (?:it|the extension|your party)\b.{0,20}\bnow\b|\bmenu options\b"
+)
+
+
+def ivr_menu_match(text: str) -> str | None:
+    """A phone tree speaking (one menu prompt is enough: people don't say "press two" or "dial by name")."""
+    t = (text or "").lower().replace("’", "'")
+    m = _IVR.search(t)
+    return m.group(0)[:40] if m else None
+
+
+def repeated_recording(turns: list[str], min_words: int = 6) -> bool:
+    """The same long line heard twice: a recording on a loop (menus and closed-office messages replay)."""
+    seen = set()
+    for text in turns:
+        norm = re.sub(r"[^a-z0-9 ]", "", (text or "").lower()).strip()
+        if len(norm.split()) < min_words:
+            continue
+        if norm in seen:
+            return True
+        seen.add(norm)
+    return False
+
+
+# Carrier intercepts: the number itself is dead, so it is never worth dialing again.
+_INTERCEPT = ("is not in service", "no longer in service", "has been disconnected", "not a working number",
+              "is not a working", "number you have dialed is not", "number you dialed is not", "cannot be completed as dialed",
+              "can not be completed as dialed", "could not be completed as dialed", "not been assigned", "is not assigned",
+              "check the number and dial again", "check the number and try again")
+
+
+def carrier_intercept(transcript: list[dict] | None) -> str | None:
+    """A "this number is not in service" style message anywhere in what the line said, or None."""
+    for turn in transcript or []:
+        if turn.get("role") not in ("user", "caller"):
+            continue
+        t = (turn.get("text") or "").lower().replace("’", "'")
+        hit = next((h for h in _INTERCEPT if h in t), None)
+        if hit:
+            return hit
+    return None
 
 
 def is_voicemail_greeting(text: str) -> bool:
@@ -856,7 +906,7 @@ def _live_contact_turns(transcript: list[dict] | None) -> list[str]:
         text = (turn.get("text") or "").strip()
         if not text:
             continue
-        if turn.get("voicemail_greeting") or is_voicemail_greeting(text):
+        if turn.get("voicemail_greeting") or is_voicemail_greeting(text) or ivr_menu_match(text):
             machine = True
             live = []
             greeting += " " + text
@@ -891,7 +941,11 @@ def _live_contact_turns(transcript: list[dict] | None) -> list[str]:
 
 def person_answered(transcript: list[dict] | None) -> bool:
     """True when contact speech remains after excluding greetings and screening."""
-    return bool(_live_contact_turns(transcript))
+    live = _live_contact_turns(transcript)
+    if live and repeated_recording(contact_turns(transcript)) and any(
+            ivr_menu_match(t) or is_voicemail_greeting(t) for t in contact_turns(transcript)):
+        return False  # a phone tree or closed-office message replaying: whatever slipped through isn't a person
+    return bool(live)
 
 
 def voicemail_answered(transcript: list[dict] | None) -> bool:

@@ -180,6 +180,59 @@ _SIP_HINTS = {
 
 # SIP answers meaning the dialed number itself doesn't exist (not a trunk or network problem).
 _DEAD_NUMBER_CODES = {404, 410, 484, 604}
+# The carrier is over capacity (Plivo answers 403 on a concurrency breach, 503 when overloaded): not this contact's
+# fault, so the contact keeps its try, and every dialer in this process backs off before placing more calls.
+_CAPACITY_CODES = {429, 503}
+_BACKOFF = {"until": 0.0, "step": 0.0}
+
+
+def carrier_backoff_seconds() -> float:
+    """Seconds left before dialers may place calls again after the carrier said it was over capacity."""
+    return max(0.0, _BACKOFF["until"] - time.monotonic())
+
+
+def _carrier_over_capacity(code: int, trunk_id: str | None) -> bool:
+    if code in _CAPACITY_CODES:
+        return True
+    plivo = settings.livekit_sip_plivo_trunk_id
+    return code == 403 and bool(plivo) and trunk_id == plivo
+
+
+def _back_off() -> float:
+    """Start or lengthen the backoff: 15 s, doubling to 5 min while the carrier keeps refusing."""
+    now = time.monotonic()
+    step = 15.0 if now > _BACKOFF["until"] + 120 else min(300.0, max(15.0, _BACKOFF["step"] * 2))
+    _BACKOFF.update(until=now + step, step=step)
+    return step
+
+
+def _calm_down() -> None:
+    if time.monotonic() > _BACKOFF["until"] + 120:
+        _BACKOFF["step"] = 0.0
+
+
+async def _give_back_try(lead_id: uuid.UUID | None, number: str | None) -> None:
+    """A dial the carrier refused for capacity: undo the try it used, and dial the contact again in 5 minutes."""
+    if not lead_id:
+        return
+    from app.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as db:
+        lead = await db.get(Lead, lead_id)
+        if lead is None:
+            return
+        lead.attempts = max(0, (lead.attempts or 0) - 1)
+        if not lead.attempts and lead.status == "failed":
+            lead.status = "new"  # its first dial never really happened
+        rows = [dict(p) for p in (lead.phones or []) if isinstance(p, dict)]
+        for p in rows:
+            if number and p.get("number") and p["number"] in number:
+                p["round"] = max(0, (p.get("round") or 0) - 1)
+                p["attempts"] = max(0, (p.get("attempts") or 0) - 1)
+        if rows:
+            lead.phones = rows
+        lead.next_attempt_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+        await db.commit()
 
 
 async def _mark_call_failed(call_id: uuid.UUID, lead_id: uuid.UUID | None, outcome: str, reason: str,
@@ -188,8 +241,8 @@ async def _mark_call_failed(call_id: uuid.UUID, lead_id: uuid.UUID | None, outco
 
     now = datetime.now(timezone.utc)
     if lead_id and number and sip_code in _DEAD_NUMBER_CODES:
-        # "Number not found" twice on the same number: it's dead. Rule it out so "try other numbers" stops
-        # redialing it every round (two strikes, so one carrier hiccup never rules out a good number).
+        # "Number not found": it's dead. Rule it out so no campaign redials it (it used to take two strikes,
+        # which redialed every invalid number 10 minutes later).
         from app.services import lead_phones
 
         async with AsyncSessionLocal() as db:
@@ -199,7 +252,7 @@ async def _mark_call_failed(call_id: uuid.UUID, lead_id: uuid.UUID | None, outco
                 for p in rows:
                     if p["number"] in (number, lead_phones.normalize_phone(str(number).replace("sip:", "").split("@")[0])):
                         p["not_found"] = (p.get("not_found") or 0) + 1
-                        if p["not_found"] >= 2 and p.get("status") not in ("reached",):
+                        if p.get("status") not in ("reached",):
                             p["status"] = "disconnected"
                             log.info("number_ruled_out", lead_id=str(lead_id), code=sip_code)
                 lead.phones = rows
@@ -238,6 +291,7 @@ async def _dial_and_watch(req, call_id: uuid.UUID, lead_id: uuid.UUID | None, ro
     lk = _lk()
     try:
         resp = await lk.sip.create_sip_participant(req, timeout=60)
+        _calm_down()
         log.info("livekit_sip_answered", room=room_name, to=req.sip_call_to, from_number=req.sip_number,
                  sip_call_id=getattr(resp, "sip_call_id", ""))
         from app.database import AsyncSessionLocal
@@ -252,12 +306,18 @@ async def _dial_and_watch(req, call_id: uuid.UUID, lead_id: uuid.UUID | None, ro
         status = exc.metadata.get("sip_status", "") if exc.metadata else ""
         outcome = "no_answer" if code in _NO_ANSWER_CODES else "failed"
         hint = _SIP_HINTS.get(code, "")
+        if _carrier_over_capacity(code, getattr(req, "sip_trunk_id", None)):
+            wait = _back_off()
+            log.warning("carrier_over_capacity", sip_code=code, backoff_s=wait, trunk=req.sip_trunk_id)
+            hint = "the phone carrier was busy; this contact will be dialed again shortly"
         reason = (f"Not answered ({code} {status})." if outcome == "no_answer"
                   else "Call failed" + (f" — {hint}." if hint else f" ({code} {status})."))
         log.error("livekit_sip_failed", room=room_name, to=req.sip_call_to, trunk=req.sip_trunk_id,
                   sip_code=code, sip_status=status, error=str(exc),
                   metadata=dict(exc.metadata) if exc.metadata else {})
         await _mark_call_failed(call_id, lead_id, outcome, reason, number=req.sip_call_to, sip_code=code)
+        if _carrier_over_capacity(code, getattr(req, "sip_trunk_id", None)):
+            await _give_back_try(lead_id, req.sip_call_to)
         try:
             await lk.room.delete_room(api.DeleteRoomRequest(room=room_name))
         except Exception:
@@ -417,6 +477,8 @@ class CallService:
             raise CallSetupError("This call isn't attached to an account.")
         await db.refresh(org, ["credits_balance", "status", "unlimited_credits"])
         ensure_can_call(org)  # raises InsufficientCredits
+        if agent is not None and campaign_id and agent.status == "paused":
+            raise CallSetupError("This campaign's agent is paused, so it places no calls. Turn the agent back on to dial.")
         if agent is not None:
             from app.services.entitlements import check_agent_can_call
 
@@ -641,6 +703,12 @@ class CallService:
                 lead_values["do_not_call"] = True  # the contact asked not to be called again
             await db.execute(update(Lead).where(Lead.id == call_log.lead_id).values(**lead_values))
             await _mark_number(db, call_log.lead_id, call_log.to_phone, outcome)
+            from app.agent.runtime import carrier_intercept
+
+            if call_log.call_type == "outbound" and outcome in ("voicemail", "no_answer", "failed") \
+                    and carrier_intercept(transcript):
+                # "The number you have dialed is not in service": rule the number out so it's never redialed.
+                await _mark_number(db, call_log.lead_id, call_log.to_phone, "disconnected")
 
         if outcome == "do_not_call" and call_log.org_id:
             from app.services import suppression

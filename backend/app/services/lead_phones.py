@@ -184,7 +184,7 @@ def status_for_outcome(outcome: str | None) -> str | None:
         return "no_answer"
     if outcome == "voicemail":
         return "voicemail"
-    if outcome in ("wrong_number", "do_not_call"):
+    if outcome in ("wrong_number", "do_not_call", "disconnected"):
         return outcome
     return "reached"
 

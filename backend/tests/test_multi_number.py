@@ -84,8 +84,11 @@ def test_dials_inside_a_pass_use_the_gap_and_the_next_pass_waits_for_the_schedul
     lead, campaign = _lead(2), _campaign()
     now = datetime(2026, 11, 4, 15, tzinfo=timezone.utc)
     _record_attempt(lead, campaign, now, NUMS[0])
-    assert lead.next_attempt_at == now + timedelta(minutes=10)
-    for n in (NUMS[0], NUMS[1], NUMS[1]):
+    # The second round on the same number: never 10 minutes later (that redialed every unanswered number).
+    assert lead.next_attempt_at == now + timedelta(minutes=15)
+    _record_attempt(lead, campaign, now, NUMS[0])
+    assert lead.next_attempt_at == now + timedelta(minutes=10)  # on to the next number: the campaign's gap
+    for n in (NUMS[1], NUMS[1]):
         _record_attempt(lead, campaign, now, n)
     assert lead.next_attempt_at == now + timedelta(minutes=1440)  # pass done: the campaign's retry wait
 
@@ -244,8 +247,8 @@ def test_conversation_on_another_number_after_a_wrong_number_stops_the_redials()
     assert dial_eligibility(fresh, campaign, now) == "now"
 
 
-def test_number_not_found_twice_is_ruled_out(client):
-    """A number the carrier says doesn't exist (SIP 404) twice is skipped from then on; once is not enough."""
+def test_number_not_found_is_ruled_out(client):
+    """A number the carrier says doesn't exist (SIP 404) is skipped from then on; a busy trunk (503) is not."""
     import asyncio
     import uuid as _uuid
 
@@ -265,14 +268,13 @@ def test_number_not_found_twice_is_ruled_out(client):
             db.add(lead)
             calls = [CallLog(id=_uuid.uuid4(), org_id=org_id, lead_id=lead.id, call_type="outbound",
                              to_phone="+14155550701", livekit_room_name=f"dead-{i}", status="initiated")
-                     for i in range(3)]
+                     for i in range(2)]
             db.add_all(calls)
             await db.commit()
-        await _mark_call_failed(calls[0].id, lead.id, "failed", "not found", "+14155550701", 404)
+        await _mark_call_failed(calls[0].id, lead.id, "failed", "busy trunk", "+14155550701", 503)  # not a dead number
         async with AsyncSessionLocal() as db:
             assert lead_phones.numbers(await db.get(Lead, lead.id))[0]["status"] == "untried"
-        await _mark_call_failed(calls[1].id, lead.id, "failed", "busy trunk", "+14155550701", 503)  # not a dead number
-        await _mark_call_failed(calls[2].id, lead.id, "failed", "not found", "+14155550701", 404)
+        await _mark_call_failed(calls[1].id, lead.id, "failed", "not found", "+14155550701", 404)
         async with AsyncSessionLocal() as db:
             fresh = await db.get(Lead, lead.id)
             rows = lead_phones.numbers(fresh)

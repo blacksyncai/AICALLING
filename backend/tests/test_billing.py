@@ -315,9 +315,9 @@ def test_per_second_billing_rates_carry_and_never_negative(client, make_client):
         cid = _finish_call(client, org2["id"], agent2["id"], 40, outcome=outcome, answered=False)
         assert c2.get(f"/api/calls/{cid}").json()["credits_used"] == 0
     assert _balance(c2) == 5
-    # A line that picked up but nobody spoke is connected time: billed like any call (40 s at 1.0 + one line minute).
+    # A line that picked up but nobody spoke pays the phone line only, never AI time (one line minute).
     cid = _finish_call(client, org2["id"], agent2["id"], 40, outcome="no_answer")
-    assert c2.get(f"/api/calls/{cid}").json()["credits_used"] == 0.72
+    assert c2.get(f"/api/calls/{cid}").json()["credits_used"] == 0.053
 
 
 def test_included_credits_spent_first_and_expire_purchased_never(client, make_client, stripe, monkeypatch):

@@ -39,6 +39,9 @@ DEFAULTS: dict = {
     "phone_minute_fee": 0.053,
     # Phone calls shorter than this (and voicemails) aren't charged AI time — only the phone line fee.
     "min_ai_billable_seconds": 10,
+    # Most phone calls one account's campaigns place at once, across all its campaigns (a campaign's own limit
+    # still applies). Campaigns each at their own limit together broke the carrier's concurrency (Plivo 403/503).
+    "account_max_concurrent_calls": 10,
     # Browser test minutes each account gets free; after that tests use credits at the AI rate (no phone fee).
     "free_test_minutes": 10,
     # Free calling credits for a self-serve signup (no card).

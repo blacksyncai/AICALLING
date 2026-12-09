@@ -877,6 +877,7 @@ def _dial_lock(campaign_id: str) -> asyncio.Lock:
 
 
 _IN_FLIGHT = ("initiated", "ringing", "connected")
+_AGENT_PAUSED_LOGGED: dict = {}
 
 
 async def _pause_for_credits(campaign_uuid: uuid.UUID, reason: str, kind: str = "credits") -> None:
@@ -915,15 +916,44 @@ async def _wait_for_capacity(campaign_uuid: uuid.UUID, keep_going: set[str] | fr
                 )
             )).scalar_one()
             from app.models.account import Organization
+            from app.models.agent import Agent
+            from app.services import outbound_call as oc
+            from app.services.billing import settings_store
 
             org = await db.get(Organization, campaign.org_id)
             cap = await entitlements.concurrency_cap(db, org) if org else None
             limit = campaign.max_concurrent_calls or 1
             if cap is not None:
                 limit = min(limit, cap)  # a plan downgrade lowers running campaigns too
+            agent = await db.get(Agent, campaign.agent_id) if campaign.agent_id else None
+            if agent is not None and agent.status == "paused":
+                # A paused agent places no calls. The campaign stays as the account left it and dials again once
+                # the agent is turned back on (campaign 7448d48d dialed ~1,065 calls on a paused agent).
+                if _AGENT_PAUSED_LOGGED.get(campaign_id_str := str(campaign_uuid)) != agent.id:
+                    _AGENT_PAUSED_LOGGED[campaign_id_str] = agent.id
+                    log.info("campaign_waiting_agent_paused", campaign_id=campaign_id_str, agent_id=str(agent.id))
+                await asyncio.sleep(15)
+                continue
+            _AGENT_PAUSED_LOGGED.pop(str(campaign_uuid), None)
+            if oc.carrier_backoff_seconds() > 0:
+                await asyncio.sleep(min(5.0, oc.carrier_backoff_seconds()))
+                continue
             if active < limit:
-                return True
+                org_limit = int(await settings_store.get(db, "account_max_concurrent_calls") or 0)
+                org_active = (await db.execute(
+                    select(func.count()).select_from(CallLog).where(
+                        CallLog.org_id == campaign.org_id,
+                        CallLog.call_type == "outbound",
+                        CallLog.status.in_(_IN_FLIGHT),
+                        CallLog.started_at >= cutoff,
+                    )
+                )).scalar_one() if org_limit else 0
+                if not org_limit or org_active < org_limit:
+                    return True
         await asyncio.sleep(3)
+
+
+SAME_NUMBER_MIN_GAP_MINUTES = 15  # never dial the same number again sooner than this
 
 
 def _record_attempt(lead: Lead, campaign: Campaign, now: datetime | None = None, number: str | None = None) -> None:
@@ -938,11 +968,16 @@ def _record_attempt(lead: Lead, campaign: Campaign, now: datetime | None = None,
         lead.attempts = (lead.attempts or 0) + 1
     lead.last_called_at = now
     if not lead_phones.pass_done(lead, campaign):
-        lead.next_attempt_at = now + timedelta(minutes=lead_phones.gap_minutes(campaign))
+        gap = lead_phones.gap_minutes(campaign)
+        if lead_phones.pick(lead, campaign) == (number or getattr(lead, "phone", None)):
+            # The next dial in this pass is the same number again: never minutes later (that redialed every
+            # unanswered number 10 minutes on, invalid ones included).
+            gap = max(gap, SAME_NUMBER_MIN_GAP_MINUTES)
+        lead.next_attempt_at = now + timedelta(minutes=gap)
         return
     waits = retry_waits(campaign)
     wait = waits[min(lead.attempts, len(waits)) - 1] if waits else calling_rules(campaign)["retry_delay_minutes"]
-    lead.next_attempt_at = now + timedelta(minutes=wait)
+    lead.next_attempt_at = now + timedelta(minutes=max(wait, SAME_NUMBER_MIN_GAP_MINUTES))
 
 
 async def _idle(campaign_uuid: uuid.UUID, seconds: float) -> bool:
