@@ -3871,9 +3871,214 @@ class BlackSyncCloud(Provider):
         return out[:limit]
 
 
+# ── Business brokerage / M&A CRMs ─────────────────────────────────────────────
+
+
+def _dc_norm(name: str) -> str:
+    """DealCloud field names come as "FirstName", "First_Name" or "66562_First_Name": compare letters only."""
+    return re.sub(r"[^a-z]", "", str(name or "").lower())
+
+
+class DealCloud(Provider):
+    """Intapp DealCloud (M&A and investment banking). Every firm's DealCloud is configured differently, so the
+    contact entry type and its name, email and phone fields are read from the firm's own schema."""
+
+    key, name = "dealcloud", "Intapp DealCloud"
+    description = "Import contacts to call from DealCloud, create contacts, and log every AI call as an interaction."
+    docs_url = "https://api.docs.dealcloud.com/docs"
+    auth_fields = [
+        AuthField("site", "DealCloud site", secret=False, placeholder="yourfirm.dealcloud.com",
+                  help="The address you open DealCloud at."),
+        AuthField("client_id", "Client ID", secret=False, help="In DealCloud: your profile → API Key."),
+        AuthField("api_key", "API key (client secret)"),
+    ]
+    _CONTACT_TYPES = ("contact", "contacts", "person", "people")
+    _FIRST = ("firstname",)
+    _LAST = ("lastname",)
+    _FULL = ("fullname", "contactname", "name")
+    _EMAIL = ("email", "emailaddress", "businessemail", "primaryemail", "workemail")
+    _PHONE = ("mobilephone", "mobile", "cellphone", "cell", "directphone", "businessphone", "workphone",
+              "phone", "phonenumber", "officephone")
+    _COMPANY = ("company", "companyname")
+
+    def native_http(self, secret, config):
+        from app.services.crm.http import DealCloudHttp
+
+        site = re.sub(r"^https?://", "", (config.get("site") or "").strip().lower()).rstrip("/")
+        if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.dealcloud\.(?:com|eu)", site):
+            raise CrmError("Enter your DealCloud site, like yourfirm.dealcloud.com.")
+        client_id = (config.get("client_id") or "").strip()
+        if not client_id or not secret:
+            raise CrmError("Paste your DealCloud client ID and API key.")
+        return DealCloudHttp(site, client_id, secret)
+
+    @staticmethod
+    def _pick(fields: list[dict], names: tuple[str, ...], text_only: bool = True) -> str:
+        by = {}
+        for f in fields:
+            if text_only and f.get("fieldType") not in (1, None):
+                continue
+            by.setdefault(_dc_norm(f.get("apiName") or f.get("name")).lstrip("0123456789"), f.get("apiName") or f.get("name"))
+        return next((by[n] for n in names if n in by), "")
+
+    async def _schema(self, http, kind: str = "contact") -> dict:
+        cache = getattr(http, "cache", None)
+        if cache is None:
+            cache = {}
+        if kind in cache:
+            return cache[kind]
+        types = await http.request("GET", "/api/rest/v4/schema/entrytypes")
+        if not isinstance(types, list):
+            raise CrmError("DealCloud didn't return its entry types. Check the API key has the data scope.")
+        wanted = self._CONTACT_TYPES if kind == "contact" else ("interaction", "interactions", "activity", "activities")
+        et = next((t for n in wanted for t in types
+                   if n in (_dc_norm(t.get("apiName")), _dc_norm(t.get("singularName")))), None)
+        if not et:
+            raise CrmError(f"No {kind} list was found in this DealCloud site.")
+        fields = await http.request("GET", f"/api/rest/v4/schema/entrytypes/{et['id']}/fields")
+        if not isinstance(fields, list):
+            raise CrmError("DealCloud didn't return the fields of its contact list.")
+        out = {"id": et["id"], "entryListId": et.get("entryListId"), "fields": fields}
+        if kind == "contact":
+            out.update(first=self._pick(fields, self._FIRST), last=self._pick(fields, self._LAST),
+                       full=self._pick(fields, self._FULL), email=self._pick(fields, self._EMAIL),
+                       phone=self._pick(fields, self._PHONE), company=self._pick(fields, self._COMPANY, text_only=False))
+            if not out["phone"]:
+                raise CrmError("The DealCloud contact list has no phone field BlackSync can read.")
+        cache[kind] = out
+        return out
+
+    @staticmethod
+    def _val(row: dict, name: str) -> str:
+        if not name:
+            return ""
+        v = row.get(name)
+        if v is None:
+            v = next((x for k, x in row.items() if _dc_norm(k) == _dc_norm(name)), None)
+        if isinstance(v, list):
+            v = v[0] if v else None
+        if isinstance(v, dict):
+            v = v.get("name") or v.get("id")
+        return str(v or "").strip()
+
+    def _contact(self, s: dict, row: dict) -> Contact | None:
+        phone = self._val(row, s["phone"])
+        if not phone or not row.get("EntryId"):
+            return None
+        name = " ".join(x for x in (self._val(row, s["first"]), self._val(row, s["last"])) if x) or self._val(row, s["full"])
+        return Contact(name=name, phone=normalize_phone(phone), email=self._val(row, s["email"]),
+                       company=self._val(row, s["company"]), external_id=str(row["EntryId"]),
+                       created_at=_parse_time(row.get("CreatedDate")))
+
+    async def _query(self, http, s: dict, query: dict | None, limit: int, skip: int = 0) -> list[dict]:
+        body = {"limit": limit, "skip": skip, "wrapIntoArrays": False}
+        if query:
+            import json as _json
+            body["query"] = _json.dumps(query)
+        data = await http.request("POST", f"/api/rest/v4/data/entrydata/rows/query/{s['id']}", json=body)
+        rows = data.get("rows") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise CrmError("DealCloud returned an invalid list of contacts.")
+        return rows
+
+    async def verify(self, http, config):
+        s = await self._schema(http)
+        await self._query(http, s, None, 1)
+        return "DealCloud · " + (config.get("site") or "").strip()
+
+    async def list_contacts(self, http, config, limit=500, since=None, filters=None):
+        s = await self._schema(http)
+        out, skip = [], 0
+        query = {"CreatedDate": {"$gt": since.astimezone(UTC).isoformat()}} if since else None
+        while len(out) < limit and skip < 50000:
+            rows = await self._query(http, s, query, 1000, skip)
+            out.extend(c for c in (self._contact(s, r) for r in rows) if c)
+            if len(rows) < 1000:
+                break
+            skip += len(rows)
+        return out[:limit]
+
+    async def find_or_create(self, http, config, c, create):
+        s = await self._schema(http)
+        found: dict[str, Contact] = {}
+        queries = []
+        if c.email and s["email"]:
+            queries.append({s["email"]: c.email})
+        if _digits(c.phone):
+            ten = _digits(c.phone)[-10:]
+            queries.append({s["phone"]: {"$contains": ten[-7:]}})
+        for q in queries:
+            for row in await self._query(http, s, q, 50):
+                hit = self._contact(s, row)
+                if hit and ((_digits(c.phone) and _digits(hit.phone)[-10:] == _digits(c.phone)[-10:]) or
+                            (c.email and hit.email.lower() == c.email.lower())):
+                    found[hit.external_id] = hit
+        if len(found) > 1:
+            raise CrmError("More than one DealCloud contact matches. Link the intended contact before retrying.")
+        if found:
+            return next(iter(found))
+        if not create:
+            return None
+        entry: dict = {"EntryId": -1, s["phone"]: c.phone}
+        first, last = split_name(c.name)
+        if s["first"] and s["last"]:
+            entry.update({s["first"]: first or c.phone, s["last"]: last or ""})
+        elif s["full"]:
+            entry[s["full"]] = c.name or c.phone
+        if c.email and s["email"]:
+            entry[s["email"]] = c.email
+        rows = await http.request("POST", f"/api/rest/v4/data/entrydata/rows/{s['id']}", json=[entry])
+        if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict) or not rows[0].get("EntryId"):
+            raise CrmError("DealCloud did not confirm the new contact. Review it before retrying.")
+        return str(rows[0]["EntryId"])
+
+    async def log_call(self, http, config, external_id, call):
+        contact = await self._schema(http)
+        it = await self._schema(http, "interaction")
+        fields = it["fields"]
+        ref = next((f.get("apiName") for f in fields if f.get("fieldType") == 5 and
+                    contact.get("entryListId") in (f.get("entryLists") or [])), "")
+        if not ref:
+            raise CrmError("The DealCloud interaction list has no field linking it to contacts.")
+        entry: dict = {"EntryId": -1, ref: int(external_id) if str(external_id).isdigit() else external_id}
+        subject = self._pick(fields, ("subject", "title", "name"))
+        notes = self._pick(fields, ("notes", "note", "description", "body", "details", "summary", "comments"))
+        date = next((f.get("apiName") for f in fields if f.get("fieldType") == 4 and
+                     _dc_norm(f.get("apiName")) in ("date", "interactiondate", "activitydate", "startdate")), "")
+        if subject:
+            entry[subject] = f"BlackSync AI call: {OUTCOME_LABELS.get(call.outcome, call.outcome or 'call')}"[:250]
+        if notes:
+            entry[notes] = call.note()[:20000]
+        if date:
+            entry[date] = (call.started_at or dt.datetime.now(UTC)).astimezone(UTC).isoformat()
+        rows = await http.request("POST", f"/api/rest/v4/data/entrydata/rows/{it['id']}", json=[entry])
+        if not isinstance(rows, list) or not rows or not (rows[0] or {}).get("EntryId"):
+            raise CrmError("DealCloud did not confirm the interaction. Review the contact before retrying.")
+
+
+class _NoApiYet(Provider):
+    """Listed so brokers can find it; the vendor publishes no API yet, so contacts come in by CSV for now."""
+    native = False
+    can_import = False
+    can_new_leads = False
+    can_log_calls = False
+
+    def __init__(self, key: str, name: str, url: str):
+        self.key, self.name, self.docs_url = key, name, url
+        self.description = (f"{name} has no public API yet. Export contacts from {name} as a CSV and import them, "
+                            f"or ask {name} for API access and we'll connect it.")
+        self.setup_required_reason = (f"{name} doesn't publish an API. Direct connection can be enabled once "
+                                      f"{name} provides API access and documentation.")
+
+
 PROVIDERS: dict[str, Provider] = {p.key: p for p in (
     BlackSyncCloud(), FollowUpBoss(), Close(), HubSpot(), HighLevel(), Pipedrive(), Salesforce(), ZohoCrm(), Attio(),
-    BoldTrail(), Lofty(), SierraInteractive(), OracleSales(), RealGeeks(), Brivity(), Apollo(), Rechat(), BoomTown(), TotalExpert(), Cloze(), GoogleSheets(), Slack(), HubSpotForm(),
+    BoldTrail(), Lofty(), SierraInteractive(), OracleSales(), RealGeeks(), Brivity(), Apollo(), Rechat(), BoomTown(), TotalExpert(), Cloze(), DealCloud(),
+    _NoApiYet("dealrelations", "DealRelations", "https://www.ibba.org/resource-center/supplier-directory/dealrelations-inc/"),
+    _NoApiYet("dealstudio", "Deal Studio", "https://businessbrokeragepress.com/dealstudio"),
+    _NoApiYet("tupelo", "Tupelo", "https://www.ibba.org/resource-center/supplier-directory/tupelo/"),
+    _NoApiYet("salestream", "SaleStream", "https://salestreamcrm.com"),
+    GoogleSheets(), Slack(), HubSpotForm(),
 )}
 
 

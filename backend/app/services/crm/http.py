@@ -210,3 +210,48 @@ class TotalExpertHttp(BaseHttp):
                 raise
             await self.refresh()
             return await super().request(method, path, params=params, json=json)
+
+
+class DealCloudHttp(BaseHttp):
+    """Intapp DealCloud REST: the firm's site (e.g. firm.dealcloud.com) plus a client ID and API key from
+    DealCloud (Profile → API Key) get a bearer token (client credentials, 15 min). Cached per site and client,
+    fetched again on a 401."""
+
+    _tokens: dict[tuple[str, str], str] = {}
+
+    def __init__(self, host: str, client_id: str, client_secret: str):
+        self.base = f"https://{host}"
+        self.client_id, self.client_secret = client_id, client_secret
+        self.cache: dict = {}  # schema lookups for this connection
+
+    @property
+    def _key(self) -> tuple[str, str]:
+        return (self.base, self.client_id)
+
+    def _prepare(self, path):
+        return (self.base + path, {"Accept": "application/json",
+                                   "Authorization": f"Bearer {self._tokens.get(self._key, '')}"}, {}, None)
+
+    async def refresh(self) -> None:
+        async with self.client_factory() as client:
+            try:
+                resp = await client.post(self.base + "/api/rest/v1/oauth/token", data={
+                    "grant_type": "client_credentials", "scope": "data",
+                    "client_id": self.client_id, "client_secret": self.client_secret})
+            except httpx.HTTPError as exc:
+                raise CrmError(f"Couldn't reach DealCloud: {exc.__class__.__name__}") from exc
+        token = (resp.json() if resp.content else {}).get("access_token") if resp.status_code < 400 else None
+        if not token:
+            raise CrmError("DealCloud didn't accept that site, client ID and API key.", 401)
+        self._tokens[self._key] = token
+
+    async def request(self, method, path, *, params=None, json=None):
+        if not self._tokens.get(self._key):
+            await self.refresh()
+        try:
+            return await super().request(method, path, params=params, json=json)
+        except CrmError as exc:
+            if exc.status != 401:
+                raise
+            await self.refresh()
+            return await super().request(method, path, params=params, json=json)
