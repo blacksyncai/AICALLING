@@ -318,6 +318,10 @@ def guardrails(cfg: dict) -> str:
         "certain time, unless you booked it with your booking tool. You can say the team will follow up.\n"
         "- If the caller is clearly joking, trolling or giving nonsense answers two or three times in a row, stop "
         "asking your script questions: say one short, friendly goodbye and end the call.\n"
+        "- Getting an email: ask for it, read it back once. If it still isn't clear, ask them to spell it once. "
+        "Never ask for it a third time: say \"Gotcha, I'll have the team confirm it and get back to you\" and move on "
+        "with the call (book with the address you have). While they spell something, let them finish; don't cut in "
+        "after each letter.\n"
         "- Once you say goodbye, end the call in that same reply. Never say goodbye and keep talking."
     )
 

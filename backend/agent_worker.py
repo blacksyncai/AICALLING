@@ -1012,8 +1012,10 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 refused[email] = refused.get(email, 0) + 1
                 run.email_refusals = refused
                 if refused[email] < 2:
-                    return ("Not booked: that email doesn't match what the contact said. Read it back once; if they "
-                            "say yes, call this again with the same email. Never ask them to spell it more than once.")
+                    return ("Not booked yet: that email doesn't match what the contact said. Read it back once; if "
+                            "they say yes, call this again with the same email. If it's still unclear, don't ask again: "
+                            "say \"Gotcha, I'll have the team confirm it and get back to you\" and call this again "
+                            "with your best guess.")
             from app.agent.committed_actions import ActionUncertain, NoAction
             async def _book():
                 if run.trace:

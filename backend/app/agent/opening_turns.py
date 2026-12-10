@@ -111,6 +111,34 @@ def complete_short_answer(chat_ctx):
     return (closed_verb or tag) and _complete_agreement(response)
 
 
+_ASKS_TO_DICTATE = re.compile(r"\b(?:e-?mail|spell|address|phone number|number)\b", re.I)
+_DONE_DICTATING = re.compile(r"(?:\bdot\s*|\.)(?:com|net|org|io|ai|co|us|edu|gov|biz|info|me)\b\W*$", re.I)
+
+
+def still_dictating(chat_ctx) -> bool:
+    """The agent asked for an email (or to spell something) and the contact has only given part of it so far.
+
+    Dec 10 (Hana Levy): she spelled "L I n a r", paused, and the agent jumped in after every letter group."""
+    messages = [m for m in chat_ctx.items if getattr(m, "role", None) in ("user", "assistant")
+                and getattr(m, "text_content", "")]
+    if len(messages) < 2 or messages[-1].role != "user":
+        return False
+    asked = next((m.text_content for m in reversed(messages[:-1]) if m.role == "assistant"), "")
+    if not _ASKS_TO_DICTATE.search(asked or ""):
+        return False
+    said = (messages[-1].text_content or "").strip()
+    if not said or _DONE_DICTATING.search(said):
+        return False
+    words = _words(said)
+    # Spelling sounds like single letters and digits; a normal sentence ("no thanks, I'm busy") is a full turn.
+    spelled = sum(len(w) == 1 or w in _SPOKEN_DIGITS for w in words)
+    return bool(words) and spelled >= max(1, len(words) // 2)
+
+
+_SPOKEN_DIGITS = {"zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "at", "dot",
+                  "dash", "underscore"}
+
+
 class OpeningTurnDetector:
     """Installed LiveKit 1.6.4 _TurnDetector protocol, delegating every other case."""
     def __init__(self, delegate, expected_name, on_fast=None):
@@ -131,6 +159,8 @@ class OpeningTurnDetector:
         return await self.delegate.unlikely_threshold(language)
 
     async def predict_end_of_turn(self, chat_ctx, *, timeout=3):
+        if still_dictating(chat_ctx):
+            return 0.0  # mid-spelling: wait the full delay instead of answering after each letter
         if complete_identity_answer(chat_ctx, self.expected_name) or complete_short_answer(chat_ctx):
             if self.on_fast:
                 self.on_fast()

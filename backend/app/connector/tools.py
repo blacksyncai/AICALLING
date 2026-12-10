@@ -353,7 +353,8 @@ async def get_agent(s: Session, args: dict) -> dict:
     a = await ga(_uuid(args, "agent_id"), s.need_account(), s.db)
     keep = ("id", "name", "description", "status", "first_message", "system_prompt", "language", "voice_id",
             "voice_speed", "voice_tuning", "transfer_number", "enable_booking", "voicemail_action", "voicemail_message",
-            "max_duration_seconds", "success_criteria", "ai_disclosure", "caller_number", "record_calls", "specialty")
+            "max_duration_seconds", "success_criteria", "ai_disclosure", "caller_number", "record_calls", "specialty",
+            "llm_model")
     from app.agent.expressions import enabled_for
     supported = enabled_for({"voice_id": a.get("voice_id"), "voice_tuning": {"expressions_enabled": True}})
     return {**{k: a.get(k) for k in keep}, "voice_expressions_supported": supported, "url": link(f"/agents/{a['id']}")}
