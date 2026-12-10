@@ -414,3 +414,17 @@ def test_pinned_agents_list_first(client):
     assert rows[0]["name"] == "Older" and rows[0]["pinned"] is True
     client.post(f"/api/agents/{a['id']}/pin", json={"pinned": False})
     assert client.get("/api/agents/").json()[0]["name"] == "Newer"
+
+
+def test_email_spelled_across_turns_with_spoken_digits_counts_as_given():
+    """Dec 10 (Hana Levy): she spelled "L I n a r" then "zero six one seven at outlook dot com" five times and the
+    booking kept refusing linar0617@outlook.com, so the agent asked her to spell it again and again."""
+    from app.agent.runtime import email_was_given
+
+    turns = ["Yeah. Go ahead and send them to I'll spell it out for you. Okay?", "L I n a r", "zero six one seven Yeah.",
+             "Lena. Lina. Linaur zero six one seven at Outlook dot com.", "L I n a r zero six one seven at Outlook."]
+    assert email_was_given("linar0617@outlook.com", turns)
+    assert email_was_given("j.smith-2@acme.io", ["j dot smith dash two at acme dot io"])
+    assert email_was_given("dana@x.com", ["D. A. N. A. at x dot com"])
+    assert not email_was_given("lennar0617@outlook.com", ["L I n a r zero six one seven at outlook dot com"])
+    assert not email_was_given("bob@gmail.com", ["my email is something else"])

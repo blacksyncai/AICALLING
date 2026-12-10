@@ -1007,8 +1007,13 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
             email = normalize_email(email)
             user_turns = [t.get("text", "") for t in run.transcript if t.get("role") == "user"]
             if not email_was_given(email, user_turns, (cfg_vars or {}).get("email", "")):
-                return ("Not booked: the contact hasn't given that email. Ask for their email "
-                        "and have them spell it — never guess it.")
+                # Never loop on the email: once it has been asked for again, book with what they confirmed.
+                refused = getattr(run, "email_refusals", {})
+                refused[email] = refused.get(email, 0) + 1
+                run.email_refusals = refused
+                if refused[email] < 2:
+                    return ("Not booked: that email doesn't match what the contact said. Read it back once; if they "
+                            "say yes, call this again with the same email. Never ask them to spell it more than once.")
             from app.agent.committed_actions import ActionUncertain, NoAction
             async def _book():
                 if run.trace:

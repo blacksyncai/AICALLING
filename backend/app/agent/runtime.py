@@ -546,11 +546,30 @@ def strip_tool_mentions(text: str) -> str:
     return text.strip()
 
 
+_SPOKEN_CHARS = {
+    "zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
+    "seven": "7", "eight": "8", "nine": "9", "dash": "-", "hyphen": "-", "underscore": "_", "period": ".",
+    "dot": ".", "at": "@", "plus": "+",
+}
+
+
 def _normalize_email_speech(text: str) -> str:
     t = (text or "").lower()
     t = re.sub(r"\s+at\s+", "@", t)
     t = re.sub(r"\s+dot\s+", ".", t)
     return re.sub(r"\s+", "", t)
+
+
+def _spoken_chars(text: str) -> str:
+    """How an email sounds when spelled out, as the characters it stands for: "L I n a r zero six one seven at
+    outlook dot com" -> "linar0617@outlook.com". Spelled letters often come with commas or periods between them."""
+    out = []
+    for word in re.findall(r"[a-z0-9@._+-]+", (text or "").lower().replace("’", "'")):
+        word = word.strip(".")
+        if not word:
+            continue
+        out.append(_SPOKEN_CHARS.get(word, word))
+    return "".join(out)
 
 
 def normalize_email(email: str) -> str:
@@ -559,13 +578,22 @@ def normalize_email(email: str) -> str:
 
 
 def email_was_given(email: str, user_turns: list[str], known_email: str = "") -> bool:
-    """True if the contact actually said (or spelled) this email, or it's the one on file."""
+    """True if the contact actually said (or spelled) this email, or it's the one on file.
+
+    People spell an email across several turns and say digits as words ("zero six one seven"), so their turns
+    are read together, spoken digits and symbols included (Dec 10: a contact spelled hers five times and the
+    booking kept refusing "0617")."""
     email = normalize_email(email)
     if not email or "@" not in email:
         return False
     if known_email and email == known_email.strip().lower():
         return True
-    return any(email in _normalize_email_speech(t) for t in user_turns)
+    if any(email in _normalize_email_speech(t) for t in user_turns):
+        return True
+    spoken = _spoken_chars(" ".join(user_turns))
+    local, _, domain = email.partition("@")
+    squash = lambda s: re.sub(r"[^a-z0-9]", "", s)  # noqa: E731
+    return bool(squash(local)) and squash(local) in squash(spoken) and domain.split(".")[0] in spoken
 
 
 # ── Did a person actually pick up? ───────────────────────────────────────────
