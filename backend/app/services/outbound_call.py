@@ -229,27 +229,58 @@ async def _space_dial() -> None:
         _DIAL_GATE["last"] = time.monotonic()
 
 
-async def _give_back_try(lead_id: uuid.UUID | None, number: str | None) -> None:
-    """A dial the carrier refused for capacity: undo the try it used, and dial the contact again in a minute."""
+# A number the carrier refuses this many times in a row is not a capacity problem: Plivo answers 403 for a blocked
+# destination too. After that the refusal counts as a normal failed try, so the contact isn't redialed every minute.
+CARRIER_REFUSALS_BEFORE_FAILING = 3
+_REFUSAL_RETRY_MINUTES = (1, 5, 15)
+
+
+async def _give_back_try(lead_id: uuid.UUID | None, number: str | None) -> bool:
+    """A dial the carrier refused for capacity: undo the try it used and dial the contact again soon.
+
+    Returns False (try not given back) once this number has been refused CARRIER_REFUSALS_BEFORE_FAILING times
+    in a row: then it's the number, not capacity (Dec 10: two contacts redialed ~50 times each)."""
     if not lead_id:
-        return
+        return False
     from app.database import AsyncSessionLocal
 
     async with AsyncSessionLocal() as db:
         lead = await db.get(Lead, lead_id)
         if lead is None:
-            return
+            return False
+        rows = [dict(p) for p in (lead.phones or []) if isinstance(p, dict)]
+        hit = [p for p in rows if number and p.get("number") and p["number"] in number]
+        refusals = max([(p.get("carrier_refusals") or 0) for p in hit] or [0]) + 1
+        for p in hit:
+            p["carrier_refusals"] = refusals
+        if refusals >= CARRIER_REFUSALS_BEFORE_FAILING:
+            for p in hit:
+                p["carrier_refusals"] = 0  # the next round starts fresh
+            if rows:
+                lead.phones = rows
+            await db.commit()
+            return False
         lead.attempts = max(0, (lead.attempts or 0) - 1)
         if not lead.attempts and lead.status == "failed":
             lead.status = "new"  # its first dial never really happened
-        rows = [dict(p) for p in (lead.phones or []) if isinstance(p, dict)]
-        for p in rows:
-            if number and p.get("number") and p["number"] in number:
-                p["round"] = max(0, (p.get("round") or 0) - 1)
-                p["attempts"] = max(0, (p.get("attempts") or 0) - 1)
+        for p in hit:
+            p["round"] = max(0, (p.get("round") or 0) - 1)
+            p["attempts"] = max(0, (p.get("attempts") or 0) - 1)
         if rows:
             lead.phones = rows
-        lead.next_attempt_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+        minutes = _REFUSAL_RETRY_MINUTES[min(refusals, len(_REFUSAL_RETRY_MINUTES)) - 1]
+        lead.next_attempt_at = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        await db.commit()
+    return True
+
+
+async def _drop_refused_call(call_id: uuid.UUID) -> None:
+    """The carrier refused the dial before it rang: no call happened, so it leaves no row in the call log."""
+    from app.database import AsyncSessionLocal
+    from sqlalchemy import delete
+
+    async with AsyncSessionLocal() as db:
+        await db.execute(delete(CallLog).where(CallLog.id == call_id))
         await db.commit()
 
 
@@ -325,18 +356,24 @@ async def _dial_and_watch(req, call_id: uuid.UUID, lead_id: uuid.UUID | None, ro
         status = exc.metadata.get("sip_status", "") if exc.metadata else ""
         outcome = "no_answer" if code in _NO_ANSWER_CODES else "failed"
         hint = _SIP_HINTS.get(code, "")
-        if _carrier_over_capacity(code, getattr(req, "sip_trunk_id", None)):
-            wait = _back_off()
-            log.warning("carrier_over_capacity", sip_code=code, backoff_s=wait, trunk=req.sip_trunk_id)
-            hint = "the phone carrier was busy; this contact will be dialed again shortly"
-        reason = (f"Not answered ({code} {status})." if outcome == "no_answer"
-                  else "Call failed" + (f" — {hint}." if hint else f" ({code} {status})."))
+        refused = _carrier_over_capacity(code, getattr(req, "sip_trunk_id", None))
         log.error("livekit_sip_failed", room=room_name, to=req.sip_call_to, trunk=req.sip_trunk_id,
                   sip_code=code, sip_status=status, error=str(exc),
                   metadata=dict(exc.metadata) if exc.metadata else {})
+        if refused:
+            wait = _back_off()
+            log.warning("carrier_over_capacity", sip_code=code, backoff_s=wait, trunk=req.sip_trunk_id)
+            if await _give_back_try(lead_id, req.sip_call_to):
+                await _drop_refused_call(call_id)
+                try:
+                    await lk.room.delete_room(api.DeleteRoomRequest(room=room_name))
+                except Exception:
+                    pass
+                return
+            hint = "the phone carrier refused this number"
+        reason = (f"Not answered ({code} {status})." if outcome == "no_answer"
+                  else "Call failed" + (f" — {hint}." if hint else f" ({code} {status})."))
         await _mark_call_failed(call_id, lead_id, outcome, reason, number=req.sip_call_to, sip_code=code)
-        if _carrier_over_capacity(code, getattr(req, "sip_trunk_id", None)):
-            await _give_back_try(lead_id, req.sip_call_to)
         try:
             await lk.room.delete_room(api.DeleteRoomRequest(room=room_name))
         except Exception:

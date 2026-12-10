@@ -176,10 +176,74 @@ def test_carrier_over_capacity_backs_off_and_gives_the_try_back(client, monkeypa
             db.add(Lead(id=lead_id, org_id=org_id, name="Cap", phone="+14155550931", status="failed", attempts=1,
                         phones=[{"number": "+14155550931", "status": "no_answer", "attempts": 1, "round": 1}]))
             await db.commit()
-        await oc._give_back_try(lead_id, "+14155550931")
+        gave = await oc._give_back_try(lead_id, "+14155550931")
         async with AsyncSessionLocal() as db:
             lead = await db.get(Lead, lead_id)
-            return lead.status, lead.attempts, lead.phones[0]["round"]
+            return gave, lead.status, lead.attempts, lead.phones[0]["round"]
 
-    assert asyncio.run(run()) == ("new", 0, 0)
+    assert asyncio.run(run()) == (True, "new", 0, 0)
     monkeypatch.setitem(oc._BACKOFF, "until", 0.0)
+
+
+def test_number_the_carrier_keeps_refusing_stops_being_redialed(client, monkeypatch):
+    """Dec 10: Plivo refused two numbers ~50 times each, redialed every minute, each leaving a Failed row."""
+    import types
+    from sqlalchemy import select
+    from app.config import settings
+    from app.database import AsyncSessionLocal
+    from app.models.call_log import CallLog
+    from app.models.lead import Lead
+    from app.services import outbound_call as oc
+
+    monkeypatch.setattr(settings, "livekit_sip_plivo_trunk_id", "ST_plivo", raising=False)
+    monkeypatch.setattr(oc, "DIAL_SPACING_SECONDS", 0)
+    org_id = uuid.UUID(client.get("/api/auth/me").json()["org"]["id"])
+    lead_id = uuid.uuid4()
+    number = "+14155550932"
+
+    class FakeSip:
+        async def create_sip_participant(self, req, timeout=60):
+            raise oc.api.SipCallError("unavailable", "refused", status=503, metadata={"sip_status_code": "403", "sip_status": "Forbidden"})
+
+    class FakeRoom:
+        async def delete_room(self, req):
+            return None
+
+    class FakeLK:
+        sip, room = FakeSip(), FakeRoom()
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(oc, "_lk", lambda: FakeLK())
+    req = types.SimpleNamespace(sip_call_to=number, sip_trunk_id="ST_plivo", sip_number="+14155550000")
+
+    async def dial_once():
+        monkeypatch.setitem(oc._BACKOFF, "until", 0.0)
+        call_id = uuid.uuid4()
+        async with AsyncSessionLocal() as db:
+            lead = await db.get(Lead, lead_id)
+            lead.attempts = (lead.attempts or 0) + 1
+            await db.flush()
+            db.add(CallLog(id=call_id, org_id=org_id, lead_id=lead_id, call_type="outbound", status="initiated",
+                           to_phone=number, livekit_room_name=f"room-{call_id}"))
+            await db.commit()
+        await oc._dial_and_watch(req, call_id, lead_id, "room-x")
+        async with AsyncSessionLocal() as db:
+            return await db.get(CallLog, call_id)
+
+    async def run():
+        async with AsyncSessionLocal() as db:
+            db.add(Lead(id=lead_id, org_id=org_id, name="Refused", phone=number, status="new", attempts=0,
+                        phones=[{"number": number, "status": "new", "attempts": 0, "round": 0}]))
+            await db.commit()
+        first, second, third = await dial_once(), await dial_once(), await dial_once()
+        async with AsyncSessionLocal() as db:
+            lead = await db.get(Lead, lead_id)
+            rows = (await db.execute(select(CallLog).where(CallLog.lead_id == lead_id))).scalars().all()
+            return first, second, third, lead.attempts, rows
+
+    first, second, third, attempts, rows = asyncio.run(run())
+    assert first is None and second is None  # refused before ringing: no row, try given back
+    assert third is not None and third.status == "failed" and "refused this number" in third.summary
+    assert attempts == 1 and len(rows) == 1  # the third refusal counts as one real try
