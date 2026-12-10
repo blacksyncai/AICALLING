@@ -91,3 +91,12 @@ def test_sentence_release_does_not_split_a_domain_or_decimal_at_a_chunk_edge():
         g=SpeechGuard()
         assert g.feed(first)==''
         assert (g.feed(rest)+g.flush()).strip()==(first+rest).strip()
+
+
+def test_bracket_emotion_cues_from_the_script_are_spoken_not_dropped():
+    # Dec 10, David Coulter demo: "[emotion:neutral] Hey..." made the guard drop every reply after the greeting.
+    from app.agent.speech_guard import clean
+    assert clean("[emotion:neutral] Hey, this is Samantha.", expressions=True) == '<emotion value="neutral"/> Hey, this is Samantha.'
+    assert clean("[emotion: curious] Still selling?") == "Still selling?"
+    assert clean("[calm] Okay.") == "Okay."
+    assert clean("Sure.[Call ended] bye") == "Sure."

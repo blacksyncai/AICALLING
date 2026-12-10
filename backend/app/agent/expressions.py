@@ -18,6 +18,9 @@ EMOTIONS = (
 )
 _EMOTION = re.compile(r'''<emotion\s+value\s*=\s*(["'])([a-z]+)\1\s*/>''', re.I)
 _BREAK = re.compile(r'''<break\s+time\s*=\s*(["'])(\d+(?:\.\d+)?)(ms|s)\1\s*/>''', re.I)
+# Scripts often write delivery cues as "[emotion:calm]" / "[emotion: calm]" / "[calm]". Dec 10: the David Coulter
+# agent's model copied them, the speech guard took the "[" for a stage direction and every reply was dropped.
+_BRACKET_EMOTION = re.compile(r'\[\s*(?:emotion|tone|delivery)?\s*[:=]?\s*([a-z]+)\s*\]', re.I)
 MAX_TOKEN = 256
 
 DELIVERY_STYLES = {
@@ -72,6 +75,12 @@ class MarkupParser:
             if duration.is_integer() and 0 < duration <= 2000 and self.pauses + duration <= 3000:
                 self.pauses += int(duration)
                 return f'<break time="{int(duration)}ms"/>'
+        match = _BRACKET_EMOTION.fullmatch(raw)
+        if match and (match[1].lower() in EMOTIONS or raw[1:].lstrip().lower().startswith(('emotion', 'tone', 'delivery'))):
+            if self.enabled and match[1].lower() in EMOTIONS and self.emotions < 8:
+                self.emotions += 1
+                return f'<emotion value="{match[1].lower()}"/>'
+            return ''
         if raw.lower() == '[laughter]':
             if self.enabled and self.allow_laughter and self.laughs == 0:
                 self.laughs += 1
