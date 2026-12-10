@@ -127,6 +127,25 @@ async def admin_add_credits(s: Session, args: dict) -> dict:
     return {"account": org.name, "balance": out["balance"]}
 
 
+@admin_tool("admin_create_api_key", "Create an API key for an account",
+            """Creates a BlackSync API key (bsk_…) for an account, e.g. for its own software or n8n to use the public
+API (/api/v1, including /api/v1/skip-trace). The full key is shown only in this reply. Audited.""",
+            {"account_id": ACCOUNT_ID, "name": {"type": "string", "description": "What it's for, e.g. 'MLS app (n8n)'."}},
+            ["account_id"], read_only=False)
+async def admin_create_api_key(s: Session, args: dict) -> dict:
+    from app.models.account import ApiKey
+    from app.services.auth import generate_api_key, sha256
+
+    org = await _org(s, args)
+    raw = generate_api_key()
+    key = ApiKey(id=uuid.uuid4(), org_id=org.id, name=str(args.get("name") or "API key").strip()[:100] or "API key",
+                 prefix=raw[:10], key_hash=sha256(raw), created_by=s.user.id)
+    s.db.add(key)
+    await s.db.commit()
+    return {"account": org.name, "name": key.name, "key": raw,
+            "note": "Shown only once. Use it as: Authorization: Bearer <key>."}
+
+
 @admin_tool("admin_find_phone_number", "Find which account has a phone number",
             "Looks a phone number up across every account: which account it's on, its carrier and whether it's the "
             "default there. Use this before moving a number.",

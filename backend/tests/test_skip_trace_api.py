@@ -62,3 +62,26 @@ def test_batch_runs_and_returns_results(client, make_client, provider):
     assert done["status"] == "done" and done["found"] == 2 and done["not_found"] == 1
     assert done["results"][0]["owner"]["name"] == "Dana Reyes" and done["results"][0]["phones"]
     assert "dataskip" not in str(done).lower() and _credits(c) == 3
+
+
+def test_admin_tool_creates_a_working_key(client, make_client, provider):
+    import asyncio
+
+    from app.connector.admin_tools import ADMIN_TOOLS
+    from app.connector.tools import Session
+    from app.database import AsyncSessionLocal
+    from app.models.account import User
+    from sqlalchemy import select
+
+    org, _ = _account(client, make_client, name="Keyless Co", credits=2)
+
+    async def mint():
+        async with AsyncSessionLocal() as db:
+            admin = (await db.execute(select(User).limit(1))).scalar_one()
+            s = Session(db=db, user=admin, ctx=None)
+            return await ADMIN_TOOLS["admin_create_api_key"].handler(s, {"account_id": org["id"], "name": "MLS (n8n)"})
+
+    out = asyncio.run(mint())
+    assert out["key"].startswith("bsk_") and out["account"] == "Keyless Co"
+    r = make_client().post("/api/v1/skip-trace", headers={"Authorization": f"Bearer {out['key']}"}, json=_addr(9))
+    assert r.status_code == 200 and r.json()["found"] is True
