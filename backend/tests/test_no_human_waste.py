@@ -223,7 +223,8 @@ def test_number_the_carrier_keeps_refusing_stops_being_redialed(client, monkeypa
         call_id = uuid.uuid4()
         async with AsyncSessionLocal() as db:
             lead = await db.get(Lead, lead_id)
-            lead.attempts = (lead.attempts or 0) + 1
+            lead.attempts = (lead.attempts or 0) + 1  # what campaigns._record_attempt does for a pass-starting dial
+            lead.phones = [{**lead.phones[0], "round": 1, "attempts": (lead.phones[0].get("attempts") or 0) + 1}]
             await db.flush()
             db.add(CallLog(id=call_id, org_id=org_id, lead_id=lead_id, call_type="outbound", status="initiated",
                            to_phone=number, livekit_room_name=f"room-{call_id}"))
@@ -247,3 +248,26 @@ def test_number_the_carrier_keeps_refusing_stops_being_redialed(client, monkeypa
     assert first is None and second is None  # refused before ringing: no row, try given back
     assert third is not None and third.status == "failed" and "refused this number" in third.summary
     assert attempts == 1 and len(rows) == 1  # the third refusal counts as one real try
+
+
+def test_refused_second_dial_in_a_pass_does_not_give_back_a_try(client):
+    """Dec 11, Maxwell: with "Try other numbers" (2 rounds) the second dial of a pass never used a try, but a refusal
+    gave one back anyway. The contact sat at 0 tries after 6 refusals and would be redialed forever."""
+    from app.database import AsyncSessionLocal
+    from app.models.lead import Lead
+    from app.services import outbound_call as oc
+
+    org_id = uuid.UUID(client.get("/api/auth/me").json()["org"]["id"])
+    lead_id = uuid.uuid4()
+
+    async def run():
+        async with AsyncSessionLocal() as db:
+            db.add(Lead(id=lead_id, org_id=org_id, name="Round two", phone="+14155550933", status="failed", attempts=1,
+                        phones=[{"number": "+14155550933", "status": "no_answer", "attempts": 2, "round": 2}]))
+            await db.commit()
+        gave = await oc._give_back_try(lead_id, "+14155550933")
+        async with AsyncSessionLocal() as db:
+            lead = await db.get(Lead, lead_id)
+            return gave, lead.attempts, lead.phones[0]["round"]
+
+    assert asyncio.run(run()) == (True, 1, 1)  # the dial is undone, the pass's try stays counted

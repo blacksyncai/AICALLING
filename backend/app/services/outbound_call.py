@@ -260,7 +260,14 @@ async def _give_back_try(lead_id: uuid.UUID | None, number: str | None) -> bool:
                 lead.phones = rows
             await db.commit()
             return False
-        lead.attempts = max(0, (lead.attempts or 0) - 1)
+        # Only a dial that started a pass used up one of the contact's tries (campaigns._record_attempt): with
+        # "Try other numbers" the later dials in a pass don't, and giving one back anyway left refused contacts
+        # stuck at 0 tries, redialed forever (Dec 11, Maxwell: David Thompson, 6 refusals, 0 tries).
+        from app.services.lead_phones import SKIP
+        others = [p for p in rows if all(p is not h for h in hit) and p.get("status") not in SKIP]
+        started_pass = any((p.get("round") or 0) == 1 for p in hit) and not any((p.get("round") or 0) for p in others)
+        if started_pass:
+            lead.attempts = max(0, (lead.attempts or 0) - 1)
         if not lead.attempts and lead.status == "failed":
             lead.status = "new"  # its first dial never really happened
         for p in hit:
