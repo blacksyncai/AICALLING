@@ -88,8 +88,32 @@ def test_dealcloud_rejects_a_site_that_is_not_dealcloud():
         PROVIDERS["dealcloud"].native_http("sek", {"site": "evil.example.com", "client_id": "1"})
 
 
-def test_brokerage_crms_without_an_api_are_listed_but_not_connectable(client):
+def test_brokerage_crms_without_an_api_connect_by_webhook(client, monkeypatch):
+    import asyncio
+    from app.services import accounts
+    from app.services.crm.providers import CallInfo
+
     listed = {p["key"]: p for p in client.get("/api/integrations/crm").json()["providers"]}
-    for key in ("dealrelations", "dealstudio", "tupelo", "salestream"):
-        assert key in listed and listed[key]["native"] is False and "API" in listed[key]["setup_required_reason"]
-    assert listed["dealcloud"]["native"] is True
+    for key in ("dealrelations", "dealstudio", "tupelo", "salestream", "dealcloud"):
+        assert listed[key]["native"] is True and not listed[key]["setup_required_reason"]
+    assert [f["name"] for f in listed["tupelo"]["fields"]] == ["api_key"]
+
+    p = PROVIDERS["tupelo"]
+    with pytest.raises(CrmError):
+        p.native_http("http://insecure.example.com", {})
+    sent = []
+    http = p.native_http("https://hooks.zapier.com/hooks/catch/1/abc", {})
+
+    async def fake_request(method, path, **kw):
+        sent.append(kw["json"])
+    monkeypatch.setattr(http, "request", fake_request)
+    monkeypatch.setattr(accounts, "is_public_url", lambda url: True)
+    asyncio.run(p.verify(http, {}))
+    asyncio.run(p.log_call(http, {}, "+12055550100", CallInfo(call_id="c1", outcome="meeting_booked",
+                                                                summary="Wants to list", phone="+12055550100")))
+    assert sent[0]["event"] == "connected"
+    assert sent[1]["event"] == "call.completed" and sent[1]["outcome"] == "meeting_booked" and sent[1]["crm"] == "Tupelo"
+
+    monkeypatch.setattr(accounts, "is_public_url", lambda url: False)
+    with pytest.raises(CrmError):
+        asyncio.run(p.verify(http, {}))

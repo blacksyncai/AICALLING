@@ -4056,28 +4056,69 @@ class DealCloud(Provider):
             raise CrmError("DealCloud did not confirm the interaction. Review the contact before retrying.")
 
 
-class _NoApiYet(Provider):
-    """Listed so brokers can find it; the vendor publishes no API yet, so contacts come in by CSV for now."""
-    native = False
+class _WebhookCrm(Provider):
+    """A CRM with no public API: connected through a webhook URL (its own lead-intake / web-form hook, or a Zapier or
+    Make catch hook that writes into it). Every finished call is POSTed there as JSON; contacts come in by CSV."""
+    native = True
     can_import = False
     can_new_leads = False
-    can_log_calls = False
+    can_log_calls = True
 
     def __init__(self, key: str, name: str, url: str):
         self.key, self.name, self.docs_url = key, name, url
-        self.description = (f"{name} has no public API yet. Export contacts from {name} as a CSV and import them, "
-                            f"or ask {name} for API access and we'll connect it.")
-        self.setup_required_reason = (f"{name} doesn't publish an API. Direct connection can be enabled once "
-                                      f"{name} provides API access and documentation.")
+        self.description = (f"Send every call to {name}: contact, outcome, summary, appointment and transcript. "
+                            f"Connects through {name}'s lead webhook or a Zapier / Make hook.")
+        self.setup_required_reason = ""
+        self.auth_fields = [AuthField(
+            "api_key", "Webhook URL", placeholder="https://hooks.zapier.com/hooks/catch/…",
+            help=(f"{name} doesn't publish an API. Paste {name}'s lead / web-form webhook URL, or create a Zapier or "
+                  f"Make \"Catch Hook\" and point it at {name}. Contacts import by CSV."))]
+
+    def native_http(self, secret, config):
+        url = (secret or "").strip()
+        if not url.startswith("https://"):
+            raise CrmError("Paste the full webhook URL, starting with https://")
+        return NativeHttp(url)
+
+    async def _post(self, http, payload: dict) -> None:
+        import asyncio
+        from app.services.accounts import is_public_url
+        if not await asyncio.to_thread(is_public_url, http.base_url):
+            raise CrmError("That webhook URL isn't reachable on the public internet.")
+        await http.request("POST", "", json=payload)
+
+    async def verify(self, http, config):
+        await self._post(http, {"event": "connected", "source": "BlackSync", "crm": self.name,
+                                "message": "BlackSync is connected. Call results will be sent here."})
+        return "Webhook"
+
+    async def find_or_create(self, http, config, c, create):
+        return c.phone or c.email or "webhook"
+
+    async def log_call(self, http, config, external_id, call):
+        contact = call.contact or {}
+        await self._post(http, {
+            "event": "call.completed", "source": "BlackSync", "crm": self.name,
+            "call_id": call.call_id, "direction": call.direction, "outcome": call.outcome,
+            "outcome_label": call.outcome_label, "summary": call.summary, "duration_seconds": call.duration_seconds,
+            "started_at": call.started_at.isoformat() if call.started_at else None, "agent": call.agent_name,
+            "phone": call.phone, "contact": contact, "meeting_time": call.meeting_time or None,
+            "meeting_start": call.meeting_start.isoformat() if call.meeting_start else None,
+            "meeting_link": call.meeting_link or None, "details": call.extracted or {}, "transcript": call.transcript,
+            "url": call.url,
+        })
+
+    async def list_contacts(self, http, config, limit=500, since=None, filters=None):
+        return []
 
 
 PROVIDERS: dict[str, Provider] = {p.key: p for p in (
     BlackSyncCloud(), FollowUpBoss(), Close(), HubSpot(), HighLevel(), Pipedrive(), Salesforce(), ZohoCrm(), Attio(),
     BoldTrail(), Lofty(), SierraInteractive(), OracleSales(), RealGeeks(), Brivity(), Apollo(), Rechat(), BoomTown(), TotalExpert(), Cloze(), DealCloud(),
-    _NoApiYet("dealrelations", "DealRelations", "https://www.ibba.org/resource-center/supplier-directory/dealrelations-inc/"),
-    _NoApiYet("dealstudio", "Deal Studio", "https://businessbrokeragepress.com/dealstudio"),
-    _NoApiYet("tupelo", "Tupelo", "https://www.ibba.org/resource-center/supplier-directory/tupelo/"),
-    _NoApiYet("salestream", "SaleStream", "https://salestreamcrm.com"),
+    _WebhookCrm("dealrelations", "DealRelations", "https://www.ibba.org/resource-center/supplier-directory/dealrelations-inc/"),
+    _WebhookCrm("dealstudio", "Deal Studio", "https://businessbrokeragepress.com/dealstudio"),
+    _WebhookCrm("tupelo", "Tupelo", "https://www.ibba.org/resource-center/supplier-directory/tupelo/"),
+    _WebhookCrm("salestream", "SaleStream", "https://salestreamcrm.com"),
     GoogleSheets(), Slack(), HubSpotForm(),
 )}
 
