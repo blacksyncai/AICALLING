@@ -1,137 +1,151 @@
 """
-Analytics router — aggregates call_log data for the Analytics page.
+Analytics router — how phone calls turn into meetings: the funnel, outcome mix,
+per-agent and per-campaign performance, best hours to call and sentiment.
+Computed in Python so it works on SQLite and Postgres alike.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, Query
+from sqlalchemy import select
 
-from app.database import get_db
+from app.models.agent import Agent
 from app.models.call_log import CallLog
-from app.models.lead import Lead
+from app.models.campaign import Campaign
+from app.services.auth import CtxDep, DbDep
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
+QUALIFIED = {"qualified", "interested", "meeting_booked", "transferred"}
+CONVERSATION_SECONDS = 30
 
-@router.get("/dora")
-async def dora_metrics(
-    days: int = Query(7, ge=1, le=365),
-    agent_type: str | None = Query(None),   # accepted for UI parity; single agent
-    db: AsyncSession = Depends(get_db),
-):
-    since = datetime.now(timezone.utc) - timedelta(days=days)
-    window = CallLog.started_at >= since
 
-    total_calls = (await db.execute(
-        select(func.count()).select_from(CallLog).where(window)
-    )).scalar_one() or 0
+def _aware(d: datetime | None) -> datetime | None:
+    return d.replace(tzinfo=timezone.utc) if d is not None and d.tzinfo is None else d
 
-    outcome_rows = await db.execute(
-        select(CallLog.outcome, func.count().label("cnt"))
-        .where(window).group_by(CallLog.outcome)
-    )
-    outcome_counts: dict[str, int] = {r.outcome: r.cnt for r in outcome_rows if r.outcome}
 
-    booked = outcome_counts.get("meeting_booked", 0)
-    qualified = outcome_counts.get("qualified", 0) + booked
-    no_answer = outcome_counts.get("no_answer", 0)
+def _connected(c) -> bool:
+    return (c.duration_seconds or 0) > 0 or c.answered_at is not None
 
-    avg_dur = (await db.execute(
-        select(func.avg(CallLog.duration_seconds)).where(
-            window, CallLog.duration_seconds.isnot(None)
-        )
-    )).scalar_one() or 0
-    total_dur = (await db.execute(
-        select(func.sum(CallLog.duration_seconds)).where(
-            window, CallLog.duration_seconds.isnot(None)
-        )
-    )).scalar_one() or 0
 
-    # booking_rate is a FRACTION (0-1) — the UI multiplies by 100.
-    booking_rate = round(booked / total_calls, 4) if total_calls else 0.0
+def _rate(n: int, d: int) -> float:
+    return round(n / d, 4) if d else 0
 
-    # Calls per day, zero-filled across the window so the chart never collapses.
-    per_day_rows = await db.execute(
+
+@router.get("")
+@router.get("/", include_in_schema=False)
+async def analytics(ctx: CtxDep, db: DbDep, days: int = Query(default=30, ge=1, le=365)):
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    rows = (await db.execute(
         select(
-            func.date_trunc("day", CallLog.started_at).label("d"),
-            func.count().label("cnt"),
-        ).where(window).group_by("d")
-    )
-    by_day = {r.d.date().isoformat(): r.cnt for r in per_day_rows if r.d}
-    today = datetime.now(timezone.utc).date()
-    calls_per_day = []
-    for i in range(days - 1, -1, -1):
-        day = (today - timedelta(days=i)).isoformat()
-        calls_per_day.append({"date": day, "count": by_day.get(day, 0)})
+            CallLog.started_at, CallLog.answered_at, CallLog.outcome, CallLog.duration_seconds,
+            CallLog.sentiment, CallLog.credits_charged, CallLog.agent_id, CallLog.campaign_id,
+        ).where(
+            CallLog.org_id == ctx.org.id,
+            CallLog.call_type.in_(("outbound", "inbound")),
+            CallLog.started_at >= since - timedelta(days=1),  # widened; exact cut below (naive SQLite dates)
+        )
+    )).all()
+    calls = [c for c in rows if c.started_at and _aware(c.started_at) >= since]
 
-    return {
-        "booking_rate": booking_rate,
-        "avg_negotiation_attempts": 0,
-        "avg_call_duration_sec": round(float(avg_dur), 1),
-        "total_duration_sec": int(total_dur),
-        "total_calls": total_calls,
-        "total_booked": booked,
-        "total_successful": qualified,
-        "total_qualified": qualified,
-        "calls_last_7_days": total_calls,
-        "calls_last_30_days": total_calls,
-        "calls_per_day": calls_per_day,
-        "outcome_distribution": [
-            {"outcome": k, "count": v} for k, v in outcome_counts.items()
-        ],
-        "funnel": _funnel([
-            ("dialed",    "Dialed",    total_calls),
-            ("connected", "Connected", max(0, total_calls - no_answer)),
-            ("qualified", "Qualified", qualified),
-            ("booked",    "Booked",    booked),
-        ], total_calls),
+    connected = [c for c in calls if _connected(c)]
+    funnel = {
+        "dialed": len(calls),
+        "connected": len(connected),
+        "conversations": sum(1 for c in calls if (c.duration_seconds or 0) >= CONVERSATION_SECONDS),
+        "qualified": sum(1 for c in calls if c.outcome in QUALIFIED),
+        "booked": sum(1 for c in calls if c.outcome == "meeting_booked"),
     }
 
+    # Names for every agent/campaign that appears in the window.
+    agent_ids = {c.agent_id for c in calls if c.agent_id}
+    campaign_ids = {c.campaign_id for c in calls if c.campaign_id}
+    agent_names = dict((await db.execute(
+        select(Agent.id, Agent.name).where(Agent.org_id == ctx.org.id, Agent.id.in_(agent_ids))
+    )).all()) if agent_ids else {}
+    campaign_names = dict((await db.execute(
+        select(Campaign.id, Campaign.name).where(Campaign.org_id == ctx.org.id, Campaign.id.in_(campaign_ids))
+    )).all()) if campaign_ids else {}
 
-def _funnel(stages, total):
-    """Build funnel rows with pct_of_total + pct_of_previous (UI expects both)."""
-    out = []
-    prev = None
-    for key, label, count in stages:
-        out.append({
-            "key": key,
-            "label": label,
-            "stage": label,
-            "count": count,
-            "pct_of_total": round(count / total, 4) if total else 0.0,
-            "pct_of_previous": (round(count / prev, 4) if prev else None),
-        })
-        prev = count
-    return out
+    by_agent: dict = {}
+    by_campaign: dict = {}
+    for c in calls:
+        a = by_agent.setdefault(c.agent_id, {"calls": 0, "connected": 0, "booked": 0, "seconds": 0})
+        a["calls"] += 1
+        a["connected"] += _connected(c)
+        a["booked"] += c.outcome == "meeting_booked"
+        a["seconds"] += c.duration_seconds or 0
+        if c.campaign_id:
+            cp = by_campaign.setdefault(c.campaign_id, {"calls": 0, "connected": 0, "booked": 0})
+            cp["calls"] += 1
+            cp["connected"] += _connected(c)
+            cp["booked"] += c.outcome == "meeting_booked"
 
+    agents_out = sorted((
+        {
+            "agent_id": str(aid) if aid else None,
+            "name": agent_names.get(aid) or ("Deleted agent" if aid else "No agent"),
+            "calls": s["calls"],
+            "connected": s["connected"],
+            "booked": s["booked"],
+            "minutes": round(s["seconds"] / 60, 1),
+            "connect_rate": _rate(s["connected"], s["calls"]),
+            "book_rate": _rate(s["booked"], s["connected"]),
+        } for aid, s in by_agent.items()
+    ), key=lambda r: (-r["booked"], -r["calls"]))
+    campaigns_out = sorted((
+        {
+            "campaign_id": str(cid),
+            "name": campaign_names.get(cid) or "Deleted campaign",
+            "calls": s["calls"],
+            "connected": s["connected"],
+            "booked": s["booked"],
+            "book_rate": _rate(s["booked"], s["connected"]),
+        } for cid, s in by_campaign.items()
+    ), key=lambda r: (-r["booked"], -r["calls"]))
 
-@router.get("/meetings")
-async def booked_meetings(
-    days: int = Query(30, ge=1, le=365),
-    db: AsyncSession = Depends(get_db),
-):
-    """Every demo that got booked — with whom, when, the email, and the link."""
-    since = datetime.now(timezone.utc) - timedelta(days=days)
-    rows = await db.execute(
-        select(CallLog, Lead)
-        .outerjoin(Lead, CallLog.lead_id == Lead.id)
-        .where(CallLog.outcome == "meeting_booked", CallLog.started_at >= since)
-        .order_by(CallLog.started_at.desc())
-    )
-    meetings = []
-    for call, lead in rows.all():
-        meetings.append({
-            "call_id": str(call.id),
-            "name": lead.name if lead else None,
-            "company": lead.company if lead else None,
-            "email": call.prospect_email or (lead.email if lead else None),
-            "meeting_time": call.agreed_meeting_time,
-            "meeting_link": call.meeting_link,
-            "booked_at": call.started_at.isoformat() if call.started_at else None,
-            "qualification_score": lead.qualification_score if lead else None,
-        })
-    return {"meetings": meetings, "total": len(meetings)}
+    by_hour = [{"hour": h, "calls": 0, "connected": 0} for h in range(24)]
+    for c in calls:
+        h = by_hour[_aware(c.started_at).hour]
+        h["calls"] += 1
+        h["connected"] += _connected(c)
+
+    # Day by day (UTC) for the trend chart, oldest first, every day in the window.
+    by_day = {(now - timedelta(days=i)).date().isoformat(): {"dialed": 0, "connected": 0, "booked": 0}
+              for i in range((2 if days == 1 else days) - 1, -1, -1)}
+    for c in calls:
+        d = by_day.get(_aware(c.started_at).date().isoformat())
+        if d is not None:
+            d["dialed"] += 1
+            d["connected"] += _connected(c)
+            d["booked"] += c.outcome == "meeting_booked"
+
+    sentiment = {"positive": 0, "neutral": 0, "negative": 0}
+    for c in calls:
+        s = (c.sentiment or "").strip().lower()
+        if s in sentiment:
+            sentiment[s] += 1
+
+    talk = sum(c.duration_seconds or 0 for c in connected)
+    from app.services import entitlements
+
+    team = bool((await entitlements.effective(db, ctx.org))["limits"].get("team_reporting"))
+    return {
+        "days": days,
+        "funnel": funnel,
+        "outcomes": dict(Counter(c.outcome or "in_progress" for c in calls)),
+        # Agent-by-agent comparison is team analytics (Teams and up).
+        "by_agent": agents_out if team else [],
+        "locked": [] if team else ["by_agent"],
+        "by_campaign": campaigns_out,
+        "by_hour": by_hour,
+        "by_day": [{"date": k, **v} for k, v in by_day.items()],
+        "sentiment": sentiment,
+        "avg_talk_seconds": round(talk / len(connected)) if connected else 0,
+        "total_minutes": round(talk / 60, 1),
+        "credits_used": sum(c.credits_charged or 0 for c in calls),
+    }

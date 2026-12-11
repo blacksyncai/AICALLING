@@ -1,0 +1,222 @@
+@import "tailwindcss";
+
+/* BlackSync brand — matches blacksync.ai: warm neutrals, orange accent,
+   Geist for text and Space Grotesk for headings. */
+@theme {
+  /* Fonts are bundled with the app (geist + @fontsource), no external requests. */
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Space Grotesk Variable", var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, "SFMono-Regular", monospace;
+
+  --color-brand-50: #fceee8;
+  --color-brand-100: #fadccf;
+  --color-brand-200: #f5bba3;
+  --color-brand-300: #f19a77;
+  --color-brand-400: #ee7f55;
+  --color-brand-500: #ec653c;
+  --color-brand-600: #dc4a1e;
+  --color-brand-700: #b93a14;
+  --color-brand-800: #932f12;
+
+  /* Warm neutral scale (replaces the cool default grays app-wide). */
+  --color-zinc-50: #faf8f6;
+  --color-zinc-100: #f4f1ee;
+  --color-zinc-200: #e7e3df;
+  --color-zinc-300: #d6d0ca;
+  --color-zinc-400: #a89f98;
+  --color-zinc-500: #746963;
+  --color-zinc-600: #5c524c;
+  --color-zinc-700: #453d38;
+  --color-zinc-800: #2b2420;
+  --color-zinc-900: #211b18;
+  --color-zinc-950: #181411;
+}
+
+html,
+body {
+  background: #f8f6f3;
+  color: #211b18;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+.brand-gradient {
+  background: linear-gradient(135deg, var(--brand-primary, #d2522b), var(--brand-accent, #f59e0b));
+}
+
+.brand-scope { display: contents; }
+.brand-scope[data-custom-brand="true"] { font-family: var(--font-sans); }
+.brand-scope[data-custom-brand="true"] .app-canvas {
+  background: var(--app-surface); color: var(--app-text);
+}
+.brand-scope[data-custom-brand="true"] .sidebar-surface { background: var(--sidebar-surface); }
+
+/* Thin scrollbars inside panels */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #d4d4d8 transparent;
+}
+
+@keyframes pulse-ring {
+  0% { transform: scale(0.9); opacity: 0.7; }
+  100% { transform: scale(1.6); opacity: 0; }
+}
+.pulse-ring::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: pulse-ring 1.4s ease-out infinite;
+}
+
+/* Soft warm light at the top of the workspace. */
+.app-canvas {
+  background:
+    radial-gradient(1200px 380px at 50% -120px, rgba(236, 101, 60, 0.07), transparent 70%),
+    #f8f6f3;
+}
+
+::selection {
+  background: rgba(236, 101, 60, 0.18);
+}
+
+/* ── Matte alert feedback (components/ui/matte-alert-feedback.tsx) ─────────── */
+.fb-demo { width: 100%; outline: none; }
+.fb-scene { width: 100%; }
+.fb-card {
+  border-radius: 16px;
+  background: linear-gradient(180deg, #fbfaf8 0%, #f4f1ee 100%);
+  border: 1px solid #e7e3df;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(33, 27, 24, 0.05), 0 8px 24px -12px rgba(33, 27, 24, 0.18);
+  padding: 18px 18px 16px;
+}
+.fb-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.fb-card-head h3 { font-size: 14px; font-weight: 600; color: #211b18; letter-spacing: -0.01em; }
+.fb-card > p { margin-top: 4px; font-size: 13px; line-height: 1.5; color: #746963; }
+.fb-pill {
+  flex-shrink: 0; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 600;
+  color: #5c524c; background: #ebe6e1; box-shadow: inset 0 1px 1px rgba(33, 27, 24, 0.08);
+}
+.fb-action { margin-top: 10px; }
+.fb-collapse { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 280ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 200ms ease; }
+.fb-collapse > div { overflow: hidden; min-height: 0; }
+.fb-collapse[data-visible="false"] { grid-template-rows: 0fr; opacity: 0; }
+.fb-alert {
+  margin-top: 14px; display: flex; align-items: flex-start; gap: 10px; border-radius: 12px; padding: 11px 12px;
+  background: #fdf3e7; border: 1px solid #f3d9b8; color: #8a4b10;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+.fb-alert > svg { width: 18px; height: 18px; flex-shrink: 0; margin-top: 1px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.fb-copy { min-width: 0; flex: 1; }
+.fb-copy h3 { font-size: 13px; font-weight: 600; color: #6f3a0b; }
+.fb-copy p { margin-top: 2px; font-size: 12.5px; line-height: 1.45; color: #8a5a2b; }
+.fb-close {
+  display: grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; border-radius: 8px; color: #8a5a2b;
+  transition: background 150ms ease;
+}
+.fb-close:hover { background: rgba(138, 75, 16, 0.1); }
+.fb-close:focus-visible, .fb-button:focus-visible { outline: 2px solid #ec653c; outline-offset: 2px; }
+.fb-close svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+.fb-tools { margin-top: 14px; display: flex; justify-content: center; }
+.fb-button {
+  border-radius: 10px; padding: 8px 14px; font-size: 13px; font-weight: 600; color: #211b18; background: #fbfaf8;
+  border: 1px solid #e7e3df; box-shadow: 0 1px 2px rgba(33, 27, 24, 0.06); transition: background 150ms ease;
+}
+.fb-button:hover { background: #f4f1ee; }
+.fb-caption { margin-top: 8px; text-align: center; font-size: 12px; color: #a89f98; }
+.fb-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@media (prefers-reduced-motion: reduce) { .fb-collapse { transition: none; } }
+
+/* ── Agent editor: dark brushed-metal glass panel (animated-tabs "dark" look) ── */
+.agent-glass {
+  position: relative;
+  color: #fafafa;
+  /* See-through gray glass (the animated-tabs look): the warm page shows through as a soft gray. */
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 40%),
+    rgba(17, 17, 17, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 20px rgba(0, 0, 0, 0.2), 0 18px 40px -22px rgba(0, 0, 0, 0.35);
+  /* No backdrop-filter: it would trap fixed-position pop-ups (voice sheet, model list) inside the panel. */
+}
+/* The tab bar inside reads as a darker strip of the same glass. */
+.agent-glass [role="tablist"] { background: rgba(17, 17, 17, 0.45); border: 1px solid rgba(255, 255, 255, 0.08); }
+/* Text */
+.agent-glass :is(.text-zinc-900, .text-zinc-800, .text-zinc-700) { color: #fafafa; }
+.agent-glass :is(.text-zinc-600, .text-zinc-500) { color: #d4d4d4; }
+.agent-glass :is(.text-zinc-400, .text-zinc-300) { color: #a3a3a3; }
+.agent-glass .text-brand-700 { color: #f19a77; }
+.agent-glass .text-amber-700 { color: #f5c26b; }
+/* Surfaces: cards, inputs, chips */
+.agent-glass :is(.bg-white, .bg-zinc-50, .bg-zinc-100, .bg-zinc-100\/80, .bg-zinc-50\/60) {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+.agent-glass :is(.border-zinc-200, .border-zinc-200\/80, .border-zinc-100, .border-zinc-300) { border-color: rgba(255, 255, 255, 0.1); }
+.agent-glass :is(.divide-zinc-100, .divide-zinc-200) > :not(:last-child) { border-color: rgba(255, 255, 255, 0.08); }
+.agent-glass :is(.ring-zinc-200, .ring-zinc-200\/60, .ring-zinc-200\/70) { --tw-ring-color: rgba(255, 255, 255, 0.1); }
+.agent-glass :is(input, textarea, select) {
+  background-color: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #fafafa;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+.agent-glass :is(input, textarea)::placeholder { color: #a3a3a3; }
+.agent-glass :is(input, textarea, select):hover { border-color: rgba(255, 255, 255, 0.18); }
+.agent-glass :is(input, textarea, select):focus { border-color: #ec653c; }
+.agent-glass select option { background: #2a2a2a; color: #fafafa; }
+.agent-glass :is(input[type="checkbox"], input[type="radio"], input[type="range"]) { box-shadow: none; }
+/* Selected/accent tiles keep a warm glow */
+.agent-glass .bg-brand-50, .agent-glass .bg-brand-50\/60 { background-color: rgba(236, 101, 60, 0.14); }
+.agent-glass .hover\:bg-zinc-50:hover, .agent-glass .hover\:bg-zinc-100:hover { background-color: rgba(255, 255, 255, 0.08); }
+.agent-glass .hover\:text-zinc-800:hover, .agent-glass .hover\:text-zinc-900:hover { color: #fff; }
+.agent-glass code { color: #f19a77; }
+/* Notices inside the glass panel: tinted glass instead of bright pastel boxes */
+.agent-glass .bg-blue-50 { background-color: rgba(96, 165, 250, 0.12); border-color: rgba(96, 165, 250, 0.28); }
+.agent-glass .text-blue-900 { color: #c7dcfb; }
+.agent-glass .bg-amber-50 { background-color: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.3); }
+.agent-glass .text-amber-900 { color: #f8d79a; }
+.agent-glass .bg-red-50 { background-color: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.3); }
+.agent-glass .text-red-800 { color: #fbc4c4; }
+.agent-glass .bg-emerald-50 { background-color: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.28); }
+.agent-glass .text-emerald-900, .agent-glass .text-emerald-700 { color: #a7f0d0; }
+/* Matte alert inside the panel follows the dark look */
+.agent-glass .fb-card { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.1); box-shadow: none; }
+.agent-glass .fb-card-head h3 { color: #f4f1ee; }
+.agent-glass .fb-card > p { color: #b5aca5; }
+.agent-glass .fb-pill { background: rgba(255, 255, 255, 0.08); color: #d6d0ca; box-shadow: none; }
+
+/* Pop-ups opened inside the glass panel (voice / model pickers) are solid, never see-through. */
+.agent-glass [data-solid] {
+  background: #262626 !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.04) !important;
+}
+.agent-glass [data-solid] input { background-color: rgba(255, 255, 255, 0.06); }
+
+/* "BlackSync Super Intelligence" — bright purple gradient text (lighter on the dark agent panel). */
+.bs-super {
+  background-image: linear-gradient(90deg, #7c3aed, #a855f7 55%, #c026d3);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.agent-glass .bs-super { background-image: linear-gradient(90deg, #c4b5fd, #d8b4fe 50%, #f0abfc); }
+/* BlackSync models get a soft violet tint in the model list. */
+.bs-model-row { background-image: linear-gradient(90deg, rgba(139, 92, 246, 0.07), transparent 70%); }
+.agent-glass .bs-model-row { background-image: linear-gradient(90deg, rgba(167, 139, 250, 0.14), transparent 70%); }
+.agent-glass .bs-desc { color: #ede9fe; }
+.agent-glass .text-violet-500 { color: #c4b5fd; }
+
+/* Sign-in, sign-up and account menus carry BlackSync's own branding only: the sign-in provider's
+   "Secured by" badge is hidden everywhere it appears (form footers, invite pop-ups, the account menu). */
+.cl-footer > .cl-footerItem,
+.cl-footerItem:has(a[href*="clerk.com"]),
+.cl-userButtonPopoverFooter:has(a[href*="clerk.com"]),
+.cl-navbar .cl-footerItem { display: none !important; }

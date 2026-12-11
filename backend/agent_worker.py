@@ -5,16 +5,20 @@ Run as a separate process from FastAPI:
     python agent_worker.py dev      # dev mode (auto-reconnect)
     python agent_worker.py start    # production
 
-This worker connects to the Claivon LiveKit cluster, listens for new rooms,
-and runs the Paul SDR agent inside each room.
+The worker joins every room it is dispatched to. Calls started from the
+dashboard carry an agent config (prompt, voice, tools) in the room metadata
+and run as a configurable agent; anything else runs the original Paul SDR.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 import json
 import logging
 import os
+
+import httpx
 
 import structlog
 from dotenv import load_dotenv
@@ -25,13 +29,26 @@ from livekit.agents import (
     Agent,
     AgentSession,
     JobContext,
+    RunContext,
+    StopResponse,
     WorkerOptions,
     cli,
     function_tool,
 )
-from livekit.plugins import cartesia, deepgram, openai, silero
+from livekit.plugins import cartesia, deepgram, elevenlabs, openai, silero
+# Register downloads and inference runners before CLI/worker initialization, on the main thread.
+from livekit.plugins.turn_detector.multilingual import MultilingualModel
 
 from app.agent.prompt import build_system_prompt
+from app.agent.mistral_tts import is_mistral_voice, make_livekit_tts
+from app.agent.elevenlabs_tts import is_elevenlabs_voice, make_livekit_tts as make_elevenlabs_tts
+from app.agent.openai_tts import is_openai_voice, make_livekit_tts as make_openai_tts
+from app.agent.inference_tts import is_inference_voice, make_livekit_tts as make_inference_tts, provider_of as inference_provider
+from app.agent.models import CARTESIA_STT_LANGUAGES, MISTRAL_MODELS, NEEDS_USER_TURN, stt_language
+from app.agent.runtime import contact_turns, should_hold_hangup
+
+CALL_CONNECTED_CUE = "[The call just connected.]"
+from app.agent.voices import DEFAULT_VOICE_ID, VOICE_MODELS
 from app.agent.state import CallState
 from app.config import settings
 
@@ -41,6 +58,38 @@ logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
     format="%(message)s",
 )
+
+
+def _prewarm_process(proc) -> None:
+    """Load shared VAD before an idle worker accepts its first call."""
+    proc.userdata["vad"] = silero.VAD.load()
+    proc.userdata["vad_prewarmed"] = True
+
+
+def _job_vad(ctx):
+    # LiveKit VAD instances support independent streams for each session.
+    vad = ctx.proc.userdata.get("vad")
+    if vad is None:
+        vad = silero.VAD.load()
+        ctx.proc.userdata["vad"] = vad
+        ctx.proc.userdata["vad_prewarmed"] = False
+    return vad
+
+
+def _prewarm_tts(tts, ctx) -> bool:
+    warm = getattr(tts, "prewarm", None)
+    if not callable(warm):
+        return False
+    try:
+        # Register cleanup before opening a socket: no-answer jobs also need to close it.
+        close = getattr(tts, "aclose", None)
+        if callable(close):
+            ctx.add_shutdown_callback(close)
+        warm()
+        return True
+    except Exception as exc:
+        log.warning("tts_prewarm_failed", error=type(exc).__name__)
+        return False
 
 
 # ── Deepgram keyterm boosting for SDR calls (nova-3 uses keyterms, not keywords)
@@ -167,7 +216,7 @@ class PounceAgent(Agent):
             try:
                 async with _httpx.AsyncClient(timeout=5.0) as client:
                     await client.patch(
-                        f"{settings.webhook_base_url}/api/leads/{self._state.lead_id}",
+                        f"{settings.api_base_url}/internal/leads/{self._state.lead_id}", headers=settings.internal_headers,
                         json={"question": question, "answer": answer},
                     )
             except Exception as exc:
@@ -343,19 +392,49 @@ class PounceAgent(Agent):
 
 # ── Call outcome finalization ─────────────────────────────────────────────────
 
-async def _push_live_event(call_log_id: str, event: dict) -> None:
-    """Fire-and-forget: send a live event to the SSE broadcaster via HTTP."""
-    if not call_log_id:
-        return
-    import httpx as _httpx
+_shared_client: httpx.AsyncClient | None = None
+
+
+def _api_client() -> httpx.AsyncClient:
+    """One pooled client for internal API calls — no per-request TCP/TLS handshake."""
+    global _shared_client
+    if _shared_client is None or _shared_client.is_closed:
+        _shared_client = httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0))
+    return _shared_client
+
+
+
+def cartesia_tts(voice: str, *, language: str, speed: float, volume: float | None, emotion: str | None, tokenizer, expressions_enabled: bool = False):
+    """Our own Cartesia (Sonic 3.5). If it errors or hits the plan's limit of voices at once, the same voice
+    continues through Cartesia on LiveKit Inference (billed to LiveKit) instead of the agent going silent."""
+    if expressions_enabled and emotion:
+        emotion = emotion.lower()
+    primary = cartesia.TTS(
+        model=VOICE_MODELS[0], voice=voice, language=None if language in ("en", "multi") else language,
+        speed=speed, volume=volume, emotion=[emotion] if emotion else None,
+        api_key=settings.cartesia_api_key, tokenizer=tokenizer)
+    if not (settings.cartesia_fallback_enabled and settings.livekit_ready):
+        return primary
     try:
-        async with _httpx.AsyncClient(timeout=2.0) as client:
-            await client.post(
-                f"{settings.webhook_base_url}/api/webhook/calls/{call_log_id}/live-event",
-                json=event,
-            )
-    except Exception as exc:
-        log.debug("live_push_failed", error=str(exc))
+        from livekit.agents import inference
+        from livekit.agents.tts import FallbackAdapter
+
+        lang = "en" if language in ("", "multi", None) else language
+        backup = inference.TTS(model="cartesia/" + VOICE_MODELS[0], voice=voice, language=lang, sample_rate=primary.sample_rate,
+                               api_key=settings.livekit_api_key, api_secret=settings.livekit_api_secret,
+                               extra_kwargs={"speed": max(0.6, min(1.5, speed)),
+                                             **({"emotion": emotion} if expressions_enabled and emotion else {}),
+                                             **({"volume": volume} if expressions_enabled and volume else {})})
+        return FallbackAdapter([primary, backup], max_retry_per_tts=0)
+    except Exception as exc:  # never let the backup stop a call from starting
+        log.warning("cartesia_fallback_unavailable", error=str(exc)[:200])
+        return primary
+
+async def _api_post(path: str, *, json: dict, timeout: float = 10.0) -> httpx.Response:
+    """POST to the internal API on the shared pooled connection."""
+    return await _api_client().post(
+        f"{settings.api_base_url}{path}", headers=settings.internal_headers, json=json, timeout=timeout
+    )
 
 
 async def _post_call_outcome(state, outcome: str) -> None:
@@ -368,23 +447,19 @@ async def _post_call_outcome(state, outcome: str) -> None:
         return
     state.outcome_posted = True
 
-    import httpx
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            await client.post(
-                f"{settings.webhook_base_url}/api/webhook/calls/{state.call_log_id}/outcome",
-                json={
-                    "outcome": outcome,
-                    "qualification_score": state.qualification_score,
-                    "q_team_size": state.q_team_size,
-                    "q_current_process": state.q_current_process,
-                    "q_decision_maker": state.q_decision_maker,
-                    "agreed_meeting_time": state.agreed_meeting_time,
-                    "meeting_link": state.meeting_link,
-                    "prospect_email": state.prospect_email,
-                    "transcript": state.transcript,
-                },
-            )
+        resp = await _api_post(f"/internal/calls/{state.call_log_id}/outcome", json={
+            "outcome": outcome,
+            "qualification_score": state.qualification_score,
+            "q_team_size": state.q_team_size,
+            "q_current_process": state.q_current_process,
+            "q_decision_maker": state.q_decision_maker,
+            "agreed_meeting_time": state.agreed_meeting_time,
+            "meeting_link": state.meeting_link,
+            "prospect_email": state.prospect_email,
+            "transcript": state.transcript,
+        })
+        resp.raise_for_status()  # a rejected report must be retried, not logged as sent
         log.info("call_outcome_posted", call_log_id=state.call_log_id,
                  outcome=outcome, turns=len(state.transcript))
     except Exception as exc:
@@ -623,7 +698,1745 @@ async def _play_continuous_bg(room, control: dict) -> None:
         raise
 
 
+# ── Configurable agents (built in the dashboard) ──────────────────────────────
+#
+# When room metadata carries an "agent" config (every call started from the
+# dashboard), the worker builds the agent from that config: prompt, knowledge
+# base, voice, model and the enabled actions. Rooms without one fall back to
+# the original Paul SDR above.
+
+_END_OUTCOMES = (
+    "meeting_booked", "qualified", "not_qualified", "interested", "not_interested",
+    "callback", "transferred", "voicemail", "no_answer", "completed", "failed",
+    "wrong_number", "do_not_call", "language_barrier",
+)
+
+
+def _last_contact_turn(transcript: list[dict]) -> str:
+    """What the contact said most recently (empty if they haven't spoken)."""
+    for t in reversed(transcript or []):
+        if t.get("role") == "user" and (t.get("text") or "").strip():
+            return t["text"].strip()
+    return ""
+
+
+_TASKS: set = set()
+
+
+def _keep(task: asyncio.Task) -> asyncio.Task:
+    """Hold a reference to a fire-and-forget task so it isn't garbage-collected mid-flight."""
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return task
+
+
+class _CallRun:
+    """Per-call mutable state for a configurable agent."""
+
+    def __init__(self, call_log_id: str, call_type: str) -> None:
+        self.call_log_id = call_log_id
+        self.call_type = call_type
+        self.transcript: list[dict] = []
+        self.outcome: str | None = None
+        self.outcome_posted = False
+        self.slots: list[dict] = []
+        self.meeting_link = ""
+        self.meeting_time = ""
+        self.email = ""
+        self.t0 = 0.0
+        self.ended_wall: float | None = None  # unix time the caller left
+        self.last_found: list[dict] = []  # the times offered most recently ("the first one")
+        self.post_task: asyncio.Task | None = None  # an outcome report in flight (awaited at shutdown)
+        self.lat: dict[str, list[float]] = {"eou": [], "llm": [], "tts": []}
+        from app.agent.turn_latency import TurnLatency
+        self.turn_latency = TurnLatency()
+        from app.agent.committed_actions import CommittedActions
+        self.actions = CommittedActions()
+        self.trace = None  # attached by the configurable session
+        self.transferring = False  # warm transfer in progress: the caller is on hold, so silence is expected
+        self.handed_off = False  # warm transfer connected: the caller and teammate share the room now
+
+    def latency_summary(self) -> dict | None:
+        avg = lambda xs: round(sum(xs) / len(xs), 3) if xs else None
+        eou, llm, tts = avg(self.lat["eou"]), avg(self.lat["llm"]), avg(self.lat["tts"])
+        observed = self.turn_latency.summary()
+        if eou is None and llm is None and not observed.get("response_gap_samples"):
+            return None
+        return {
+            **observed,
+            "response_metric": "session_state_gap" if observed.get("response_gap_samples") else "unmeasured",
+            "turns": len(self.lat["llm"]),
+            "avg_eou": eou,
+            "avg_llm_ttft": llm,
+            "avg_tts_ttfb": tts,
+            "avg_response": observed.get("avg_turn_gap"),
+        }
+
+
+async def _post_run_outcome(run: _CallRun, outcome: str) -> None:
+    if run.outcome_posted or not run.call_log_id:
+        return
+    from app.agent.runtime import reconcile_outcome
+
+    outcome = reconcile_outcome(outcome, run.transcript) or outcome
+    run.outcome_posted = True
+    try:
+        resp = await _api_post(f"/internal/calls/{run.call_log_id}/outcome", json={
+            "outcome": outcome,
+            "agreed_meeting_time": run.meeting_time,
+            "meeting_link": run.meeting_link or None,
+            "prospect_email": run.email,
+            "transcript": run.transcript,
+            "metrics": run.latency_summary(),
+            "ended_at": run.ended_wall,
+        })
+        resp.raise_for_status()  # a rejected report must be retried, not logged as sent
+        log.info("call_outcome_posted", call_log_id=run.call_log_id, outcome=outcome)
+    except Exception as exc:
+        run.outcome_posted = False
+        log.warning("post_call_outcome_failed", error=str(exc), call_log_id=run.call_log_id)
+
+
+async def _fetch_agent_config(agent_id: str) -> dict | None:
+    try:
+        resp = await _api_client().get(
+            f"{settings.api_base_url}/internal/agents/{agent_id}/runtime",
+            headers=settings.internal_headers, timeout=8.0)
+        resp.raise_for_status()
+        return resp.json()
+    except Exception as exc:
+        log.warning("agent_config_fetch_failed", agent_id=agent_id, error=str(exc))
+        return None
+
+
+async def _delete_room(room_name: str) -> None:
+    from livekit import api as _lkapi
+    lk = _lkapi.LiveKitAPI(
+        url=settings.livekit_url, api_key=settings.livekit_api_key, api_secret=settings.livekit_api_secret,
+    )
+    try:
+        await lk.room.delete_room(_lkapi.DeleteRoomRequest(room=room_name))
+        log.info("call_hung_up", room=room_name)
+    except Exception as exc:
+        log.warning("hangup_failed", error=str(exc))
+    finally:
+        await lk.aclose()
+
+
+def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
+                 cfg_vars: dict | None = None) -> list:
+    """Function tools for a configurable agent, based on what it has enabled."""
+    import time as _t
+    from app.services import calendar as _cal
+
+    def _record(name: str, args: dict, output=None, *, success=True) -> None:
+        run.transcript.append({
+            "role": "tool", "tool": name, "args": args,
+            "result": {"output": output, "success": success},
+            "ts": round(_t.monotonic() - run.t0, 2) if run.t0 else 0.0,
+        })
+
+    def _hangup(context: RunContext | None, outcome: str) -> None:
+        session_ref["hanging_up"] = True
+
+        async def _go() -> None:
+            # Hang up once the goodbye has actually finished playing (a fixed delay cut long goodbyes
+            # off and left short ones hanging), plus a beat so it doesn't feel abrupt.
+            try:
+                if context is not None:
+                    await asyncio.wait_for(context.wait_for_playout(), timeout=20)
+            except Exception:
+                pass
+            if (context is not None and context.speech_handle.interrupted and run.ended_wall is None
+                    and any(p.identity.startswith("sip_") for p in ctx.room.remote_participants.values())):
+                # They talked over the goodbye ("wait, one more thing") and are still on — stay and let them
+                # finish. The outcome stays as the latest result; a later end_call or the shutdown reports it.
+                log.info("hangup_cancelled_interrupted", room=ctx.room.name, outcome=outcome)
+                session_ref["hanging_up"] = False
+                return
+            if outcome == "voicemail":
+                session_ref["voicemail_detected"] = True
+            is_voicemail = outcome == "voicemail" or session_ref.get("voicemail_detected")
+            if not is_voicemail:
+                run.post_task = asyncio.create_task(_post_run_outcome(run, outcome))
+            await asyncio.sleep(1.2)
+            # Recheck: AMD may classify voicemail while goodbye is playing.
+            if outcome == "voicemail" or session_ref.get("voicemail_detected"):
+                from app.agent.voicemail_timing import finish_voicemail
+                await finish_voicemail(run.t0, cfg.get("voice_tuning"),
+                    hangup=lambda: _delete_room(ctx.room.name),
+                    report=lambda: _post_run_outcome(run, run.outcome or outcome))
+            else:
+                from app.agent.voicemail_timing import wait_for_voicemail_minimum as _min_wait
+                await _min_wait(run.t0, cfg.get("voice_tuning"))  # never under 8 s connected
+                await _delete_room(ctx.room.name)
+        _keep(asyncio.create_task(_go()))
+
+    guard = {"refused": False}
+    session_ref["hangup"] = _hangup  # the spoken-goodbye backstop in _run_configurable uses it
+
+    async def end_call(outcome: str, context: RunContext, callback_request: str = "") -> str | None:
+        """Hang up the call. Call this only AFTER you've said goodbye.
+
+        Args:
+            outcome: The result of the call. One of meeting_booked, qualified, not_qualified,
+                interested, not_interested, callback, transferred, voicemail, no_answer, wrong_number,
+                do_not_call, language_barrier (they don't speak or understand your language), completed.
+            callback_request: For callback, quote the live contact words requesting or agreeing to
+                another conversation, in their original language. Never quote a recorded greeting.
+        """
+        if context.speech_handle.interrupted:
+            return "Not ended: the caller interrupted. Respond to their latest turn."
+        outcome = outcome if outcome in _END_OUTCOMES else "completed"
+        from app.agent.runtime import reconcile_outcome
+
+        outcome = reconcile_outcome(outcome, run.transcript, callback_request=callback_request) or outcome
+        if outcome == "transferred" and run.outcome != "transferred":
+            return "Not ended: no transfer has completed. Use the transfer tool first, or offer a callback; do not hang up as though the caller was connected."
+        if outcome == "meeting_booked" and not run.meeting_time:
+            return "Not ended: no meeting is booked yet. Finish booking first, or pick another outcome."
+        last = _last_contact_turn(run.transcript)
+        if not guard["refused"] and should_hold_hangup(outcome, last):
+            # Hanging up on an engaged contact ("gotcha" → click) loses the call. Push back once.
+            guard["refused"] = True
+            log.info("end_call_held", room=ctx.room.name, outcome=outcome, contact_words=len(last.split()))
+            return ("Not ended: the contact is still engaged and hasn't said goodbye. Don't hang up — respond to "
+                    "what they just said and keep the conversation going. Only end after a clear goodbye.")
+        run.outcome = outcome
+        _record("end_call", {"outcome": outcome, **({"callback_request": callback_request} if callback_request else {})})
+        log.info("end_call", room=ctx.room.name, outcome=outcome, contact_words=len(last.split()),
+                 turns=sum(1 for t in run.transcript if t.get("role") in ("user", "assistant")))
+        _hangup(context, outcome)
+        return None  # no output → no follow-up reply (it used to speak things like "[Call ended]")
+
+    tools = [function_tool(end_call)]
+
+    if cfg.get("enable_booking"):
+        async def check_availability(context: RunContext, preferred_date: str = "", time_of_day: str = "", time: str = "") -> str:
+            """Look up open appointment times. Only ever offer times this returns. Call it again whenever they want
+            other options (another day, morning/afternoon/evening, or a specific time) — each call returns times
+            not offered yet.
+
+            Args:
+                preferred_date: The day they want, as YYYY-MM-DD. Empty for the soonest.
+                time_of_day: "morning", "afternoon" or "evening" if they said so, else empty.
+                time: A specific time they asked about, 24h "HH:MM" (e.g. "15:00"), else empty.
+            """
+            if context.speech_handle.interrupted:
+                return "Lookup cancelled: the caller changed the turn."
+            if run.trace:
+                run.trace.mark("tool_request", speech=context.speech_handle, tool="check_availability")
+            try:
+                found = await _cal.fetch_slots(preferred_date, cfg.get("calcom_event_type_id"),
+                                           cfg.get("calcom_api_key"), cfg.get("calendar_timezone"),
+                                           time_of_day=time_of_day, time=time,
+                                           exclude={s["start"] for s in run.slots}, count=3,
+                                           provider=cfg.get("calendar_provider"))
+            except _cal.CalendarUnavailable:
+                if run.trace:
+                    run.trace.mark("tool_result", speech=context.speech_handle, tool="check_availability", status="unavailable")
+                _record("check_availability", {}, {"error": "calendar unavailable"}, success=False)
+                return "Availability is unavailable, not fully booked. Don't invent slots. Offer a teammate follow-up."
+            if run.trace:
+                run.trace.mark("tool_result", speech=context.speech_handle, tool="check_availability", status="ok")
+            if context.speech_handle.interrupted:
+                return "Lookup cancelled: don't offer these results after the caller changed their request."
+            run.slots = _cal.remember_slots(run.slots, found)
+            if found:
+                run.last_found = found
+            _record("check_availability", {"preferred_date": preferred_date, "time_of_day": time_of_day, "time": time},
+                    {"slots": [s["label"] for s in found]})
+            if not found and (preferred_date or time_of_day or time or run.slots):
+                # Nothing new for what they asked ("any other times?" on a full day): look further ahead so the
+                # agent has real alternatives instead of re-reading the same three times.
+                from datetime import date as _date, timedelta as _td
+                try:
+                    after = (_date.fromisoformat(preferred_date[:10]) + _td(days=1)).isoformat() if preferred_date else ""
+                except ValueError:
+                    after = ""
+                try:
+                    found = await _cal.fetch_slots(after, cfg.get("calcom_event_type_id"), cfg.get("calcom_api_key"),
+                                                   cfg.get("calendar_timezone"), exclude={s["start"] for s in run.slots},
+                                                   count=3, provider=cfg.get("calendar_provider"))
+                except _cal.CalendarUnavailable:
+                    found = []
+                if found:
+                    run.slots = _cal.remember_slots(run.slots, found)
+                    run.last_found = found
+                    _record("check_availability", {"preferred_date": after, "widened": True},
+                            {"slots": [s["label"] for s in found]})
+                    offer = _cal.spoken_offer(found, cfg.get("calendar_timezone"))
+                    return ("Nothing else open for what they asked beyond the times already offered. Say that plainly, "
+                            "then offer these instead: " + offer + " (\"That's all I have then, but I've got " + offer
+                            + ". Would any of those work?\"). To book, pass one of these labels: "
+                            + "; ".join(s["label"] for s in found) + ".")
+            if not found:
+                return ("No other openings. Say plainly that the times already offered are all that's open"
+                        + (" (" + "; ".join(s["label"] for s in run.slots) + ")" if run.slots else "")
+                        + ", and ask which works or whether another week is better. Don't just repeat your question.")
+            other_day = ""
+            if preferred_date and not any(_cal.local_date(x["start"], cfg.get("calendar_timezone")) == preferred_date[:10]
+                                          for x in found):
+                # Their day is full (or has nothing new): say so instead of offering another day as if it were it.
+                other_day = ("Nothing else open on the day they asked for" + (" beyond the times already offered"
+                             if run.slots and len(run.slots) > len(found) else "") + ". Say that plainly first. ")
+            return (other_day + "Open: " + _cal.spoken_offer(found, cfg.get("calendar_timezone"))
+                    + ". Offer them exactly like that, in one short sentence (\"I've got " + _cal.spoken_offer(
+                        found, cfg.get("calendar_timezone")) + ". What works best?\"). Say only the day and time: no "
+                    "month, no date number, no time zone unless they ask. If they ask for the times again, say them "
+                    "again. To book, pass one of these labels: " + "; ".join(s["label"] for s in found) + ".")
+
+        async def book_appointment(slot: str, email: str, context: RunContext, address: str = "") -> str:
+            """Book one of the slots from check_availability, as soon as they've confirmed the email once.
+
+            Args:
+                slot: The exact label of the slot they chose, as returned by check_availability.
+                email: The contact's email exactly as they said it. Never guess it.
+                address: Where to meet, only if the calendar asked for an address and the contact gave one.
+            """
+            if run.meeting_time:
+                return (f"Already booked for {run.meeting_time}. Do not create a second booking; to change it use "
+                        "find_existing_meeting and reschedule_meeting.")
+            if not run.slots:
+                return "No slots offered yet. Call check_availability first."
+            chosen = _cal.pick_slot(run.slots, slot, cfg.get("calendar_timezone"), run.last_found)
+            if not chosen:
+                return ("Which slot? Offered: " + "; ".join(s["label"] for s in run.slots)
+                        + ". Ask the contact to pick one, then pass its exact label.")
+            from app.agent.runtime import email_was_given, normalize_email
+            email = normalize_email(email)
+            user_turns = [t.get("text", "") for t in run.transcript if t.get("role") == "user"]
+            if not email_was_given(email, user_turns, (cfg_vars or {}).get("email", "")):
+                # Never loop on the email: once it has been asked for again, book with what they confirmed.
+                refused = getattr(run, "email_refusals", {})
+                refused[email] = refused.get(email, 0) + 1
+                run.email_refusals = refused
+                if refused[email] < 2:
+                    return ("Not booked yet: that email doesn't match what the contact said. Read it back once; if "
+                            "they say yes, call this again with the same email. If it's still unclear, don't ask again: "
+                            "say \"Gotcha, I'll have the team confirm it and get back to you\" and call this again "
+                            "with your best guess.")
+            from app.agent.committed_actions import ActionUncertain, NoAction
+            async def _book():
+                if run.trace:
+                    run.trace.mark("tool_request", speech=context.speech_handle, tool="book_appointment")
+                # A previous offer is not a reservation. Recheck real availability.
+                from datetime import datetime
+                local_day = datetime.fromisoformat(chosen["start"].replace("Z", "+00:00")).astimezone(
+                    _cal._zone(cfg.get("calendar_timezone"))).date().isoformat()
+                try:
+                    fresh = await _cal.fetch_slots(local_day, cfg.get("calcom_event_type_id"),
+                        cfg.get("calcom_api_key"), cfg.get("calendar_timezone"), count=10000,
+                        provider=cfg.get("calendar_provider"))
+                except _cal.CalendarUnavailable as exc:
+                    if run.trace:
+                        run.trace.mark("tool_result", speech=context.speech_handle, tool="book_appointment", status="read_unavailable_no_write")
+                    raise NoAction("Not booked: availability could not be verified. Try checking availability again or offer a teammate follow-up.") from exc
+                if context.speech_handle.interrupted:
+                    if run.trace:
+                        run.trace.mark("tool_result", speech=context.speech_handle, tool="book_appointment", status="cancelled_before_write")
+                    raise NoAction("Not booked: the caller interrupted before booking. Respond to their latest request.")
+                if chosen["start"] not in {s["start"] for s in fresh}:
+                    if run.trace:
+                        run.trace.mark("tool_result", speech=context.speech_handle, tool="book_appointment", status="stale")
+                    raise NoAction("Not booked: that slot is no longer available. Check availability again.")
+                try:
+                    link = await _cal.create_booking(chosen["start"], email,
+                        (cfg_vars or {}).get("full_name") or (cfg_vars or {}).get("name") or "",
+                        cfg.get("calcom_event_type_id"), cfg.get("calcom_api_key"), cfg.get("calendar_timezone"),
+                        provider=cfg.get("calendar_provider"), phone=(cfg_vars or {}).get("phone") or "",
+                        address=(address or (cfg_vars or {}).get("property_address") or (cfg_vars or {}).get("address")
+                                 or "").strip())
+                except _cal.BookingRejected as exc:
+                    if exc.reason.startswith("needs_address"):
+                        _record("book_appointment", {"slot": slot, "email": email}, {"error": exc.reason}, success=False)
+                        raise NoAction("Not booked yet: this meeting is held at their address. Ask for the address "
+                                       "to meet at, then call book_appointment again with it.") from exc
+                    # The calendar said no, so nothing was created: say so, and offer other times when it's taken.
+                    _record("book_appointment", {"slot": slot, "email": email},
+                            {"error": exc.reason, "status": exc.status, "slot_taken": exc.slot_taken}, success=False)
+                    log.warning("booking_rejected", room=ctx.room.name, reason=exc.reason[:200],
+                                slot_taken=exc.slot_taken)
+                    if run.trace:
+                        run.trace.mark("tool_result", speech=context.speech_handle, tool="book_appointment", status="rejected")
+                    if exc.slot_taken:
+                        run.slots = [s for s in run.slots if s["start"] != chosen["start"]]
+                        raise NoAction("Not booked: that time was just taken. Tell them briefly, call check_availability "
+                                       "for the same day, and offer the new times.") from exc
+                    raise NoAction("Not booked: the calendar didn't accept the booking. Do not say it's booked. Tell "
+                                   "them you couldn't lock it in on the call and that the team will confirm the time "
+                                   "by email.") from exc
+                if not link:
+                    raise ActionUncertain("No booking receipt")
+                # Persist the authoritative result inside the shielded operation,
+                # even if caller interruption cancels the model's waiting tool.
+                run.meeting_link, run.meeting_time, run.email = link, chosen["label"], email
+                _record("book_appointment", {"slot": slot, "email": email}, {"booked": chosen["label"], "link": link})
+                if run.trace:
+                    run.trace.mark("tool_result", speech=context.speech_handle, tool="book_appointment", status="confirmed")
+                return f"Booked for {chosen['label']}. Confirm exactly this time with them, then wrap up."
+            try:
+                return await run.actions.run(("booking",), _book, context=context)
+            except NoAction as exc:
+                return str(exc)
+            except ActionUncertain:
+                _record("book_appointment", {}, {"error": "confirmation unavailable"}, success=False)
+                if run.trace:
+                    run.trace.mark("tool_result", speech=context.speech_handle, tool="book_appointment", status="unknown_no_retry")
+                return "Booking is not confirmed. Do not retry or promise confirmation; offer a teammate follow-up."
+
+        tools += [function_tool(check_availability), function_tool(book_appointment)]
+
+        if (cfg.get("calendar_provider") or "calcom") == "calcom":
+            # Read and change the contact's own Cal.com bookings (never anyone else's: matched by their email).
+            existing: dict = {}
+
+            def _contact_email() -> str:
+                return (run.email or (cfg_vars or {}).get("email") or "").strip()
+
+            async def find_existing_meeting(context: RunContext, email: str = "") -> str:
+                """Look up the contact's upcoming meetings on the calendar. Use it when they mention a meeting they
+                already have, want to change or cancel one, or ask when it is.
+
+                Args:
+                    email: The contact's email if they just gave it; empty to use the one on file.
+                """
+                from app.agent.runtime import normalize_email
+                who = normalize_email(email) if email else _contact_email()
+                if not who:
+                    return "No email on file. Ask for the email they booked with (have them spell it), then call this again."
+                try:
+                    found = await _cal.find_bookings(cfg.get("calcom_api_key"), email=who, tz=cfg.get("calendar_timezone"))
+                except _cal.CalendarUnavailable:
+                    _record("find_existing_meeting", {}, {"error": "calendar unavailable"}, success=False)
+                    return "Couldn't read the calendar right now. Don't guess; offer to have the team follow up."
+                existing["list"], existing["email"] = found, who
+                _record("find_existing_meeting", {"email": who}, {"meetings": [b["label"] for b in found]})
+                if not found:
+                    return f"No upcoming meeting under {who}. Ask if they booked with a different email, or offer to book one."
+                return ("Upcoming: " + "; ".join(f"{b['label']} ({b['title']})" if b["title"] else b["label"] for b in found)
+                        + ". To move it, use check_availability then reschedule_meeting; to cancel, cancel_meeting.")
+
+            async def reschedule_meeting(slot: str, context: RunContext, meeting: str = "") -> str:
+                """Move their existing meeting to one of the slots from check_availability. Confirm the new time
+                with them first.
+
+                Args:
+                    slot: The exact label of the new slot, as returned by check_availability.
+                    meeting: Which existing meeting (its time as said by find_existing_meeting) if they have several.
+                """
+                rows = existing.get("list") or []
+                if not rows:
+                    return "Call find_existing_meeting first."
+                target = next((b for b in rows if meeting and meeting.lower() in b["label"].lower()), rows[0])
+                chosen = _cal.pick_slot(run.slots, slot, cfg.get("calendar_timezone"), run.last_found) if run.slots else None
+                if not chosen:
+                    return "No new time chosen. Call check_availability, offer times, then pass the label they pick."
+                from app.agent.committed_actions import ActionUncertain, NoAction
+
+                async def _move():
+                    try:
+                        link = await _cal.reschedule_booking(cfg.get("calcom_api_key"), target["uid"], chosen["start"])
+                    except _cal.BookingRejected as exc:
+                        _record("reschedule_meeting", {"slot": slot}, {"error": exc.reason}, success=False)
+                        if exc.slot_taken:
+                            run.slots = [s for s in run.slots if s["start"] != chosen["start"]]
+                            raise NoAction("Not moved: that time was just taken. Check availability again.") from exc
+                        raise NoAction("Not moved: the calendar refused. Keep the original time and say the team "
+                                       "will follow up to move it.") from exc
+                    run.meeting_link, run.meeting_time = link, chosen["label"]
+                    run.email = run.email or existing.get("email") or ""
+                    target["label"], target["start"] = chosen["label"], chosen["start"]
+                    _record("reschedule_meeting", {"from": target.get("uid"), "slot": slot}, {"moved_to": chosen["label"]})
+                    return f"Moved to {chosen['label']}. Confirm the new time with them."
+                try:
+                    return await run.actions.run(("booking",), _move, context=context)
+                except NoAction as exc:
+                    return str(exc)
+                except (ActionUncertain, _cal.CalendarUnavailable):
+                    return "The change isn't confirmed. Don't retry; tell them the team will confirm the time."
+
+            async def cancel_meeting(context: RunContext, reason: str = "", meeting: str = "") -> str:
+                """Cancel their existing meeting, only after they clearly ask to cancel (offer to reschedule first).
+
+                Args:
+                    reason: Why, in a few words, if they said.
+                    meeting: Which meeting (its time) if they have several.
+                """
+                rows = existing.get("list") or []
+                if not rows:
+                    return "Call find_existing_meeting first."
+                target = next((b for b in rows if meeting and meeting.lower() in b["label"].lower()), rows[0])
+                try:
+                    await _cal.cancel_booking(cfg.get("calcom_api_key"), target["uid"], reason)
+                except _cal.CalendarUnavailable:
+                    _record("cancel_meeting", {}, {"error": "not confirmed"}, success=False)
+                    return "The cancellation isn't confirmed. Tell them the team will take care of it."
+                existing["list"] = [b for b in rows if b is not target]
+                _record("cancel_meeting", {"meeting": target["label"], "reason": reason}, {"cancelled": target["label"]})
+                return f"Cancelled {target['label']}. Let them know, and ask if they'd like a different time."
+
+            tools += [function_tool(find_existing_meeting), function_tool(reschedule_meeting), function_tool(cancel_meeting)]
+
+    text_tools = [t for t in (cfg.get("text_tools") or []) if isinstance(t, dict) and t.get("id")]
+    if text_tools and run.call_type in ("outbound", "inbound") and run.call_log_id:
+        by_name = {(t.get("name") or "").strip().lower(): t for t in text_tools}
+        menu = "\n".join(f"- {t.get('name')}: {t.get('when') or 'when it fits'}" for t in text_tools)
+
+        async def send_text(which: str, context: RunContext) -> str:
+            """Text the person you're talking to (their phone number on this call). Only send what's listed."""
+            pick = by_name.get((which or "").strip().lower()) or (text_tools[0] if len(text_tools) == 1 else None)
+            if pick is None:
+                return "Unknown text. Pass one of: " + "; ".join(t.get("name") or "" for t in text_tools)
+            try:
+                resp = await _api_post(f"/internal/calls/{run.call_log_id}/text", json={"automation_id": pick["id"]})
+                msg = (resp.json() or {}).get("message") or "Not sent."
+            except Exception as exc:
+                log.warning("send_text_failed", error=str(exc)[:200])
+                msg = "The text didn't go through. Don't say it was sent."
+            _record("send_text", {"text": pick.get("name")}, {"result": msg[:200]})
+            return msg
+
+        tools.append(function_tool(send_text, description=(
+            "Send a text message to the person on this call. Say you're sending it, then call this. "
+            "Pass the text's name. Texts you can send, and when:\n" + menu)))
+
+    transfer_to = (cfg.get("transfer_number") or "").strip()
+    if transfer_to and run.call_type in ("outbound", "inbound"):  # the prompt offers it on every phone call
+        async def transfer_call(context: RunContext) -> str:
+            """Transfer the caller to a human teammate. Tell them you're connecting them first."""
+            from livekit import api as _lkapi
+            from app.agent import call_transfer
+            if cfg.get("transfer_mode") == "warm" and (session_ref.get("dial") or {}).get("trunk_id"):
+                return await _warm_transfer(context)
+            sip_identity = call_transfer.caller_identity(ctx.room.remote_participants.values())
+            if not sip_identity:
+                log.warning("call_transfer_no_sip_caller", call_log_id=run.call_log_id,
+                            call_type=run.call_type, participant_count=len(ctx.room.remote_participants))
+                return "Transfer isn't possible on this call. Offer to take a message instead."
+            from app.agent.committed_actions import ActionUncertain, NoAction
+            async def _transfer():
+                try:
+                    transfer_request = call_transfer.request(ctx.room.name, sip_identity, transfer_to)
+                except ValueError:
+                    raise NoAction("Transfer destination is not a valid phone number. Offer a callback and ask the team to check its transfer setting.") from None
+                # Await the actual handoff line, rather than adding 2.5 seconds.
+                try:
+                    await asyncio.wait_for(context.wait_for_playout(), timeout=12)
+                except asyncio.TimeoutError as exc:
+                    raise NoAction("Transfer not started: handoff speech did not finish. Check the caller's request before continuing.") from exc
+                if context.speech_handle.interrupted:
+                    raise NoAction("Transfer cancelled before connecting; respond to the caller's correction.")
+                lk = _lkapi.LiveKitAPI(url=settings.livekit_url, api_key=settings.livekit_api_key,
+                                       api_secret=settings.livekit_api_secret)
+                try:
+                    if run.trace:
+                        run.trace.mark("tool_request", speech=context.speech_handle, tool="transfer_call")
+                    response = await asyncio.wait_for(lk.sip.transfer_sip_participant(
+                        transfer_request, timeout=call_transfer.REQUEST_SECONDS), timeout=call_transfer.DEADLINE_SECONDS)
+                    result = call_transfer.receipt(response)
+                    log.info("call_transfer_result", call_log_id=run.call_log_id, **result)
+                    if result["status"] != "completed":
+                        _record("transfer_call", {}, result, success=False)
+                        if run.trace:
+                            run.trace.mark("tool_result", speech=context.speech_handle, tool="transfer_call", **result)
+                        return ("Transfer failed. Offer a teammate callback; do not claim a connection or retry automatically."
+                                if result["status"] == "failed" else
+                                "Transfer is not confirmed. Do not retry automatically or claim a human answered; offer a teammate callback if the caller is still here.")
+                    run.outcome = "transferred"
+                    _record("transfer_call", {"to": transfer_to}, result)
+                    if run.trace:
+                        run.trace.mark("tool_result", speech=context.speech_handle, tool="transfer_call", status="completed")
+                    run.post_task = asyncio.create_task(_post_run_outcome(run, "transferred"))
+                    return "Transfer completed by the phone system. This does not verify which person answered."
+                finally:
+                    try:
+                        await lk.aclose()
+                    except Exception as exc:
+                        # Closing the HTTP client cannot undo a confirmed handoff.
+                        log.warning("call_transfer_client_cleanup_failed", error_type=type(exc).__name__)
+            try:
+                return await run.actions.run(("transfer",), _transfer, context=context)
+            except NoAction as exc:
+                return str(exc)
+            except ActionUncertain as exc:
+                details = call_transfer.error_details(exc.__cause__ or exc)
+                log.warning("call_transfer_unconfirmed", call_log_id=run.call_log_id, **details)
+                _record("transfer_call", {}, {"error": "result unavailable", **details}, success=False)
+                if run.trace:
+                    run.trace.mark("tool_result", speech=context.speech_handle, tool="transfer_call", status="unknown_no_retry")
+                return "Transfer is not confirmed. Do not retry automatically; offer a teammate callback."
+
+        async def _warm_transfer(context: RunContext) -> str:
+            """Hold the caller, call the teammate and brief them, then put the caller through. If nobody takes
+            it, the caller is back with the agent, which sets up the next step instead."""
+            from livekit.agents.beta.workflows import WarmTransferTask
+            from livekit import rtc
+            from livekit.agents.llm import StopResponse as _Stop, ToolError
+            from app.agent import handoff
+            from app.services.outbound_call import validate_e164
+
+            if run.transferring:
+                return "A transfer is already in progress. Wait for it."
+            try:
+                number = validate_e164(transfer_to)
+            except ValueError:
+                return ("Transfer destination is not a valid phone number. Offer a callback and ask the team to check "
+                        "its transfer setting.")
+            try:  # let "one sec, let me grab someone" finish before the hold music starts
+                await asyncio.wait_for(context.wait_for_playout(), timeout=12)
+            except asyncio.TimeoutError:
+                pass
+            if context.speech_handle.interrupted:
+                return "Transfer cancelled before connecting; respond to what the caller just said."
+            session = session_ref["session"]
+            dial = session_ref["dial"]
+            ring = int(cfg.get("transfer_ring_seconds") or handoff.DEFAULT_RING_SECONDS)
+            task = WarmTransferTask(
+                sip_call_to=number, sip_trunk_id=dial["trunk_id"], sip_number=dial.get("from") or "",
+                ringing_timeout=ring,
+                instructions=handoff.briefing_instructions(cfg, cfg_vars, handoff.history_text(session.history)),
+            )
+
+            def _fail(reason: str) -> None:
+                if not task.done():
+                    task._set_result(ToolError(reason))  # the task's own way to finish and un-hold the caller
+
+            def _caller_left(p) -> None:
+                if p.identity != task._human_agent_identity and getattr(p, "kind", None) == rtc.ParticipantKind.PARTICIPANT_KIND_SIP:
+                    _fail("caller hung up")
+
+            async def _deadline() -> None:  # ringing plus the handoff conversation, never longer
+                await asyncio.sleep(ring + handoff.BRIEFING_SECONDS)
+                _fail("timed out")
+
+            run.transferring = True
+            log.info("warm_transfer_started", call_log_id=run.call_log_id, ring_seconds=ring)
+            ctx.room.on("participant_disconnected", _caller_left)
+            deadline = asyncio.create_task(_deadline())
+            try:
+                await task
+                error = ""
+            except Exception as exc:
+                error = str(getattr(exc, "message", "") or exc)
+            finally:
+                deadline.cancel()
+                ctx.room.off("participant_disconnected", _caller_left)
+                run.transferring = False
+
+            if not error:
+                log.info("warm_transfer_connected", call_log_id=run.call_log_id)
+                run.outcome, run.handed_off = "transferred", True
+                if run.ended_wall is None:
+                    run.ended_wall = _t.time()  # the agent's part of the call ends here
+                _record("transfer_call", {"to": transfer_to, "mode": "warm"}, {"status": "connected"})
+                run.post_task = asyncio.create_task(_post_run_outcome(run, "transferred"))
+
+                async def _leave() -> None:  # the caller and teammate keep talking without us
+                    await asyncio.sleep(0.5)
+                    session.shutdown(drain=False)
+                asyncio.create_task(_leave())
+                raise _Stop()
+            reason = ("caller_left" if "caller hung up" in error else "voicemail" if "voicemail" in error
+                      else "declined" if "declined" in error else "no_answer")
+            log.info("warm_transfer_not_connected", call_log_id=run.call_log_id, reason=reason, error=error[:120])
+            _record("transfer_call", {"to": transfer_to, "mode": "warm"}, {"status": reason}, success=False)
+            if reason == "caller_left":
+                raise _Stop()
+            return handoff.not_connected(reason, bool(cfg.get("enable_booking")))
+
+        tools.append(function_tool(transfer_call))
+
+    return tools
+
+
+async def _recording_state(metadata: dict, room_name: str, state: str) -> None:
+    if not metadata.get("worker_recording") or not metadata.get("call_log_id"):
+        return
+    try:
+        response = await _api_post(
+            f"/internal/calls/{metadata['call_log_id']}/recording-state",
+            json={"room_name": room_name, "state": state}, timeout=5.0)
+        response.raise_for_status()
+    except Exception as exc:
+        log.warning("recording_state_update_failed", state=state, error=type(exc).__name__)
+
+
+async def _start_worker_recording(ctx, session, metadata):
+    if not metadata.get("record_key") or not (metadata.get("call_type") == "web" or metadata.get("worker_recording")):
+        return None
+    from app.agent.call_recorder import CallRecorder
+    recorder = CallRecorder(session, metadata["record_key"])
+    try:
+        if await recorder.start():
+            log.info("worker_recording_started", room=ctx.room.name)
+            asyncio.create_task(_recording_state(metadata, ctx.room.name, "recording"))
+            return recorder
+    except Exception as exc:
+        log.warning("call_recording_start_failed", room=ctx.room.name, error=type(exc).__name__)
+    await recorder.finish()
+    asyncio.create_task(_recording_state(metadata, ctx.room.name, "failed"))
+    return None
+
+
+async def _draft_opening(cfg: dict, variables: dict) -> str:
+    """The agent's first line for an outbound call, written ahead of pickup (empty on any failure)."""
+    from openai import AsyncOpenAI
+
+    from app.agent.models import llm_endpoint
+    from app.agent.runtime import build_instructions
+
+    from app.agent.models import CEREBRAS_MODELS
+
+    model = cfg.get("llm_model") or "gpt-4.1-nano"
+    if model in CEREBRAS_MODELS:
+        # Drafted on every dial, answered or not, with the whole script as the prompt: not worth Cerebras.
+        model = next((m for m in ("mistral-small-latest", "gpt-4.1-mini") if llm_endpoint(m)[0]), model)
+    try:
+        api_key, base_url, sends_temperature = llm_endpoint(model)
+        client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+        kwargs: dict = {}
+        if sends_temperature:
+            kwargs["temperature"] = float(cfg.get("temperature", 0.5))
+        from app.agent.models import GROQ_MODELS
+
+        if model in GROQ_MODELS:
+            kwargs["reasoning_effort"] = "none"
+        contact_name = (variables.get("full_name") or variables.get("name") or "").strip()
+        resp = await asyncio.wait_for(client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": build_instructions(cfg, variables, channel="phone")},
+                {"role": "user", "content": "[The contact just picked up the phone.] Say only your opening line — one or two "
+                                            "short spoken sentences, no stage directions or quotes."
+                                            + (f" Greet {contact_name} by name and refer to them, never to yourself. "
+                                               f"You are the caller; {contact_name} is the person who answered."
+                                               if contact_name else
+                                               " You are the caller; never introduce yourself as the person who answered.")},
+            ],
+            **kwargs,
+        ), timeout=12)
+        text = (resp.choices[0].message.content or "").strip().strip('"')
+        return text if 0 < len(text) < 400 else ""
+    except Exception as exc:
+        log.warning("opening_draft_failed", model=model, error=str(exc)[:200])
+        return ""
+
+
+async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
+    from app.agent.voicemail_timing import wait_for_voicemail_minimum
+    import time as _time
+    from app.agent.models import llm_endpoint
+    from app.agent.runtime import build_instructions, render_vars
+    from app.agent.voice_tuning import BUILT_IN_PRONUNCIATIONS, pronounce, voice_tuning
+
+    cfg = metadata.get("agent") or {}
+    # Fetch over the private API when the config was too big to inline, or when booking needs
+    # the agent's Cal.com key (it never rides in room metadata, which callers can read).
+    needs_key = cfg.get("enable_booking") and cfg.get("calcom_key_set")
+    if (metadata.get("fetch_config") or needs_key) and metadata.get("agent_id"):
+        fetched = await _fetch_agent_config(metadata["agent_id"])
+        if fetched:
+            # Keep what the dispatcher set for this call: the cap (credits / trial) and, for a recognized
+            # callback, its brief and opening line (the stored agent's opening is written for outbound calls).
+            keep = {k: cfg[k] for k in ("max_duration_seconds", "callback") if cfg.get(k)}
+            if cfg.get("callback") and cfg.get("first_message"):
+                keep["first_message"] = cfg["first_message"]
+            cfg = {**fetched, **keep}
+    variables = metadata.get("variables") or {}
+    call_type = metadata.get("call_type", "outbound")
+    run = _CallRun(metadata.get("call_log_id", ""), call_type)
+    from app.agent.voice_trace import VoiceTrace, owning_speech, short_sentence_tokenizer
+    trace = VoiceTrace(lambda event, **fields: log.info(event, room=ctx.room.name, **fields),
+                       enabled=settings.voice_turn_trace)
+    run.trace = trace
+
+    log.info("configurable_agent_started", room=ctx.room.name, agent=cfg.get("name"), call_type=call_type)
+
+    # Write the opening line while the phone is still ringing, so the agent can speak the moment
+    # the contact says hello instead of waiting on the LLM after pickup.
+    opening_task = None
+    from app.agent.runtime import opening_reads_wrong
+
+    # A saved opening that needs a detail this contact doesn't have ("Is this {{name}}?") would come out wrong,
+    # so the agent writes its own first line from the prompt instead.
+    fixed_opening = "" if opening_reads_wrong(cfg.get("first_message", ""), variables) else cfg.get("first_message", "")
+    if call_type == "outbound" and not render_vars(fixed_opening, variables).strip():
+        opening_task = asyncio.create_task(_draft_opening(cfg, variables))
+
+    prepare_started = _time.monotonic()
+    turn_detector = None
+    if not settings.low_resource_mode:
+        try:
+            turn_detector = MultilingualModel()
+            if settings.voice_fast_identity_turns:
+                from app.agent.opening_turns import OpeningTurnDetector
+                turn_detector = OpeningTurnDetector(
+                    turn_detector, variables.get("full_name") or variables.get("name") or variables.get("first_name"),
+                    on_fast=lambda: trace.mark("identity_turn_complete", source="closed_short_answer"))
+        except Exception as exc:
+            log.warning("turn_detector_unavailable", error=type(exc).__name__, reason=str(exc)[:240])
+            turn_detector = None
+
+    from app.agent.expressions import enabled_for, speech_text, synthesize_configured_expressions, ConfiguredExpressionAudio, allows_laughter, opening_delivery
+    expressions_enabled = enabled_for(cfg)
+    laughter_allowed = allows_laughter(cfg)
+    trace.mark("tts_expression_config", enabled=expressions_enabled,
+               mode=(cfg.get("voice_tuning") or {}).get("expression_mode") or "script")
+    language = cfg.get("language") or "en"
+    tuning = voice_tuning(cfg.get("voice_tuning"))
+    model = cfg.get("llm_model") or "gpt-4.1-nano"
+    voice_id = cfg.get("voice_id") or DEFAULT_VOICE_ID
+    api_key, base_url, sends_temperature = llm_endpoint(model)
+    llm_kwargs = dict(model=model, api_key=api_key, base_url=base_url)
+    from app.agent.models import reasoning_effort_for
+
+    if reasoning_effort_for(model):  # faster replies, and less private reasoning to leak into speech
+        llm_kwargs["reasoning_effort"] = reasoning_effort_for(model)
+    if sends_temperature:
+        llm_kwargs["temperature"] = float(cfg.get("temperature", 0.5))
+    def expression_tts(emotion):
+        return (make_elevenlabs_tts(voice_id, speed=float(cfg.get("voice_speed") or 1.0), language=language)
+        if is_elevenlabs_voice(voice_id) else
+        make_openai_tts(voice_id, speed=float(cfg.get("voice_speed") or 1.0))
+        if is_openai_voice(voice_id) else
+        make_inference_tts(voice_id, speed=float(cfg.get("voice_speed") or 1.0), language=language,
+                           emotion=emotion if expressions_enabled else None,
+                           volume=tuning["volume"] if expressions_enabled else None)
+        if is_inference_voice(voice_id) else
+        make_livekit_tts(voice_id) if is_mistral_voice(voice_id) and settings.mistral_api_key else cartesia_tts(
+            DEFAULT_VOICE_ID if is_mistral_voice(voice_id) else voice_id,
+            language=language,
+            speed=float(cfg.get("voice_speed") or 1.0),
+            volume=tuning["volume"] if tuning["volume"] != 1.0 else None,
+            emotion=emotion,
+            tokenizer=short_sentence_tokenizer(settings.voice_short_sentence_streaming),
+            expressions_enabled=expressions_enabled,
+        ))
+
+    session_kwargs = dict(
+        stt=cartesia.STT(model="ink-whisper", language=language, api_key=settings.cartesia_api_key)
+        if language in CARTESIA_STT_LANGUAGES else deepgram.STT(
+            model="nova-3", language=stt_language(language),
+            api_key=settings.deepgram_api_key,
+        ),
+        llm=openai.LLM(**llm_kwargs),
+        tts=expression_tts(tuning.get("emotion")),
+        vad=_job_vad(ctx),
+        turn_handling={
+            "interruption": {
+                "min_duration": tuning["min_duration"],
+                "min_words": tuning["min_words"],
+                "false_interruption_timeout": 3.0,
+                "resume_false_interruption": True,
+            },
+            # Latency: by default answer ~350 ms after the caller stops (adapts per caller),
+            # and start drafting the reply — including audio — before the turn is final.
+            "endpointing": {"mode": "dynamic", "min_delay": tuning["min_delay"], "max_delay": tuning["max_delay"]},
+            "preemptive_generation": {"enabled": True, "preemptive_tts": True},
+        },
+    )
+    if turn_detector:
+        session_kwargs["turn_detection"] = turn_detector
+    if _lk_replace is not None:
+        session_kwargs["tts_text_transforms"] = [lambda text: speech_text(text, True, allow_laughter=laughter_allowed), "filter_emoji"] if expressions_enabled else ["filter_markdown", "filter_emoji"]
+        session_kwargs["tts_text_transforms"].append(pronounce(tuning["pronunciations"] + BUILT_IN_PRONUNCIATIONS, preserve_markup=expressions_enabled))
+
+    session = AgentSession(**session_kwargs)
+    expression_audio = ConfiguredExpressionAudio(
+        session_kwargs["tts"], expression_tts, baseline=tuning.get("emotion"),
+        conn_options=lambda: session.conn_options.tts_conn_options,
+        on_generation=lambda emotion: trace.mark("tts_expression", speech=owning_speech(),
+                                                 emotion=emotion or "natural"),
+    ) if expressions_enabled else None
+    if expression_audio:
+        ctx.add_shutdown_callback(expression_audio.aclose)
+    session_ref: dict = {"session": session, "dial": metadata.get("dial") or {}}
+
+    # Per-turn latency: end-of-turn delay + LLM first token + TTS first audio.
+    def _on_metrics(ev) -> None:
+        m = getattr(ev, "metrics", None)
+        kind = getattr(m, "type", "")
+        if kind in ("llm_metrics", "tts_metrics", "stt_metrics", "eou_metrics"):
+            fields = {key: getattr(m, key) for key in (
+                "ttft", "ttfb", "duration", "cancelled", "completion_tokens", "prompt_tokens",
+                "audio_duration", "characters_count", "acquire_time", "connection_reused",
+                "end_of_utterance_delay", "transcription_delay", "on_user_turn_completed_delay")
+                if isinstance(getattr(m, key, None), (int, float, bool))}
+            trace.mark("provider_metrics", provider_metric=kind,
+                       provider_speech_id=getattr(m, "speech_id", None), **fields)
+        try:
+            if kind == "eou_metrics":
+                run.lat["eou"].append(float(m.end_of_utterance_delay))
+            elif kind == "llm_metrics" and m.ttft > 0:
+                run.lat["llm"].append(float(m.ttft))
+            elif kind == "tts_metrics" and m.ttfb > 0:
+                run.lat["tts"].append(float(m.ttfb))
+        except Exception:
+            pass
+
+    session.on("metrics_collected", _on_metrics)
+
+    def _speech_created(ev):
+        speech = ev.speech_handle
+        trace.mark("speech_created", speech=speech, source=ev.source, user_initiated=ev.user_initiated)
+        speech.add_done_callback(lambda handle: trace.mark("speech_done", speech=handle, interrupted=handle.interrupted))
+
+    session.on("speech_created", _speech_created)
+    session.on("user_input_transcribed", lambda ev: trace.mark(
+        "transcript_final" if ev.is_final else "transcript_interim"))
+    session.on("agent_false_interruption", lambda ev: trace.mark("false_interruption", resumed=ev.resumed))
+    session.on("eot_prediction", lambda ev: trace.mark("semantic_prediction", delay_seconds=ev.delay,
+                                                       inference_seconds=ev.inference_duration))
+
+    def _track_user_gap(ev):
+        trace.mark("user_" + ev.new_state, observed_at="callback_receipt")
+        run.turn_latency.user_state(getattr(ev, "old_state", ""), getattr(ev, "new_state", ""), _time.monotonic())
+
+    def _track_agent_gap(ev):
+        trace.mark("agent_" + ev.new_state, speech=session.current_speech,
+                   observed_at="worker_output_state_not_caller_audibility")
+        observed = run.turn_latency.agent_state(getattr(ev, "old_state", ""), getattr(ev, "new_state", ""), _time.monotonic())
+        if observed:
+            log.info("turn_response_gap", room=ctx.room.name, model=model, **observed)
+
+    session.on("user_state_changed", _track_user_gap)
+    session.on("agent_state_changed", _track_agent_gap)
+    channel = "web" if call_type == "web" else "phone"
+
+    # ── Voicemail: spot an answering machine early, then hang up or leave the agent's message ──
+    from app.agent.runtime import (number_greeting_match, opening_machine_match, personal_greeting_match,
+                                   voicemail_greeting_match)
+
+    vm = {"detected": False, "heard": "", "speaking": False, "changed": _time.monotonic()}
+    vm_action = (cfg.get("voicemail_action") or "hang_up")
+    # Call screener: "seen" once one answered; "holding" while we wait for the person to come on the line.
+    screen = {"seen": False, "holding": False, "passed": False, "since": 0.0}
+    screen_action = cfg.get("screener_action") or "answer"
+    # Outbound: the opening line answers the contact's "Hello?". Until it's queued, a user turn must not
+    # also get its own reply, or the agent says the opening twice back to back.
+    opening = {"pending": call_type == "outbound"}
+    vm_message = render_vars(cfg.get("voicemail_message") or "", variables).strip()
+
+    class _CallAgent(Agent):
+        async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
+            trace.mark("turn_committed", turn_key=trace.turn_key(new_message.text_content or ""))
+            if vm["detected"]:
+                raise StopResponse()  # don't talk back to a voicemail greeting
+            if opening["pending"]:
+                log.info("opening_covers_turn", room=ctx.room.name)
+                raise StopResponse()  # the opening line is the reply to their "Hello?"
+            fast = screen.pop("fast", None)
+            if fast and _time.monotonic() - fast < 3.0:
+                raise StopResponse()  # the opening line already answered their "Hello?" (see _screener_pickup)
+            if screen["holding"]:
+                from app.agent.runtime import is_screener_hold
+
+                text = (new_message.text_content or "").strip()
+                if not text or is_screener_hold(text):
+                    raise StopResponse()  # the screener is still holding the line: stay quiet
+                if voicemail_greeting_match(text):
+                    # "This person is not available… leave a message after the tone": the screener gave up.
+                    if not vm["detected"]:
+                        vm["detected"] = True
+                        vm["heard"] = (vm["heard"] + " " + text).strip()
+                        log.info("screener_to_voicemail", room=ctx.room.name)
+                        asyncio.create_task(_handle_voicemail())
+                    raise StopResponse()
+                screen["holding"], screen["passed"] = False, True
+                log.info("screener_passed", room=ctx.room.name)
+                turn_ctx.add_message(role="system", content=(
+                    "The call screener has put the actual person on the line. Greet them naturally and carry on "
+                    "with your opening from the start, as if they just picked up."))
+
+        async def tts_node(self, text, model_settings):
+            speech = owning_speech()
+            observed_text = trace.stream(text, "tts_input", speech=speech)
+            synthesize = lambda chunks: Agent.default.tts_node(self, chunks, model_settings)
+            audio = (synthesize_configured_expressions(observed_text, expression_audio.synthesize, baseline=tuning.get("emotion"), allow_laughter=laughter_allowed) if expression_audio else
+                     synthesize(speech_text(observed_text, False)))
+            async for frame in trace.stream(audio,
+                                            "tts_audio", speech=speech, audio=True):
+                yield frame
+
+        async def llm_node(self, chat_ctx, tools, model_settings):
+            """The model's reply minus any leaked notes or imagined turns (see app/agent/speech_guard.py)."""
+            from app.agent.speech_guard import guarded
+
+            def _cut(dropped: str) -> None:
+                log.warning("llm_leak_cut", room=ctx.room.name, model=model, dropped=dropped[:80])
+
+            from app.agent.chat_order import contact_last
+
+            from app.agent.repeat_guard import no_repeats, said_lines, with_nudge
+
+            chat_ctx = contact_last(chat_ctx, needs_user_last=model in MISTRAL_MODELS)
+            speech = owning_speech()
+            user = next((item for item in reversed(chat_ctx.items)
+                         if getattr(item, "role", None) == "user"), None)
+            turn_key = trace.turn_key(getattr(user, "text_content", "") or "") if user else None
+
+            def _attempt(nudged: bool):
+                trace.mark("llm_request", speech=speech, attempt=int(nudged), turn_key=turn_key)
+                return trace.stream(Agent.default.llm_node(self, with_nudge(chat_ctx) if nudged else chat_ctx,
+                                    tools, model_settings), "llm_chunk", speech=speech, attempt=int(nudged))
+
+            def _repeat(dropped: str) -> None:
+                log.warning("llm_repeat_cut", room=ctx.room.name, model=model, dropped=dropped[:80])
+
+            first_text = True
+            heard = getattr(user, "text_content", "") or "" if user else ""
+            def _claimed_booking(spoken: str) -> None:
+                # The model said "you're booked" without booking. That line was dropped; if it left the caller
+                # with nothing (no question asked first), have the agent actually book, once per call.
+                log.warning("booking_claim_cut", room=ctx.room.name, model=model, spoken_before=len(spoken.strip()))
+                if spoken.strip().endswith("?") or session_ref.get("booking_nudged"):
+                    return
+                session_ref["booking_nudged"] = True
+
+                async def _nudge() -> None:
+                    await asyncio.sleep(0.4)
+                    try:
+                        session.generate_reply(instructions=(
+                            "You have NOT booked anything yet. Do not say it is booked. If they picked a time and "
+                            "confirmed their email, call book_appointment now and only confirm once it succeeds. "
+                            "If the email isn't confirmed yet, read it back and ask if it's right."))
+                    except RuntimeError:
+                        pass
+                _keep(asyncio.create_task(_nudge()))
+
+            unbooked = bool(cfg.get("enable_booking")) and not run.meeting_time
+            async for chunk in guarded(no_repeats(_attempt, said_lines(chat_ctx), _repeat, heard), _cut, expressions=expressions_enabled, allow_laughter=laughter_allowed,
+                                       no_booking_yet=unbooked, on_claim=_claimed_booking):
+                text = chunk if isinstance(chunk, str) else getattr(getattr(chunk, "delta", None), "content", None)
+                if text and first_text:
+                    trace.mark("usable_text_first", speech=speech, turn_key=turn_key)
+                    first_text = False
+                yield chunk
+
+    async def _handle_voicemail() -> None:
+        session_ref["voicemail_detected"] = True
+        log.info("voicemail_detected", room=ctx.room.name, action=vm_action)
+        try:
+            session.interrupt(force=True)
+        except Exception:
+            pass
+        left = False
+        if vm_action == "leave_message" and vm_message:
+            # Wait for the greeting (and its beep) to finish: ~2.5 s of quiet (greetings pause mid-way), at most 30 s.
+            deadline = _time.monotonic() + 30
+            while _time.monotonic() < deadline:
+                if not vm["speaking"] and _time.monotonic() - vm["changed"] > 2.5:
+                    break
+                await asyncio.sleep(0.2)
+            try:
+                await session.say(vm_message, allow_interruptions=False).wait_for_playout()
+                left = True
+            except Exception as exc:
+                log.warning("voicemail_message_failed", error=str(exc))
+        run.transcript.append({"role": "tool", "tool": "voicemail",
+                               "args": {"action": "left_message" if left else "hung_up"},
+                               "result": {"success": True}, "ts": round(_time.monotonic() - run.t0, 2)})
+        # Screened and the person never came on: not a voicemail (the agent was on the line working).
+        vm_outcome = "screened" if screen["seen"] and not screen["passed"] else "voicemail"
+        if run.outcome_posted and run.outcome not in ("voicemail", "no_answer", "screened"):
+            # The agent already ended it as a conversation, but it was a greeting (detection can land a few
+            # seconds late). Report again so it's recorded as voicemail and the contact gets their retry.
+            if len(contact_turns(run.transcript)) <= 2:
+                run.outcome_posted = False
+                log.info("outcome_corrected_to_voicemail", room=ctx.room.name, was=run.outcome)
+        run.outcome = vm_outcome
+        await asyncio.sleep(0.5)
+        from app.agent.voicemail_timing import finish_voicemail
+        async def _report() -> None:
+            # Keep the greeting on the call record: it's how Radar hears whose voicemail it was.
+            from app.agent.runtime import voicemail_greeting_turn
+
+            turn = voicemail_greeting_turn(run.transcript, vm["heard"])
+            if turn:
+                run.transcript.append({**turn, "ts": round(_time.monotonic() - run.t0, 2)})
+            await _post_run_outcome(run, vm_outcome)
+
+        await finish_voicemail(run.t0, cfg.get("voice_tuning"),
+            hangup=lambda: _delete_room(ctx.room.name), report=_report)
+
+    async def _answer_screener() -> None:
+        try:
+            session.interrupt(force=True)
+        except Exception:
+            pass
+        run.transcript.append({"role": "tool", "tool": "call_screener", "args": {"action": screen_action},
+                               "result": {"success": True}, "ts": round(_time.monotonic() - run.t0, 2)})
+        if screen_action == "hang_up":
+            vm["detected"] = True
+            await _handle_voicemail()
+            return
+        screen["since"] = _time.monotonic()
+        # Sound like someone they know who trailed off ("Hey Mark, it's just…"): no name, company or pitch,
+        # so the person picks up to see who it is.
+        first = (variables.get("first_name") or "").strip() or \
+            (variables.get("name") or variables.get("full_name") or "").strip().split(" ")[0]
+        try:
+            from app.agent.runtime import screener_line
+
+            session.say(screener_line(language, first if first and first.lower() != "there" else ""),
+                        allow_interruptions=False)
+        except Exception as exc:
+            log.warning("screener_reply_failed", error=str(exc)[:200])
+
+    _PICKUP = re.compile(r"\?|\b(?:hello|hi|hey|yeah|yes|yep|yo|speaking|this is|who(?:'s| is)|what's up|go ahead)\b")
+
+    def _screener_pickup(text: str) -> bool:
+        """While holding on a call screener: the first words that aren't the screener (or its voicemail) are
+        the person picking up. Speak the ready opening line right away, without waiting for the end of their
+        turn or the model. True when the pickup was answered here."""
+        from app.agent.runtime import is_screener_hold, screener_match
+
+        line = (opening.get("line") or "").strip()
+        if not line or is_screener_hold(text) or screener_match(text) or voicemail_greeting_match(text):
+            return False
+        if not _PICKUP.search(text.lower()):
+            return False  # e.g. the screener's "Connecting." — leave it to the normal turn handling
+        screen["holding"], screen["passed"], screen["fast"] = False, True, _time.monotonic()
+        log.info("screener_passed", room=ctx.room.name, fast=True,
+                 after_hold_s=round(_time.monotonic() - (screen["since"] or run.t0 or 0), 1))
+        try:
+            session.say(line, allow_interruptions=True)
+        except Exception as exc:
+            log.warning("screener_pickup_reply_failed", error=str(exc)[:200])
+            screen["fast"] = None
+            return False
+        return True
+
+    def _on_transcribed(ev) -> None:
+        if call_type == "outbound" and vm["detected"] and getattr(ev, "is_final", False):
+            # Keep hearing the greeting until hangup: the name often comes after the detection phrase.
+            if len(vm["heard"]) < 2000:
+                vm["heard"] += " " + (getattr(ev, "transcript", "") or "")
+            return
+        if call_type != "outbound" or vm["detected"] or not getattr(ev, "is_final", False):
+            return
+        if not screen["passed"]:
+            # A phone tree, at any point in the call: one menu prompt, or the same recording heard twice.
+            from app.agent.runtime import ivr_menu_match, repeated_recording
+
+            line = (getattr(ev, "transcript", "") or "").strip()
+            vm.setdefault("lines", []).append(line)
+            menu = ivr_menu_match(line) or ("recording on a loop" if repeated_recording(vm["lines"], min_words=10) else None)
+            if menu:
+                vm["detected"] = True
+                log.info("ivr_match", room=ctx.room.name, phrase=menu,
+                         after_s=round(_time.monotonic() - run.t0, 1) if run.t0 else None)
+                asyncio.create_task(_handle_voicemail())
+                return
+        if run.t0 and _time.monotonic() - run.t0 > 45 and not screen["seen"]:
+            return  # only the opening of the call (after a screener, its "not available, leave a message" can come late)
+        text = getattr(ev, "transcript", "") or ""
+        if screen["passed"]:
+            return  # the person answered after screening; do not classify their deferral as a greeting
+        if screen["holding"] and text.strip() and _screener_pickup(text):
+            return
+        if not screen["seen"]:
+            from app.agent.runtime import screener_match
+
+            hit = screener_match(vm["heard"] + " " + text)
+            if hit:
+                screen["seen"] = True
+                vm["heard"] = ""  # a screener that then sends us to voicemail is still caught below
+                log.info("screener_match", room=ctx.room.name, phrase=hit, action=screen_action)
+                screen["holding"] = screen_action == "answer"  # before its turn completes, so we don't reply to it
+                asyncio.create_task(_answer_screener())
+                return
+            from app.agent.runtime import screener_hold_start
+
+            held = screener_hold_start(text)
+            if held and screen_action == "hang_up":
+                screen["seen"] = True
+                log.info("screener_hold_match", room=ctx.room.name, phrase=held, action=screen_action)
+                asyncio.create_task(_answer_screener())
+                return
+            if held:
+                # It heard the opening and is holding while the person decides: stop talking and wait.
+                screen.update(seen=True, holding=True, since=_time.monotonic())
+                vm["heard"] = ""
+                log.info("screener_hold_match", room=ctx.room.name, phrase=held)
+                run.transcript.append({"role": "tool", "tool": "call_screener", "args": {"action": "wait"},
+                                       "result": {"success": True}, "ts": round(_time.monotonic() - run.t0, 2)})
+                try:
+                    session.interrupt(force=True)
+                except Exception:
+                    pass
+                return
+        first = not vm["heard"].strip()
+        vm["heard"] += " " + text
+        # A recorded greeting ("Hey, it's Sam, can't talk right now, I'll call you back") is the first
+        # thing heard after pickup; a live person says hello first.
+        # Greetings arrive in pieces ("Hi, reached Valerie." … "I'll get back to you"), so judge everything heard
+        # in the first 20 s — unless the contact's first words were a live "hello?".
+        elapsed = _time.monotonic() - run.t0 if run.t0 else 0
+        if first:
+            vm["live_hello"] = len(text.split()) <= 3 and "?" in text
+            vm["first_words"] = len(text.split())
+        match = voicemail_greeting_match(vm["heard"])
+        if not match and run.t0 and elapsed < 20 and not screen["seen"]:
+            from app.agent.runtime import promise_only
+
+            match = "promise to call back" if promise_only(vm["heard"]) else None
+        if not match and run.t0 and elapsed < 20 and not vm.get("live_hello") and not screen["seen"]:
+            match = personal_greeting_match(vm["heard"]) or number_greeting_match(vm["heard"])
+        if not match and run.t0 and elapsed < 15 and not vm.get("live_hello") and not screen["seen"]:
+            # No stock phrase: the line started talking right at pickup (before our opening could be heard and
+            # answered) and either says it's unavailable or just keeps going.
+            began = vm.get("first_speech")
+            match = opening_machine_match(vm["heard"], first_words=vm.get("first_words", 0),
+                                          opening=began is not None and began - run.t0 <= 2.5)
+        if match:
+            vm["detected"] = True
+            # The matched phrase (not what was said) — enough to spot a false positive in the logs.
+            log.info("voicemail_match", room=ctx.room.name, phrase=match, after_s=round(elapsed, 1),
+                     words=len(vm["heard"].split()))
+            asyncio.create_task(_handle_voicemail())
+
+    def _on_user_state(ev) -> None:
+        vm["speaking"] = getattr(ev, "new_state", "") == "speaking"
+        vm["changed"] = _time.monotonic()
+        if vm["speaking"] and "first_speech" not in vm:
+            vm["first_speech"] = vm["changed"]  # when the line first made a sound
+
+    if call_type == "outbound" and vm_action != "ignore":
+        session.on("user_input_transcribed", _on_transcribed)
+        session.on("user_state_changed", _on_user_state)
+
+    instructions = build_instructions(cfg, variables, channel=channel)
+    tts_prewarmed = False
+    if call_type in ("outbound", "inbound"):
+        tts_prewarmed = _prewarm_tts(session_kwargs["tts"], ctx)
+    log.info("voice_resources_ready", room=ctx.room.name,
+             seconds=round(_time.monotonic() - prepare_started, 3),
+             vad_prewarmed=bool(ctx.proc.userdata.get("vad_prewarmed")), tts_prewarm_started=tts_prewarmed)
+    # Construct providers and warm the voice socket during ringing, but do not listen or speak before answer.
+    if call_type == "outbound":
+        await _wait_for_sip_answer(ctx)
+    else:
+        await ctx.wait_for_participant()
+
+    agent = _CallAgent(
+        instructions=instructions,
+        tools=_build_tools(cfg, run, ctx, session_ref, variables),
+    )
+
+    run.t0 = _time.monotonic()
+    wall_t0 = _time.time()
+
+    # Stop the clock the moment the caller leaves; the job's own teardown takes ~20 s more.
+    def _mark_ended(*_a) -> None:
+        if run.ended_wall is None:
+            run.ended_wall = _time.time()
+
+    def _on_participant_left(p) -> None:
+        from livekit import rtc
+
+        if getattr(p, "kind", None) in (rtc.ParticipantKind.Value("PARTICIPANT_KIND_EGRESS"),
+                                        rtc.ParticipantKind.Value("PARTICIPANT_KIND_AGENT")):
+            return  # the recorder or another agent leaving isn't the caller hanging up
+        _mark_ended()
+
+    ctx.room.on("participant_disconnected", _on_participant_left)
+    ctx.room.on("disconnected", _mark_ended)
+    session.on("close", _mark_ended)
+
+    def _on_item(ev) -> None:
+        try:
+            item = getattr(ev, "item", None)
+            role = getattr(item, "role", None)
+            from app.agent.turn_latency import stage_timings
+            timings = stage_timings(getattr(item, "metrics", None))
+            if timings:
+                log.info("turn_stage_latency", room=ctx.room.name, model=model, role=role, **timings)
+                trace.mark("sdk_item_metrics", speech=owning_speech(), role=role,
+                           item_id=getattr(item, "id", None), **timings)
+            text = (getattr(item, "text_content", None) or "").strip()
+            if role == "assistant":  # voice-direction tags are for the speech engine, not the call record
+                text = re.sub(r"<emotion[^>]*>?", "", text).strip()
+            if role not in ("user", "assistant") or not text or text == CALL_CONNECTED_CUE:
+                return
+            run.transcript.append({"role": role, "text": text, "ts": round(_time.monotonic() - run.t0, 2)})
+            # Per-turn trace for diagnosing dropped calls: the agent's words, only a word count for the contact.
+            log.info("turn", room=ctx.room.name, role=role, words=len(text.split()),
+                     t=round(_time.monotonic() - run.t0, 1), **({"text": text[:80]} if role == "assistant" else {}))
+            if role == "assistant" and call_type in ("outbound", "inbound"):
+                _goodbye_backstop(text)
+        except Exception as exc:
+            log.debug("transcript_capture_failed", error=str(exc))
+
+    def _goodbye_backstop(text: str) -> None:
+        """The agent said goodbye but didn't hang up (it sometimes just keeps chatting): hang up for it once the
+        line has played, unless the contact came back with something. A second goodbye always ends the call."""
+        from app.agent.runtime import is_farewell
+
+        if (not is_farewell(text) or session_ref.get("hanging_up") or run.transferring or run.handed_off
+                or session_ref.get("voicemail_detected") or run.outcome == "voicemail"):
+            return
+        session_ref["goodbyes"] = n = session_ref.get("goodbyes", 0) + 1
+        seen = len(run.transcript)
+
+        async def _later() -> None:
+            await asyncio.sleep(3.0)
+            if session_ref.get("hanging_up") or run.ended_wall is not None:
+                return
+            came_back = any(t.get("role") == "user" for t in run.transcript[seen:])
+            if came_back and n < 2:
+                return
+            outcome = run.outcome or "completed"
+            run.outcome = outcome
+            log.info("goodbye_backstop_hangup", room=ctx.room.name, goodbyes=n, contact_came_back=came_back,
+                     outcome=outcome)
+            hang = session_ref.get("hangup")
+            if hang:
+                hang(None, outcome)
+
+        _keep(asyncio.create_task(_later()))
+
+    session.on("conversation_item_added", _on_item)
+    log.info("call_config", room=ctx.room.name, call_type=call_type, model=model,
+             has_first_message=bool((cfg.get("first_message") or "").strip()), voicemail_action=vm_action,
+             stt_provider="cartesia" if language in CARTESIA_STT_LANGUAGES else "deepgram", language=language,
+             tts_provider="elevenlabs" if is_elevenlabs_voice(voice_id) else "openai" if is_openai_voice(voice_id) else inference_provider(voice_id) if is_inference_voice(voice_id) else "mistral" if is_mistral_voice(voice_id) and settings.mistral_api_key else "cartesia",
+             background_audio=bool(cfg.get("background_audio")), turn_detection="semantic" if turn_detector else "vad",
+             preemptive_generation=True, preemptive_tts=True,
+             short_sentence_streaming=settings.voice_short_sentence_streaming, trace_enabled=settings.voice_turn_trace,
+             fast_identity_turns=settings.voice_fast_identity_turns,
+             tuning={k: v for k, v in tuning.items() if k != "pronunciations"})
+    session.on("agent_state_changed", lambda ev: log.info("agent_state", room=ctx.room.name,
+                                                           state=getattr(ev, "new_state", "")))
+    session.on("error", lambda ev: log.warning("session_error", room=ctx.room.name,
+                                               error=str(getattr(ev, "error", ev))[:300]))
+    session.on("close", lambda ev: log.info("session_closed", room=ctx.room.name,
+                                            reason=str(getattr(ev, "reason", "")), error=str(getattr(ev, "error", "") or "")[:300]))
+    session_started = _time.monotonic()
+    await session.start(agent, room=ctx.room, record=False)  # recordings go to our own bucket, not LiveKit
+    log.info("voice_session_ready", room=ctx.room.name,
+             after_answer_seconds=round(_time.monotonic() - session_started, 3))
+
+    recorder = await _start_worker_recording(ctx, session, metadata)
+
+    # Answering-machine detection: LiveKit's AMD classifies the first seconds after pickup (human / voicemail /
+    # IVR / mailbox full) and holds the agent's opening line until it decides. Phrase matching stays as backup.
+    amd_llm = _amd_llm() if call_type == "outbound" and vm_action != "ignore" else None
+    if amd_llm is not None:
+        try:
+            from livekit.agents.voice.amd import AMD
+
+            detector = AMD(
+                session,
+                llm=amd_llm,
+                # English for English agents; a non-English agent's mailboxes greet in its language (or English).
+                stt=deepgram.STT(model="nova-3", language="en" if language in ("en", None) else "multi",
+                                 api_key=settings.deepgram_api_key),
+                interrupt_on_machine=True, ivr_detection=False, suppress_compatibility_warning=True,
+                wait_until_finished=(vm_action == "leave_message"),
+                # People often answer without speaking; don't hold the opening line longer than ~3 s.
+                detection_options={"no_speech_threshold": 3.0},
+            )
+            await detector.__aenter__()
+            # Don't hold the opening line for AMD's verdict (that cost ~6 s on live pickups); it keeps listening
+            # and hangs up / leaves the message as soon as it hears a machine.
+            # Private SDK method: verify on any livekit-agents upgrade — if it disappears, AMD will hold the
+            # opening line again; this warning makes that regression visible in logs instead of silent.
+            act = getattr(session, "_activity", None)
+            if act is not None and hasattr(act, "_resume_authorization"):
+                act._resume_authorization()
+            else:
+                log.warning("amd_resume_authorization_unavailable",
+                            hint="livekit-agents private API changed; opening line may be held for AMD verdict")
+
+            async def _amd_flow() -> None:
+                try:
+                    result = await detector.execute()
+                    cat = getattr(result.category, "value", str(result.category))
+                    log.info("amd_result", room=ctx.room.name, category=cat, reason=result.reason[:200],
+                             delay=round(result.delay, 2))
+                    run.transcript.append({"role": "tool", "tool": "answer_detection",
+                                           "args": {"result": cat, "is_machine": result.is_machine, "reason": result.reason[:160]},
+                                           "result": {"success": True}, "ts": round(_time.monotonic() - run.t0, 2)})
+                    if result.is_machine and not vm["detected"]:
+                        await asyncio.sleep(1.5)  # a screener's words may still be on their way to the transcript
+                        if screen["seen"] or "screen" in (result.reason or "").lower():
+                            log.info("amd_machine_is_screener", room=ctx.room.name)
+                            return
+                        vm["detected"] = True
+                        await _handle_voicemail()
+                except Exception as exc:
+                    log.warning("amd_failed", room=ctx.room.name, error=str(exc)[:200])
+                finally:
+                    try:
+                        await detector.aclose()
+                    except Exception:
+                        pass
+
+            asyncio.create_task(_amd_flow())
+        except Exception as exc:
+            log.warning("amd_unavailable", error=str(exc)[:200])
+
+    bg_state: dict = {"task": None, "track": None}
+    if cfg.get("background_audio") and call_type == "outbound":
+        bg_state["task"] = asyncio.create_task(_play_continuous_bg(ctx.room, bg_state))
+
+    # Hard cap on call length: ask the agent to wrap up, then hang up.
+    max_s = int(cfg.get("max_duration_seconds") or 600)
+
+    async def _enforce_max_duration() -> None:
+        await asyncio.sleep(max(30, max_s - 20))
+        if run.handed_off:
+            return  # the caller is talking to the team now
+        try:
+            session.generate_reply(instructions="We're out of time. Politely wrap up and say goodbye now.")
+        except Exception:
+            pass
+        await asyncio.sleep(20)
+        await _delete_room(ctx.room.name)
+
+    timer = asyncio.create_task(_enforce_max_duration())
+
+    # Phone calls: hang up after a long silence (a voicemail that's recording, or a dead line) instead of
+    # sitting on the line — and billing — until the carrier cuts it off.
+    silence = {"agent": "", "user": "", "since": _time.monotonic(), "checked_in": False}
+    words = {"any": False}
+
+    def _activity(kind: str):
+        def _on(ev) -> None:
+            state = getattr(ev, "new_state", "")
+            prev, silence[kind] = silence[kind], state
+            # Only speech (or the agent working on a reply) counts as activity. The contact going "away"
+            # after a quiet spell is not activity — counting it restarted the clock and left ~40 s of dead air.
+            if state in ("speaking", "thinking") or prev in ("speaking", "thinking"):
+                silence["since"] = _time.monotonic()
+                if kind == "user" and state == "speaking":
+                    silence["checked_in"] = False
+            if kind == "agent" and state in ("speaking", "thinking"):
+                owed.update(text="", nudged=False)  # the agent is answering
+            if kind == "agent" and prev == "speaking" and state == "listening" and held["text"]:
+                asyncio.create_task(_answer_held(_time.monotonic()))
+        return _on
+
+    # A short answer ("Yes.", "No.", "Go ahead.") said as the agent finishes its sentence is too short to count
+    # as an interruption, so the session holds it and never replies: the contact gets silence, then "Hello? Can
+    # you hear me okay?", and their answer never reaches the transcript. Once the agent stops, answer it.
+    held: dict = {"text": "", "at": 0.0}
+    min_words = tuning["min_words"]
+
+    def _held_item(ev) -> None:
+        if getattr(getattr(ev, "item", None), "role", "") == "user":
+            held.update(text="", at=0.0)  # the session took the turn itself
+
+    async def _answer_held(stopped: float) -> None:
+        await asyncio.sleep(0.6)  # let the session commit it on its own first
+        text, at = held["text"].strip(), held["at"]
+        if not text or silence.get("agent") != "listening" or silence.get("user") == "speaking":
+            return
+        if vm["detected"] or screen["holding"] or run.transferring or run.handed_off or opening.get("pending"):
+            return
+        from app.agent.runtime import held_short_answer
+
+        if held_short_answer(text, at, stopped, min_words):
+            held.update(text="", at=0.0)
+            log.info("held_answer_committed", room=ctx.room.name, words=len(text.split()),
+                     before_stop=round(stopped - at, 2))
+            try:
+                session.commit_user_turn(transcript_timeout=1.0, stt_flush_duration=0.5)
+            except Exception as exc:
+                log.warning("held_answer_failed", error=str(exc)[:120])
+
+    # What the contact last said that the agent hasn't answered yet. If a turn never gets its reply (the turn
+    # detector holds it, a reply is dropped), the quiet timer used to say "Hello? Can you hear me okay?" to
+    # someone who had just spoken (a Mandarin caller heard it five times running).
+    owed: dict = {"text": "", "at": 0.0, "nudged": False}
+
+    def _heard(ev) -> None:
+        if (getattr(ev, "transcript", "") or "").strip():
+            words["any"] = True  # any words at all from the line (interim or final)
+        if silence.get("agent") == "speaking":
+            text = (getattr(ev, "transcript", "") or "").strip()
+            if getattr(ev, "is_final", False) and text:
+                held.update(text=(held["text"] + " " + text).strip(), at=_time.monotonic())
+            return  # said over the agent: a backchannel or an interruption, which the session handles itself
+        if getattr(ev, "is_final", False) and (getattr(ev, "transcript", "") or "").strip():
+            owed.update(text=ev.transcript.strip(), at=_time.monotonic(), nudged=False)
+
+    CHECK_IN_AFTER, HANG_UP_AFTER = 7.0, 8.0  # quiet seconds: check in once, then hang up
+    # A pickup where the line never says a word. Line noise keeps the voice detector "hearing" something, which
+    # restarted the quiet clock above and left silent pickups on for 47-49 s with no check-in (PorchLight, Dec 8).
+    # Judged on words instead: check in once at 8 s after pickup, hang up at 15 s.
+    SILENT_PICKUP_CHECK_IN, SILENT_PICKUP_HANG_UP = 8.0, 15.0
+    OWED_REPLY_AFTER = 3.5  # the contact spoke and the agent has said nothing back for this long
+    from app.agent.runtime import check_in_line
+
+    def _contact_said_anything() -> bool:
+        return bool(screen["passed"] or vm["heard"].strip() or any(
+            t.get("role") in ("user", "caller") and (t.get("text") or "").strip() for t in run.transcript))
+    # How long to hold for a screened person. Real people come on within seconds of hearing who's calling;
+    # waiting longer only bills the line until the screener says "not available, leave a message" (~40 s).
+    SCREENER_WAIT = 12.0  # was 25 s: screened calls ran ~37 s and the person almost never came on
+
+    async def _hang_up_on_silence() -> None:
+        while True:
+            await asyncio.sleep(1)
+            if vm["detected"] or session_ref.get("voicemail_detected"):
+                continue  # voicemail handler owns its silent wait and hangup
+            if screen["holding"]:
+                # A screener is holding the line while the person decides (often 30-50 s). Quiet is expected;
+                # don't check in or hang up, unless the person never comes on.
+                if _time.monotonic() - (screen["since"] or run.t0) > SCREENER_WAIT:
+                    log.info("screener_timeout", room=ctx.room.name)
+                    run.outcome = run.outcome or "screened"
+                    _mark_ended()
+                    await wait_for_voicemail_minimum(run.t0, cfg.get("voice_tuning"))
+                    await _delete_room(ctx.room.name)
+                    return
+                silence["since"] = _time.monotonic()
+                continue
+            if run.transferring or run.handed_off:
+                silence["since"] = _time.monotonic()  # on hold for a warm transfer, or handed off
+                continue
+            if (call_type == "outbound" and run.t0 and not words["any"] and not opening.get("pending")
+                    and not _contact_said_anything() and silence["agent"] != "speaking"):
+                since_pickup = _time.monotonic() - run.t0
+                if not silence["checked_in"] and since_pickup > SILENT_PICKUP_CHECK_IN:
+                    silence["checked_in"] = True
+                    log.info("silent_pickup_check_in", room=ctx.room.name, seconds=round(since_pickup, 1))
+                    try:
+                        session.say(check_in_line(language), allow_interruptions=True)
+                    except Exception as exc:
+                        log.warning("silence_check_in_failed", error=str(exc)[:120])
+                    continue
+                if silence["checked_in"] and since_pickup > SILENT_PICKUP_HANG_UP:
+                    log.info("silent_pickup_hangup", room=ctx.room.name, seconds=round(since_pickup, 1))
+                    run.outcome = run.outcome or "no_answer"
+                    run.transcript.append({"role": "tool", "tool": "end_call", "args": {"reason": "silent_pickup"},
+                                           "result": {"success": True}, "ts": round(since_pickup, 2)})
+                    _mark_ended()
+                    await _delete_room(ctx.room.name)
+                    return
+            quiet = silence["agent"] in ("listening", "") and silence["user"] != "speaking"
+            if not quiet:
+                continue
+            idle = _time.monotonic() - silence["since"]
+            if (owed["text"] and not owed["nudged"] and not opening.get("pending")
+                    and _time.monotonic() - owed["at"] > OWED_REPLY_AFTER):
+                # They spoke and got nothing back: answer them, don't ask whether they can hear us.
+                owed["nudged"] = True
+                silence["since"] = _time.monotonic()
+                log.info("owed_reply", room=ctx.room.name, waited=round(_time.monotonic() - owed["at"], 1))
+                try:
+                    session.generate_reply(instructions=(
+                        "The contact just said something and you haven't answered yet. Reply to it now, briefly, "
+                        "in the language of the call."))
+                except Exception as exc:
+                    log.warning("owed_reply_failed", error=str(exc)[:120])
+                continue
+            if not silence["checked_in"] and idle > CHECK_IN_AFTER:
+                silence["checked_in"] = True
+                log.info("silence_check_in", room=ctx.room.name, seconds=round(idle, 1))
+                try:
+                    session.say(check_in_line(language), allow_interruptions=True)
+                except Exception as exc:
+                    log.warning("silence_check_in_failed", error=str(exc)[:120])
+                continue
+            if silence["checked_in"] and idle > HANG_UP_AFTER:
+                mute = call_type == "outbound" and not _contact_said_anything()
+                log.info("silence_hangup", room=ctx.room.name, seconds=round(idle, 1), mute=mute)
+                if mute and not run.outcome:
+                    # Nobody ever spoke. Sound on the line (a greeting our speech-to-text missed, a beep, a
+                    # recording) is a voicemail; total silence is no answer. Both put the contact back in line.
+                    run.outcome = "voicemail" if vm.get("first_speech") else "no_answer"
+                run.transcript.append({"role": "tool", "tool": "end_call", "args": {"reason": "silence"},
+                                       "result": {"success": True}, "ts": round(_time.monotonic() - run.t0, 2)})
+                _mark_ended()
+                await wait_for_voicemail_minimum(run.t0, cfg.get("voice_tuning"))  # never under 8 s connected
+                await _delete_room(ctx.room.name)
+                return
+
+    silence_task = None
+    if call_type in ("outbound", "inbound"):
+        session.on("agent_state_changed", _activity("agent"))
+        session.on("user_state_changed", _activity("user"))
+        session.on("user_input_transcribed", _heard)
+        session.on("conversation_item_added", _held_item)
+        silence_task = asyncio.create_task(_hang_up_on_silence())
+
+    finished: dict = {"task": None}
+
+    async def _shutdown() -> None:
+        # Session close and job shutdown both land here; they share one run and both wait for it to finish.
+        if finished["task"] is None:
+            finished["task"] = asyncio.ensure_future(_finish())
+        await asyncio.shield(finished["task"])
+
+    async def _finish() -> None:
+        timer.cancel()
+        if silence_task:
+            silence_task.cancel()
+        task = bg_state.get("task")
+        if task:
+            task.cancel()
+        # An outcome report already on its way (end_call / transfer): let it land, retry below if it failed.
+        if run.post_task is not None and not run.post_task.done():
+            await asyncio.wait({run.post_task}, timeout=6)
+        from app.agent.runtime import is_voicemail_text, person_answered, reconcile_outcome
+        if run.outcome:
+            outcome = reconcile_outcome(run.outcome, run.transcript) or run.outcome
+        elif person_answered(run.transcript):
+            outcome = "completed"
+        elif any(t.get("role") == "user" and is_voicemail_text(t.get("text", "")) for t in run.transcript):
+            outcome = "voicemail"
+        else:
+            outcome = "no_answer"
+        if screen["seen"] and not screen["passed"] and outcome in ("no_answer", "voicemail"):
+            outcome = "screened"
+        await _post_run_outcome(run, outcome)  # first: it's what matters if the job is cut short
+        if recorder is not None:
+            saved = await recorder.finish()
+            if metadata.get("worker_recording"):
+                await _recording_state(metadata, ctx.room.name, "ready" if saved else "failed")
+        # If the session died on its own (e.g. a voice error), don't leave the caller on dead air.
+        if call_type != "web" and ctx.room.remote_participants and not run.handed_off:
+            await _delete_room(ctx.room.name)
+
+    ctx.add_shutdown_callback(_shutdown)
+
+    # Report as soon as the conversation ends — the job's own teardown can take ~20 s, and a restart in that
+    # window would lose the outcome (the call would look "in progress" forever).
+    def _on_session_close(_ev) -> None:
+        async def _later() -> None:
+            await asyncio.sleep(1.0)  # let the last transcript items land
+            await _shutdown()
+        _keep(asyncio.create_task(_later()))
+
+    session.on("close", _on_session_close)
+
+    # When the browser tester leaves, end the job so the outcome is saved promptly.
+    if call_type == "web":
+        def _on_left(_p) -> None:
+            if not ctx.room.remote_participants:
+                asyncio.create_task(_delete_room(ctx.room.name))
+        ctx.room.on("participant_disconnected", _on_left)
+
+    first = render_vars(fixed_opening if call_type == "outbound" else cfg.get("first_message", ""), variables).strip()
+    if call_type == "outbound":
+        # Let the contact finish their "Hello?" (or ~1.2 s of quiet), then speak the line written during ringing.
+        t_open = _time.monotonic()
+        heard = False
+        while _time.monotonic() - t_open < 3.0:
+            if vm["detected"]:
+                break
+            if silence["user"] == "speaking":
+                heard = True
+            elif heard or _time.monotonic() - t_open > 1.2:
+                break
+            await asyncio.sleep(0.05)
+        if not first and opening_task is not None:
+            try:
+                first = await asyncio.wait_for(opening_task, timeout=2.0)
+            except Exception:
+                first = ""
+        log.info("opening_line", room=ctx.room.name, waited=round(_time.monotonic() - t_open, 2),
+                 prepared=bool(first), heard_hello=heard)
+        if vm["detected"]:
+            return
+    # Some models need a user turn before they'll answer at all (see NEEDS_USER_TURN).
+    cue = {"user_input": CALL_CONNECTED_CUE} if model in NEEDS_USER_TURN else {}
+    if first:
+        from app.agent.runtime import strip_tool_mentions
+        from app.agent.speech_guard import clean
+
+        first = strip_tool_mentions(clean(first, expressions=expressions_enabled, allow_laughter=laughter_allowed))  # the drafted opening skips the reply filter
+        first = opening_delivery(first, cfg)
+    opening["pending"] = False
+    opening["line"] = first  # replayed the instant the real person picks up after a call screener
+    try:
+        if first:
+            session.say(first, allow_interruptions=True)
+        elif call_type == "inbound":
+            session.generate_reply(instructions="You're answering an incoming phone call. Greet the caller warmly and ask how you can help.", **cue)
+        else:
+            session.generate_reply(instructions="Greet the contact and begin the conversation.", **cue)
+    except RuntimeError as exc:  # they hung up before the opening line (the session already closed)
+        log.info("opening_skipped", room=ctx.room.name, reason=str(exc)[:80])
+
+
+async def _wait_for_sip_answer(ctx: JobContext, timeout: float = 50.0) -> None:
+    """
+    LiveKit SIP outbound adds the callee as a participant while the call is
+    still ringing; its `sip.callStatus` attribute flips to "active" on answer.
+    Speaking before that loses the opening line. Falls through after a timeout
+    so a missing attribute never wedges the call.
+    """
+    def _answered() -> bool:
+        return any(
+            (p.attributes or {}).get("sip.callStatus") == "active"
+            for p in ctx.room.remote_participants.values()
+        )
+
+    if _answered():
+        return
+    answered_evt = asyncio.Event()
+
+    def _on_attrs_changed(_changed, participant) -> None:
+        if (participant.attributes or {}).get("sip.callStatus") == "active":
+            answered_evt.set()
+
+    def _on_connected(participant) -> None:
+        if (participant.attributes or {}).get("sip.callStatus") == "active":
+            answered_evt.set()
+
+    ctx.room.on("participant_attributes_changed", _on_attrs_changed)
+    ctx.room.on("participant_connected", _on_connected)
+    try:
+        await asyncio.wait_for(answered_evt.wait(), timeout=timeout)
+        log.info("sip_call_active", room=ctx.room.name)
+    except asyncio.TimeoutError:
+        log.warning("sip_answer_wait_timeout", room=ctx.room.name)
+    finally:
+        ctx.room.off("participant_attributes_changed", _on_attrs_changed)
+        ctx.room.off("participant_connected", _on_connected)
+
+
 # ── Worker entrypoint ─────────────────────────────────────────────────────────
+
+async def _run_inbound(ctx: JobContext) -> None:
+    caller = await ctx.wait_for_participant()
+    attrs = dict(getattr(caller, "attributes", {}) or {})
+    to_number = attrs.get("sip.trunkPhoneNumber", "")
+    from_number = attrs.get("sip.phoneNumber", "")
+    routed = None
+    try:
+        resp = await _api_post("/internal/inbound-call",
+                               json={"to": to_number, "from_number": from_number, "room": ctx.room.name}, timeout=8.0)
+        if resp.status_code == 200:
+            routed = resp.json()
+    except Exception as exc:
+        log.warning("inbound_route_failed", error=str(exc), to=to_number)
+    if not routed:
+        # Nobody answers this number (no live inbound campaign, or out of credits): hang up.
+        log.info("inbound_unrouted", to=to_number, room=ctx.room.name)
+        await _delete_room(ctx.room.name)
+        return
+    log.info("inbound_call", to=to_number, room=ctx.room.name, agent=(routed.get("agent") or {}).get("name"))
+    await _run_configurable(ctx, routed)
+
+
+def _amd_llm():
+    """The model behind answering-machine detection: the first fast, cheap provider with a key. It runs on every
+    answered call, so never on Cerebras (that key is for the live conversation only)."""
+    from app.agent.models import CEREBRAS_MODELS, llm_endpoint
+
+    for model in dict.fromkeys(m for m in (settings.amd_model, "qwen/qwen3.8-27b", "mistral-small-latest", "gpt-4.1-mini")
+                               if m and m not in CEREBRAS_MODELS):
+        key, base_url, _ = llm_endpoint(model)
+        if key:
+            return openai.LLM(model=model, api_key=key, base_url=base_url)
+    return None
+
 
 async def entrypoint(ctx: JobContext) -> None:
     """Called by the LiveKit worker for every new room/job."""
@@ -635,6 +2448,20 @@ async def entrypoint(ctx: JobContext) -> None:
     except json.JSONDecodeError:
         log.error("agent_metadata_parse_error", raw=raw_metadata)
         metadata = {}
+
+    # Dashboard-built agents carry their config in the metadata.
+    if metadata.get("agent") or metadata.get("agent_id"):
+        await _run_configurable(ctx, metadata)
+        return
+
+    # Inbound phone call (the SIP dispatch rule sends us here): find who answers the dialed number.
+    try:
+        job_meta = json.loads(getattr(ctx.job, "metadata", "") or "{}")
+    except json.JSONDecodeError:
+        job_meta = {}
+    if job_meta.get("call_type") == "inbound":
+        await _run_inbound(ctx)
+        return
 
     state = CallState(
         lead_id=metadata.get("lead_id", "unknown"),
@@ -648,52 +2475,14 @@ async def entrypoint(ctx: JobContext) -> None:
 
     log.info("agent_started", room=ctx.room.name, lead_id=state.lead_id, name=state.name)
 
-    # ── Wait for the prospect to actually answer (SIP outbound) ───────────────
-    # LiveKit SIP outbound adds the prospect as a participant while the call is
-    # still ringing; its `sip.callStatus` attribute flips to "active" on answer.
-    # Speaking before that loses the opening line during ringing (hevox-prod
-    # waits the same way). Falls through after a timeout so a missing attribute
-    # never wedges the call.
-    async def _wait_for_answer(timeout: float = 50.0) -> None:
-        import asyncio
+    await _wait_for_sip_answer(ctx)
 
-        def _answered() -> bool:
-            for p in ctx.room.remote_participants.values():
-                status = (p.attributes or {}).get("sip.callStatus")
-                if status == "active":
-                    return True
-            return False
-
-        if _answered():
-            return
-        answered_evt = asyncio.Event()
-
-        def _on_attrs_changed(_changed, participant) -> None:
-            if (participant.attributes or {}).get("sip.callStatus") == "active":
-                answered_evt.set()
-
-        def _on_connected(participant) -> None:
-            if (participant.attributes or {}).get("sip.callStatus") == "active":
-                answered_evt.set()
-
-        ctx.room.on("participant_attributes_changed", _on_attrs_changed)
-        ctx.room.on("participant_connected", _on_connected)
+    turn_detector = None
+    if not settings.low_resource_mode:
         try:
-            await asyncio.wait_for(answered_evt.wait(), timeout=timeout)
-            log.info("sip_call_active", room=ctx.room.name)
-        except asyncio.TimeoutError:
-            log.warning("sip_answer_wait_timeout", room=ctx.room.name)
-        finally:
-            ctx.room.off("participant_attributes_changed", _on_attrs_changed)
-            ctx.room.off("participant_connected", _on_connected)
-
-    await _wait_for_answer()
-
-    try:
-        from livekit.plugins.turn_detector.multilingual import MultilingualModel
-        turn_detector = MultilingualModel()
-    except Exception:
-        turn_detector = None
+            turn_detector = MultilingualModel()
+        except Exception:
+            turn_detector = None
 
     # Agent pipeline mirrors hevox-prod's inbound carrier sales II agent:
     #   STT  = Deepgram nova-3 (en) with freight keyterm boosting
@@ -712,7 +2501,7 @@ async def entrypoint(ctx: JobContext) -> None:
             api_key=settings.openai_api_key,
         ),
         tts=cartesia.TTS(
-            model="sonic-3",
+            model=VOICE_MODELS[0],
             voice=_BLAKE_VOICE_ID,
             language=None,          # auto-detect from LLM text
             speed=0.96,             # slightly below neutral — clearer, less rushed
@@ -720,7 +2509,7 @@ async def entrypoint(ctx: JobContext) -> None:
             text_pacing=True,       # keep Cartesia's natural phrase pauses
             api_key=settings.cartesia_api_key,
         ),
-        vad=silero.VAD.load(),
+        vad=_job_vad(ctx),
         user_away_timeout=5.0,
         turn_handling={
             "interruption": {
@@ -804,32 +2593,16 @@ async def entrypoint(ctx: JobContext) -> None:
             })
             # Push to live monitor in real time
             import time as _t2
-            asyncio.create_task(_push_live_event(state.call_log_id, {
-                "type": "transcript_turn",
-                "session_id": ctx.room.name,
-                "role": "agent" if role == "assistant" else "caller",
-                "text": text,
-                "ts": str(_t2.time()),
-            }))
         except Exception as exc:  # never let transcript capture break the call
             log.debug("transcript_capture_failed", error=str(exc))
 
     session.on("conversation_item_added", _on_conversation_item)
 
-    await session.start(agent, room=ctx.room)
+    await session.start(agent, room=ctx.room, record=False)  # recordings go to our own bucket, not LiveKit
+    recorder = await _start_worker_recording(ctx, session, metadata)
 
     # Announce call_started to Live Monitor
     import time as _ts
-    asyncio.create_task(_push_live_event(state.call_log_id, {
-        "type": "call_started",
-        "session_id": ctx.room.name,
-        "agent_type": "sdr",
-        "direction": "outbound",
-        "caller_phone": state.phone,
-        "prospect_name": state.name,
-        "prospect_company": state.company,
-        "ts": str(_ts.time()),
-    }))
 
     # Continuous call-center ambience — separate track, always on (hevox parity).
     bg_audio_state: dict = {"task": None, "track": None}
@@ -858,16 +2631,12 @@ async def entrypoint(ctx: JobContext) -> None:
     async def _finalize_call() -> None:
         outcome = _derive_outcome(state)
         import time as _tf
-        await _push_live_event(state.call_log_id, {
-            "type": "call_ended",
-            "session_id": ctx.room.name,
-            "outcome": outcome,
-            "duration_sec": round(_tf.monotonic() - _call_t0),
-            "ts": str(_tf.time()),
-        })
-        if state.outcome_posted:
-            return
-        await _post_call_outcome(state, outcome)
+        if not state.outcome_posted:
+            await _post_call_outcome(state, outcome)
+        if recorder is not None:
+            saved = await recorder.finish()
+            if metadata.get("worker_recording"):
+                await _recording_state(metadata, ctx.room.name, "ready" if saved else "failed")
 
     ctx.add_shutdown_callback(_finalize_call)
 
@@ -880,12 +2649,26 @@ async def entrypoint(ctx: JobContext) -> None:
 
 if __name__ == "__main__":
     # Explicit-dispatch mode (hevox-prod style). The worker registers under
-    # agent_name="pounce" and only runs in rooms it was explicitly dispatched to
+    # agent_name="closer" (LIVEKIT_AGENT_NAME) and only runs in rooms it was explicitly dispatched to
     # via agent_dispatch.create_dispatch (see OutboundCallService.dispatch_call).
     # This pairs with LiveKit SIP outbound — no auto-dispatch, no Twilio bridge.
+    extra: dict = {}
+    if settings.low_resource_mode:
+        from livekit.agents import JobExecutorType
+        # Run calls as threads in this process: a separate job process would load
+        # every plugin a second time and blow a 512 MB memory limit.
+        extra = dict(
+            job_executor_type=JobExecutorType.THREAD,
+            num_idle_processes=0,
+            load_fnc=lambda *_: 0.0,
+            initialize_process_timeout=60.0,
+        )
     cli.run_app(
         WorkerOptions(
             entrypoint_fnc=entrypoint,
-            agent_name=settings.livekit_agent_name or "pounce",
+            prewarm_fnc=_prewarm_process,
+            shutdown_process_timeout=90.0,
+            agent_name=settings.livekit_agent_name or "closer",
+            **extra,
         )
     )
