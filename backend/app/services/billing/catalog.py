@@ -112,16 +112,15 @@ CREDIT_PACKS: dict[str, dict] = {
 PACK_ORDER = ["credits_75", "credits_500", "credits_1000"]
 
 # One-time lead-lookup balance top-ups. These need matching Stripe prices before they can be sold.
-# Bigger packs add bonus balance: at the 12¢ list price, $5 buys ~41 records (12¢ each),
-# $10 buys 100 (10¢ each) and $25 buys 312 (8¢ each).
+# Flat 12¢ per record on every pack ($5 ≈ 41 records, $10 ≈ 83, $25 ≈ 208); no volume bonus since Dec 11.
 LOOKUP_LIST_CENTS = 12
 LOOKUP_FUNDS: dict[str, dict] = {
     "lookup_5": {"key": "lookup_5", "name": "$5", "amount_cents": 500, "lookup_key": "lookup_funds_5_one_time",
                  "per_record_cents": 12},
     "lookup_10": {"key": "lookup_10", "name": "$10", "amount_cents": 1000, "lookup_key": "lookup_funds_10_one_time",
-                  "per_record_cents": 10},
+                  "per_record_cents": 12},
     "lookup_25": {"key": "lookup_25", "name": "$25", "amount_cents": 2500, "lookup_key": "lookup_funds_25_one_time",
-                  "per_record_cents": 8},
+                  "per_record_cents": 12},
 }
 for _f in LOOKUP_FUNDS.values():
     _f["grant_cents"] = _f["amount_cents"] * LOOKUP_LIST_CENTS // _f["per_record_cents"]
