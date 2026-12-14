@@ -1234,7 +1234,7 @@ def _radar_summary(scan: dict, per_play: int = 5) -> dict:
             "plays": [{"play": pl["key"], "title": pl.get("title"), "why": pl.get("why"), "count": pl.get("count"),
                        "top": [_radar_item(i) for i in pl.get("items", [])[:per_play]]}
                       for pl in scan.get("plays") or [] if pl.get("count")],
-            "url": link("/radar")}
+            "url": link("/radar"), **({"probe": scan["probe"]} if scan.get("probe") else {})}
 
 
 @tool("radar_overview", "Radar",

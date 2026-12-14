@@ -12,6 +12,7 @@ Paths are relative to the provider's API root so the same code runs natively
 
 from __future__ import annotations
 
+import asyncio
 import re
 
 import datetime as dt
@@ -2548,6 +2549,44 @@ class BoldTrail(Provider):
             "date": (call.started_at or dt.datetime.now(dt.timezone.utc)).isoformat(),
             "direction": "outbound", "result": result, "notes": call.note()})
 
+    async def contact_history(self, http, config, signals, state: dict) -> None:
+        """Calls, texts and emails per contact, from whichever kvCORE history paths this account's token can read."""
+        if not signals:
+            return
+        probe, working = {}, []
+        sample = signals[0].external_id
+        for path in _KV_HISTORY_PATHS:
+            try:
+                res = await http.request("GET", path.format(id=sample))
+            except CrmError as exc:
+                probe[path] = {"error": exc.status or str(exc)[:60]}
+                continue
+            probe[path] = _shape(res)
+            if isinstance(res, (list, dict)) and (_rows(res) or isinstance(res, list) or "data" in (res or {})):
+                working.append(path)
+        state["probe"] = probe
+        calls_path = next((p for p in working if "call" in p or "action" in p or "activit" in p or "timeline" in p), None)
+        if not working:
+            return
+        sem = asyncio.Semaphore(5)
+
+        async def one(sig):
+            seen_calls = False
+            if calls_path and sig.status not in ("Client", "Closed", "Contract") and sig.contacted is True:
+                sig.contacted = None  # real call logs replace the stage-based guess
+            for path in working:
+                async with sem:
+                    try:
+                        rows = _rows(await http.request("GET", path.format(id=sig.external_id)))
+                    except CrmError:
+                        continue
+                _kv_apply_history(sig, rows, path)
+                seen_calls |= path == calls_path
+            if seen_calls:
+                sig.calls_known = True
+
+        await asyncio.gather(*(one(s) for s in signals))
+
     async def list_contacts(self, http, config, limit=500, since=None, filters=None):
         out: list[Contact] = []
         page = 1
@@ -2576,6 +2615,77 @@ def _int_or(v):
         return int(v)
     except (TypeError, ValueError):
         return v
+
+
+# kvCORE's history endpoints aren't publicly documented: try the likely paths once per scan and use what answers.
+_KV_HISTORY_PATHS = ("/contact/{id}/calls", "/contact/{id}/action/call", "/contact/{id}/actions",
+                     "/contact/{id}/activities", "/contact/{id}/timeline", "/contact/{id}/history",
+                     "/contact/{id}/notes", "/contact/{id}/texts", "/contact/{id}/emails")
+_KV_CONNECTED = {"3", "contacted", "connected", "answered", "completed", "talked", "spoke"}
+_KV_SHAPE_KEYS = ("type", "action", "action_type", "activity_type", "kind", "direction", "result", "outcome",
+                  "status", "disposition", "call_result")
+
+
+def _rows(res) -> list[dict]:
+    if isinstance(res, list):
+        return [r for r in res if isinstance(r, dict)]
+    if isinstance(res, dict):
+        for k in ("data", "results", "items", "calls", "actions", "activities", "notes", "timeline"):
+            v = res.get(k)
+            if isinstance(v, list):
+                return [r for r in v if isinstance(r, dict)]
+            if isinstance(v, dict):
+                inner = _rows(v)
+                if inner:
+                    return inner
+    return []
+
+
+def _shape(res) -> dict:
+    """Field names and enum-like values of a response, never contact details: enough to map an unknown API."""
+    rows = _rows(res)
+    first = rows[0] if rows else {}
+    return {"top": sorted(res)[:30] if isinstance(res, dict) else type(res).__name__, "rows": len(rows),
+            "fields": sorted(first)[:60],
+            "enums": {k: sorted({str(r.get(k))[:30] for r in rows if r.get(k) is not None})[:12]
+                      for k in _KV_SHAPE_KEYS if any(k in r for r in rows)}}
+
+
+def _kv_apply_history(sig, rows: list[dict], path: str) -> None:
+    """Fold one contact's kvCORE history rows into Radar signals."""
+    for r in rows:
+        when = next((t for t in (_parse_time(r.get(k)) for k in (
+            "date", "created_at", "date_created", "timestamp", "time", "created", "action_date", "updated_at")) if t), None)
+        if not when:
+            continue
+        kind = " ".join(str(r.get(k) or "") for k in ("type", "action", "action_type", "activity_type", "kind")).lower()
+        kind = kind or path.rsplit("/", 1)[-1]
+        direction = str(r.get("direction") or "").lower()
+        result = str(next((r.get(k) for k in ("result", "outcome", "disposition", "call_result", "status")
+                           if r.get(k) is not None), "")).lower()
+        inbound = direction.startswith("in") or "inbound" in kind or "received" in kind or "incoming" in kind
+        sig.last_activity_at = max(filter(None, (sig.last_activity_at, when)))
+        if "call" in kind:
+            try:
+                long_call = int(float(r.get("duration") or 0)) > 30
+            except (TypeError, ValueError):
+                long_call = False
+            connected = result in _KV_CONNECTED or long_call
+            if inbound:
+                if connected and (not sig.last_inbound_at or when > sig.last_inbound_at):
+                    sig.last_inbound_at, sig.inbound_kind = when, "Called in"
+            else:
+                sig.calls += 1
+                if not sig.last_call_at or when > sig.last_call_at:
+                    sig.last_call_at = when
+                    sig.last_call_result = {"1": "bad number", "2": "not home", "3": "contacted"}.get(result, result)
+            if connected:
+                sig.connected_calls += 1
+                sig.contacted = True
+        elif inbound and any(w in kind for w in ("text", "sms", "email")):
+            if not sig.last_inbound_at or when > sig.last_inbound_at:
+                sig.last_inbound_at, sig.inbound_kind = when, "Texted back" if ("text" in kind or "sms" in kind) else "Emailed"
+            sig.contacted = True
 
 
 _KV_STATUS = {0: "New", 1: "Client", 2: "Closed", 3: "Sphere", 4: "Active", 5: "Contract", 6: "Archived", 7: "Prospect"}

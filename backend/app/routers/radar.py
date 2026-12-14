@@ -149,6 +149,8 @@ async def scan(key: str, ctx: ManagerDep, db: DbDep, quick: bool = False, depth:
         _, http = sync.http_for(conn)
         if contacts_only:
             signals = await radar_discovery.contact_signals(p, http, conn.config or {})
+            if hasattr(p, "contact_history"):
+                await p.contact_history(http, conn.config or {}, signals, state)
         else:
             signals = await p.scan_signals(http, conn.config or {}, quick=depth == "quick", depth=depth,
                                            cursor=previous.result.get("next") if previous else None, state=state)
@@ -169,6 +171,8 @@ async def scan(key: str, ctx: ManagerDep, db: DbDep, quick: bool = False, depth:
                   batches=(previous.result.get("batches", 1) + 1) if previous else 1, warnings=state.get("warnings", []))
     if contacts_only:
         result.update(depth="contacts", discovery_mode="contacts", contact_limit=radar_discovery.CONTACT_LIMIT, next=None)
+    if state.get("probe"):
+        result["probe"] = state["probe"]
     row = CrmScan(org_id=ctx.org.id, connection_id=conn.id, result=result)
     db.add(row)
     found = sum(pl["count"] for pl in batch["plays"])
