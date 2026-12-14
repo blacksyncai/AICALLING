@@ -2489,7 +2489,7 @@ class BoldTrail(Provider):
     key, name = "boldtrail", "BoldTrail / kvCORE"
     description = "Log every AI call on the contact with the summary and result, create contacts and import contacts to call."
     auth_fields = [AuthField("api_key", "API token", placeholder="eyJ0eXAi…",
-                             help="BoldTrail/kvCORE → Lead Engine → Lead Dropbox → My API Tokens → Generate (Contacts access).")]
+                             help="BoldTrail/kvCORE → Lead Engine → Lead Dropbox → My API Tokens → Generate. Tick Contacts, Calls, Texts and Emails so Radar can read call history.")]
     docs_url = "https://help.insiderealestate.com/en/articles/4263959-boldtrail-api-tokens"
     can_new_leads = False  # no reliable "created since" order in the public API yet
 
@@ -2571,6 +2571,17 @@ class BoldTrail(Provider):
             if isinstance(res, (list, dict)) and (_rows(res) or isinstance(res, list) or "data" in (res or {})):
                 working.append(path)
         state["probe"] = probe
+        rsem = asyncio.Semaphore(5)
+
+        async def record(sig):
+            async with rsem:
+                try:
+                    _kv_apply_record(sig, await http.request("GET", f"/contact/{sig.external_id}"))
+                except CrmError:
+                    pass
+
+        if "error" not in probe.get("/contact/{id}", {"error": 1}):
+            await asyncio.gather(*(record(s) for s in signals))
         calls_path = next((p for p in working if "call" in p or "action" in p or "activit" in p or "timeline" in p), None)
         if not working:
             return
@@ -2578,7 +2589,8 @@ class BoldTrail(Provider):
 
         async def one(sig):
             seen_calls = False
-            if calls_path and sig.status not in ("Client", "Closed", "Contract") and sig.contacted is True:
+            if calls_path and sig.status not in ("Client", "Closed", "Contract") and sig.contacted is True \
+                    and not sig.connected_calls:
                 sig.contacted = None  # real call logs replace the stage-based guess
             for path in working:
                 async with sem:
@@ -2655,6 +2667,41 @@ def _shape(res) -> dict:
             "fields": sorted(first)[:60],
             "enums": {k: sorted({str(r.get(k))[:30] for r in rows if r.get(k) is not None})[:12]
                       for k in _KV_SHAPE_KEYS if any(k in r for r in rows)}}
+
+
+def _kv_apply_record(sig, rec: dict) -> None:
+    """What one full kvCORE contact record says: last call, last website visit, last closing, rating."""
+    if not isinstance(rec, dict):
+        return
+    rec = rec.get("data") if isinstance(rec.get("data"), dict) else rec
+    last_call, visit = _parse_time(rec.get("last_call")), _parse_time(rec.get("last_visit"))
+    closed = _parse_time(rec.get("last_closing_date"))
+    sig.calls_known = True  # kvCORE stamps last_call on every logged call: empty means none logged
+    if last_call:
+        sig.calls = max(sig.calls, 1)
+        sig.last_call_at = max(filter(None, (sig.last_call_at, last_call)))
+        if sig.status in ("New", "Prospect", ""):
+            # Called, but the contact never moved past a lead stage: treat it as an attempt, not a conversation.
+            sig.contacted = None
+            sig.last_call_result = sig.last_call_result or "no conversation logged"
+        else:
+            sig.connected_calls = max(sig.connected_calls, 1)  # an agent called and moved them on
+            sig.contacted = True
+    elif sig.status not in ("Client", "Closed", "Contract"):
+        sig.contacted = None  # no call logged: the stage alone doesn't prove anyone called
+    if visit:
+        sig.last_activity_at = max(filter(None, (sig.last_activity_at, visit)))
+        if not sig.last_inbound_at or visit > sig.last_inbound_at:
+            sig.last_inbound_at, sig.inbound_kind = visit, "Visited your website"
+    if closed:
+        sig.won_at = closed
+    if rec.get("rating"):
+        sig.extra["rating"] = rec.get("rating")
+        sig.tags = [*sig.tags, f"rating {rec.get('rating')}"][:20]
+    if rec.get("deal_type"):
+        sig.tags = [*sig.tags, str(rec.get("deal_type"))][:20]
+    if rec.get("phone_on") in (0, False, "0"):
+        sig.dnc = True
 
 
 def _kv_apply_history(sig, rows: list[dict], path: str) -> None:

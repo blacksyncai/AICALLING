@@ -54,3 +54,30 @@ def test_boldtrail_call_history_fills_unreached_and_never_called():
     groups = {i["name"]: p_["key"] for p_ in radar_history.build(signals, now)["plays"] for i in p_["items"]}
     assert groups == {"Tried": "unreached", "Fresh": "never_called", "Hot": "hot"}
     assert state["probe"]["/contact/{id}/calls"]["rows"] == 2 and state["probe"]["/contact/{id}/notes"] == {"error": 404}
+
+
+def test_boldtrail_contact_record_gives_calls_visits_and_closings():
+    now = dt.datetime.now(dt.timezone.utc)
+    ago = lambda d: (now - dt.timedelta(days=d)).strftime("%Y-%m-%d %H:%M:%S")
+    rows = [{"id": i, "first_name": n, "cell_phone_1": f"51255501{i:02d}", "status": st, "date_created": ago(300),
+             "updated_at": ago(40)} for i, n, st in ((1, "Tried", 7), (2, "Never", 3), (3, "Visitor", 7),
+                                                     (4, "Cold", 4), (5, "Past", 2))]
+    recs = {"1": {"last_call": ago(10)}, "2": {"last_call": None}, "3": {"last_call": ago(30), "last_visit": ago(1)},
+            "4": {"last_call": ago(60)}, "5": {"last_closing_date": ago(400)}}
+
+    class Http:
+        async def request(self, method, path, params=None, json=None):
+            if path == "/contacts":
+                return {"data": rows, "last_page": 1}
+            parts = path.split("/")
+            if len(parts) == 3:
+                return {"id": parts[2], **recs[parts[2]]}
+            from app.services.crm.http import CrmError
+            raise CrmError("nope", 401)
+
+    p = BoldTrail()
+    signals = asyncio.run(radar_discovery.contact_signals(p, Http(), {}))
+    asyncio.run(p.contact_history(Http(), {}, signals, {}))
+    groups = {i["name"]: p_["key"] for p_ in radar_history.build(signals, now)["plays"] for i in p_["items"]}
+    assert groups == {"Tried": "unreached", "Never": "never_called", "Visitor": "hot", "Cold": "went_cold",
+                      "Past": "past_client"}
