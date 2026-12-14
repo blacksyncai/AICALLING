@@ -43,5 +43,7 @@ async def contact_signals(provider: Provider, http, config: dict, *, filters=Non
             external_id=external_id, name=c.name, phone=phone, email=c.email,
             company=c.company, created_at=c.created_at, tags=tags, status=c.stage,
             dnc=dnc, contacted=c.contacted, calls_known=False,
+            last_activity_at=c.extra.get("last_activity_at"), last_call_at=c.extra.get("last_call_at"),
+            won_at=c.extra.get("won_at"), source=c.extra.get("source") or "",
         ))
     return out

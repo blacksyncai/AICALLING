@@ -37,6 +37,7 @@ class Contact:
     stage: str = ""
     dnc: bool = False               # marked do-not-call / bad number in the CRM
     contacted: bool | None = None   # the CRM shows earlier contact (None = unknown)
+    extra: dict = field(default_factory=dict)  # optional Radar hints: last_activity_at, last_call_at, source, won_at
 
 
 @dataclass
@@ -2504,9 +2505,25 @@ class BoldTrail(Provider):
         if not phone:
             return None
         name = r.get("name") or " ".join(x for x in (r.get("first_name"), r.get("last_name")) if x)
+        stage = _KV_STATUS.get(_int_or(r.get("status")), "")
+        tags = [str(t.get("name") if isinstance(t, dict) else t) for t in (r.get("hashtags") or r.get("tags") or [])
+                if t] if isinstance(r.get("hashtags") or r.get("tags"), list) else []
+
+        def latest(*keys):
+            return max(filter(None, (_parse_time(r.get(k)) for k in keys)), default=None)
+
+        extra = {
+            # Any touch on the record. An old updated date proves nothing has changed since, so it's safe for "quiet".
+            "last_activity_at": latest(*_KV_ACTIVITY),
+            "last_call_at": latest("last_call", "last_call_date", "last_called", "last_called_at"),
+            "won_at": latest("closed_date", "date_closed", "closing_date") if stage == "Closed" else None,
+            "source": str(r.get("source") or r.get("lead_source") or r.get("capture_method") or ""),
+        }
         return Contact(name or "", str(phone), r.get("email") or "", "", str(r.get("id")),
-                       _parse_time(r.get("created_at") or r.get("date_created")),
-                       stage=_KV_STATUS.get(r.get("status"), ""), dnc=r.get("phone_on") in (0, False, "0"))
+                       _parse_time(r.get("created_at") or r.get("date_created")), tags=tags,
+                       stage=stage, dnc=r.get("phone_on") in (0, False, "0"),
+                       contacted=True if stage in _KV_WORKED else None,
+                       extra={k: v for k, v in extra.items() if v})
 
     async def find_or_create(self, http, config, c, create):
         if c.email:
@@ -2545,6 +2562,20 @@ class BoldTrail(Provider):
                 break
             page += 1
         return out[:limit]
+
+
+# kvCORE stages that mean someone has worked the contact (a client, a known relationship, a deal).
+_KV_WORKED = {"Client", "Closed", "Sphere", "Active", "Contract"}
+_KV_ACTIVITY = ("last_activity", "last_activity_date", "last_activity_at", "last_contacted", "last_contacted_date",
+                "last_contact_date", "last_touched", "last_touch_date", "last_visit", "last_visit_date", "last_login",
+                "updated_at", "date_updated", "modified_at", "date_modified")
+
+
+def _int_or(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return v
 
 
 _KV_STATUS = {0: "New", 1: "Client", 2: "Closed", 3: "Sphere", 4: "Active", 5: "Contract", 6: "Archived", 7: "Prospect"}
