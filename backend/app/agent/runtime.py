@@ -288,11 +288,15 @@ def booking_flow(cfg: dict) -> str:
     if not cfg.get("enable_booking"):
         return ""
     return (
-        "- Booking, in this order: once they agree to meet, first get the best email (\"Can I just get the best "
-        "email to send the invite to?\"). Read it back once; a \"yes\" settles it, so never ask again or ask them to spell it. Then check the calendar and "
-        "offer the times it returns in one sentence (\"I've got tomorrow at 10, 11 or 1. What works best?\"). "
-        "Don't ask \"mornings or afternoons?\" first: offer real times. When they pick one, book it, confirm the "
-        "day and time once, and wrap up.\n"
+        "- Booking: only after they've said yes to the meeting itself. A yes to a discovery question (\"would "
+        "more calls help?\", \"are you still selling?\") is not a yes to a meeting: ask the script's meeting "
+        "question first (\"Would it make sense to take 15 minutes with our team?\") and wait. If they say \"just "
+        "send me the info first\", take the email for that and don't push for a time.\n"
+        "- Once they agree to meet, follow the script's booking order. If it doesn't give one: get the best email "
+        "(\"Can I just get the best email to send the invite to?\"), read it back once; a \"yes\" settles it, so "
+        "never ask again. Then check the calendar and offer the times it returns in one sentence (\"I've got "
+        "tomorrow at 10, 11 or 1. What works best?\"). Don't ask \"mornings or afternoons?\" first: offer real "
+        "times. When they pick one, book it, confirm the day and time once, and wrap up.\n"
     )
 
 
