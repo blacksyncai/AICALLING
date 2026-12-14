@@ -2522,7 +2522,7 @@ class BoldTrail(Provider):
         return Contact(name or "", str(phone), r.get("email") or "", "", str(r.get("id")),
                        _parse_time(r.get("created_at") or r.get("date_created")), tags=tags,
                        stage=stage, dnc=r.get("phone_on") in (0, False, "0"),
-                       contacted=True if stage in _KV_WORKED else None,
+                       contacted=True if stage in _KV_WORKED else False if stage == "New" else None,
                        extra={k: v for k, v in extra.items() if v})
 
     async def find_or_create(self, http, config, c, create):
@@ -2564,8 +2564,8 @@ class BoldTrail(Provider):
         return out[:limit]
 
 
-# kvCORE stages that mean someone has worked the contact (a client, a known relationship, a deal).
-_KV_WORKED = {"Client", "Closed", "Sphere", "Active", "Contract"}
+# kvCORE stages that mean an agent has worked the contact. "New" means nobody has yet.
+_KV_WORKED = {"Client", "Closed", "Sphere", "Active", "Contract", "Prospect"}
 _KV_ACTIVITY = ("last_activity", "last_activity_date", "last_activity_at", "last_contacted", "last_contacted_date",
                 "last_contact_date", "last_touched", "last_touch_date", "last_visit", "last_visit_date", "last_login",
                 "updated_at", "date_updated", "modified_at", "date_modified")

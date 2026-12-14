@@ -88,7 +88,7 @@ def build(signals, now=None):
          "suggest": "Missing history does not mean the contact has never been called."}]
     for s in signals:
         if s.dnc or not s.phone or any(word in s.status.casefold() for word in (
-                "lost", "dead", "trash", "not interested", "do not")):
+                "lost", "dead", "trash", "not interested", "do not", "archived")):
             continue
         # Without activity dates, the absence of CRM history cannot establish that an old lead is quiet.
         has_evidence = s.calls_known or s.contacted is False or any((s.last_activity_at, s.last_inbound_at,
@@ -101,7 +101,11 @@ def build(signals, now=None):
         if hit:
             key, reason = hit
         elif s.contacted is False:
-            key, reason = "never_called", "CRM explicitly marks this contact as not contacted"
+            key, reason = "never_called", (f"Still marked “{s.status}” in the CRM" if s.status
+                                           else "CRM explicitly marks this contact as not contacted")
+        elif (s.contacted is True or s.connected_calls) and s.last_activity_at and (now - s.last_activity_at).days >= 30:
+            key, reason = "went_cold", f"Worked before, quiet since {s.last_activity_at:%b %-d}" + (
+                f" · {s.status}" if s.status else "")
         elif s.contacted is True or s.connected_calls:
             key, reason = "contacted", "Contacted in the CRM" if not s.connected_calls else "Recorded conversation"
         else:
