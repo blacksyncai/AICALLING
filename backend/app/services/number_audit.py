@@ -97,6 +97,13 @@ async def run() -> dict:
                                                  if r.provider_missing_since else None} for r in missing],
             "numbers": plivo_rows,
         }
+        try:
+            from app.services import plivo as plivo_api
+            acct = await plivo_api._request("GET", "")
+            report["plivo"]["balance_usd"] = round(float(acct.get("cash_credits") or 0), 2)
+            report["plivo"]["balance_checked_at"] = datetime.now(timezone.utc).isoformat()
+        except Exception as exc:
+            report["plivo"]["balance_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     except Exception as exc:
         report["plivo"] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
