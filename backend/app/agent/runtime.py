@@ -284,19 +284,16 @@ def conversation_rules(cfg: dict) -> str:
 
 
 def booking_flow(cfg: dict) -> str:
-    """How every agent with calendar booking books, whatever the script says."""
+    """Fallback booking steps. The script's own flow always wins; these only fill gaps it leaves."""
     if not cfg.get("enable_booking"):
         return ""
     return (
-        "- Booking: only after they've said yes to the meeting itself. A yes to a discovery question (\"would "
-        "more calls help?\", \"are you still selling?\") is not a yes to a meeting: ask the script's meeting "
-        "question first (\"Would it make sense to take 15 minutes with our team?\") and wait. If they say \"just "
-        "send me the info first\", take the email for that and don't push for a time.\n"
-        "- Once they agree to meet, follow the script's booking order. If it doesn't give one: get the best email "
-        "(\"Can I just get the best email to send the invite to?\"), read it back once; a \"yes\" settles it, so "
-        "never ask again. Then check the calendar and offer the times it returns in one sentence (\"I've got "
-        "tomorrow at 10, 11 or 1. What works best?\"). Don't ask \"mornings or afternoons?\" first: offer real "
-        "times. When they pick one, book it, confirm the day and time once, and wrap up.\n"
+        "- Booking: your script decides when and how you ask for the meeting and in what order you collect the "
+        "time and email. Follow it step by step and never skip or reorder its questions. Only start booking once "
+        "they've said yes to meeting; a yes to an earlier question isn't a yes to a meeting.\n"
+        "- Only if your script doesn't say how to book: get the best email, read it back once (a \"yes\" settles "
+        "it), then check the calendar and offer the times it returns in one sentence. When they pick one, book "
+        "it, confirm the day and time once, and wrap up.\n"
     )
 
 
@@ -322,8 +319,8 @@ def guardrails(cfg: dict) -> str:
         "certain time, unless you booked it with your booking tool. You can say the team will follow up.\n"
         "- If the caller is clearly joking, trolling or giving nonsense answers two or three times in a row, stop "
         "asking your script questions: say one short, friendly goodbye and end the call.\n"
-        "- Getting an email: ask for it, read it back once. If it still isn't clear, ask them to spell it once. "
-        "Never ask for it a third time: say \"Gotcha, I'll have the team confirm it and get back to you\" and move on "
+        "- Getting an email: take it the way your script says. Never ask for it a third time: if it still isn't clear, "
+        "say \"Gotcha, I'll have the team confirm it and get back to you\" and move on "
         "with the call (book with the address you have). While they spell something, let them finish; don't cut in "
         "after each letter.\n"
         "- Once you say goodbye, end the call in that same reply. Never say goodbye and keep talking."
