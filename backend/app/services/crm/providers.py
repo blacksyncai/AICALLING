@@ -2555,6 +2555,12 @@ class BoldTrail(Provider):
             return
         probe, working = {}, []
         sample = signals[0].external_id
+        for path in ("/contacts", "/contact/{id}"):  # what the contact record itself carries (field names only)
+            try:
+                res = await http.request("GET", path.format(id=sample), params={"limit": 1} if path == "/contacts" else None)
+                probe[path] = {**_shape(res), "fields": sorted((_rows(res) or [res if isinstance(res, dict) else {}])[0])[:150]}
+            except CrmError as exc:
+                probe[path] = {"error": exc.status or str(exc)[:60]}
         for path in _KV_HISTORY_PATHS:
             try:
                 res = await http.request("GET", path.format(id=sample))
