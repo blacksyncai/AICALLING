@@ -492,3 +492,16 @@ def test_pixel_call_screen_is_screened_not_a_conversation():
     assert not person_answered(transcript)
     call = SimpleNamespace(call_type="outbound", outcome="no_decision", transcript=transcript)
     assert silent_pickup_outcome(call, "no_decision") == "screened"
+
+
+def test_misheard_return_your_call_greeting_is_voicemail_not_callback():
+    from app.agent.runtime import promise_only, reconcile_outcome
+
+    transcript = [
+        {"role": "assistant", "text": "Hey, this is Melinda, right?"},
+        {"role": "user", "text": "Hi. Can I return your call as soon as possible? Thank you."},
+        {"role": "assistant", "text": "Sure thing. What day and time would work best for a quick call back?"},
+        {"role": "assistant", "text": "Hello? Can you hear me okay?"},
+    ]
+    assert reconcile_outcome("callback", transcript) == "voicemail"
+    assert not promise_only("Hi, can I call you back later?")  # a live person who's busy

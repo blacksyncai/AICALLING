@@ -1199,12 +1199,14 @@ def screener_line(language: str | None, name: str = "") -> str:
 # live person who wants a call asks for one ("call me tomorrow"); one who says it at the end of a talk isn't affected
 # (only the first thing heard is judged).
 _PROMISE_ONLY = re.compile(
-    r"(?:(?:and|so|okay|ok|um|uh|yeah|then|we|i)[,.]?\s+)*"
-    r"(?:i'll|i will|we'll|we will|i'd|someone will|we're gonna|we are going to|i'm gonna)\s+"
+    r"(?:(?:hi|hello|hey|and|so|okay|ok|um|uh|yeah|then|we|i)[,.!]?\s+)*"
+    # Speech-to-text often hears "I'll" as "Can I" / "I can" ("Hi. Can I return your call as soon as possible?").
+    r"(?:(?:i'll|i will|we'll|we will|i'd|someone will|we're gonna|we are going to|i'm gonna)\s+"
     r"(?:(?:be sure to|try to|get to|definitely)\s+)?"
     r"(?:call you back|call you|get back to you|give you a (?:call|call back|callback)|return (?:your|the) call|return it)"
+    r"|(?:can i|i can|can we|we can)\s+return (?:your|the) call)"
     r"(?:\s+(?:just\s+)?(?:as soon as (?:i|we) (?:can|possibly can)|as soon as possible|shortly|soon|right away|asap))?"
-    r"[\s,.!]*(?:(?:thank you|thanks|bye|goodbye|have a (?:\w+ )?day)[\s,.!]*)*")
+    r"[\s,.!?]*(?:(?:thank you|thanks|bye|goodbye|have a (?:\w+ )?day)[\s,.!]*)*")
 
 
 def promise_only(text: str) -> bool:
