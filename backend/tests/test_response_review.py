@@ -474,3 +474,21 @@ def test_background_not_yet_is_not_a_follow_up():
     assert later_quote(t) is None
     t[-2]["text"] = "Would you consider selling in the next year?"
     assert later_quote(t)
+
+
+def test_pixel_call_screen_is_screened_not_a_conversation():
+    from types import SimpleNamespace
+    from app.agent.runtime import person_answered
+    from app.services.outbound_call import silent_pickup_outcome
+
+    transcript = [
+        {"role": "assistant", "text": "Hey Timothy, this is Sophia calling"},
+        {"role": "user", "text": "This call for the person you're trying to reach."},
+        {"role": "user", "text": "I'd like to know the purpose of this call. If you don't mind."},
+        {"role": "assistant", "text": "Are you still looking to sell?"},
+        {"role": "user", "text": "Thank you. Please hold while I connect you."},
+        {"role": "assistant", "text": "Hello? Can you hear me okay?"},
+    ]
+    assert not person_answered(transcript)
+    call = SimpleNamespace(call_type="outbound", outcome="no_decision", transcript=transcript)
+    assert silent_pickup_outcome(call, "no_decision") == "screened"

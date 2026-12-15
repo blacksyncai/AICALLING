@@ -854,6 +854,10 @@ _SCREENER = (
     "and why you're calling", "and why you are calling", "what you're calling about", "who's calling and why",
     "see if this person is available", "see if they're available", "see if they are available",
     "the person you're calling is using", "the person you are calling is using", "google assistant",
+    # Pixel Call Screen: "Recording this call for the person you're trying to reach." / "I'd like to know the
+    # purpose of this call, if you don't mind." (STT often drops the first word).
+    "call for the person you're trying to reach", "call for the person you are trying to reach",
+    "know the purpose of this call", "know the purpose of your call",
 )
 # What a screener says while the person decides; no reply needed.
 _SCREENER_HOLD = (

@@ -918,7 +918,10 @@ def silent_pickup_outcome(call_log, previous: str | None) -> str | None:
         return None
     if previous in NO_CONVERSATION_OUTCOMES:
         return previous
-    if any(t.get("role") == "tool" and t.get("tool") == "call_screener" for t in call_log.transcript or []):
+    from app.agent.runtime import screener_match
+
+    if any(t.get("role") == "tool" and t.get("tool") == "call_screener" for t in call_log.transcript or []) or any(
+            t.get("role") in ("user", "caller") and screener_match(t.get("text") or "") for t in call_log.transcript or []):
         return "screened"
     return "voicemail" if contact_turns(call_log.transcript) else "no_answer"
 
