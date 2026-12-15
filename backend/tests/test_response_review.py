@@ -505,3 +505,15 @@ def test_misheard_return_your_call_greeting_is_voicemail_not_callback():
     ]
     assert reconcile_outcome("callback", transcript) == "voicemail"
     assert not promise_only("Hi, can I call you back later?")  # a live person who's busy
+
+
+def test_earliest_convenience_greeting_is_voicemail_not_callback():
+    from app.agent.runtime import promise_only, reconcile_outcome
+
+    transcript = [
+        {"role": "assistant", "text": "Hey this is Brittany right?"},
+        {"role": "assistant", "text": "Hello? Can you hear me okay?"},
+        {"role": "user", "text": "I'll give you a callback at my earliest convenience."},
+    ]
+    assert reconcile_outcome("callback", transcript) == "voicemail"
+    assert not promise_only("Can you call me back at your earliest convenience?")

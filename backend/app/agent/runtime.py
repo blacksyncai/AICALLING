@@ -1205,7 +1205,9 @@ _PROMISE_ONLY = re.compile(
     r"(?:(?:be sure to|try to|get to|definitely)\s+)?"
     r"(?:call you back|call you|get back to you|give you a (?:call|call back|callback)|return (?:your|the) call|return it)"
     r"|(?:can i|i can|can we|we can)\s+return (?:your|the) call)"
-    r"(?:\s+(?:just\s+)?(?:as soon as (?:i|we) (?:can|possibly can)|as soon as possible|shortly|soon|right away|asap))?"
+    r"(?:\s+(?:just\s+)?(?:as soon as (?:i|we) (?:can|possibly can)|as soon as possible|shortly|soon|right away|asap"
+    r"|at (?:my|our|the) (?:earliest|first) (?:convenience|opportunity|chance)|at (?:my|our) earliest"
+    r"|when(?:ever)? (?:i|we) (?:can|get (?:a|the) chance|get a moment|get a minute|am able|are able|get back)))?"
     r"[\s,.!?]*(?:(?:thank you|thanks|bye|goodbye|have a (?:\w+ )?day)[\s,.!]*)*")
 
 
