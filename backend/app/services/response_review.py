@@ -26,16 +26,26 @@ def _normalized(text):
     return " ".join(str(text or "").casefold().replace("’", "'").split()).strip(" .!?")
 
 
+def _words(text):
+    return re.findall(r"[a-z0-9']+", _normalized(text))
+
+
 def quote_from_contact(quote, transcript):
+    """The quote, when the live contact really said it. Speech-to-text and the reviewer both paraphrase a little
+    (a dropped "uh", a repeated word), so a quote whose words nearly all appear in what the contact said counts."""
     if not isinstance(quote, str) or not quote.strip():
         return None
     needle = _normalized(quote)
-    return (
-        quote.strip()[:1200]
-        if needle
-        and any(needle in _normalized(t) for t in _live_contact_turns(transcript))
-        else None
-    )
+    turns = _live_contact_turns(transcript)
+    if not needle or not turns:
+        return None
+    if any(needle in _normalized(t) for t in turns):
+        return quote.strip()[:1200]
+    words = _words(quote)
+    if len(words) < 3:
+        return None  # a one- or two-word quote must match exactly
+    said = set(_words(" ".join(turns)))
+    return quote.strip()[:1200] if sum(w in said for w in words) / len(words) >= 0.85 else None
 
 
 def unresolved(transcript):
@@ -109,15 +119,31 @@ _INTEREST = re.compile(
     r"(?:looking|interested|thinking about)|yes,? (?:i'm|we're|i am|we are) (?:looking|interested)|"
     r"(?:want|wanted|planning) to (?:sell|buy|move)|interested in)\b")
 _NOT_INTERESTED = re.compile(r"\b(?:not|no longer|never|don't|do not) (?:looking|interested|need|want)|not anymore\b")
-_FOR_GOOD = re.compile(r"\b(?:don't call|do not call|stop calling|remove me|take me off|never|not interested at all)\b")
+_FOR_GOOD = re.compile(r"\b(?:don't call|do not call|stop calling|remove me|remove my (?:number|name)|take me off|"
+                       r"take my (?:number|name) off|lose my number|calling me over and over|never|not interested at all)\b")
+
+
+def _answers(transcript):
+    """Live contact turns that reply to a question the agent just asked (not background talk or asides)."""
+    live = {_normalized(t) for t in _live_contact_turns(transcript)}
+    out, asked = [], False
+    for turn in transcript or []:
+        if turn.get("role") in ("assistant", "agent"):
+            asked = "?" in (turn.get("text") or "")
+        elif turn.get("role") in ("user", "caller"):
+            text = turn.get("text") or ""
+            if asked and _normalized(text) in live:
+                out.append(text)
+            asked = False
+    return out
 
 
 def later_quote(transcript):
-    """The live contact's words saying "not now, maybe later", unless they also refused for good."""
+    """The live contact's answer saying "not now, maybe later", unless they also refused for good."""
     turns = _live_contact_turns(transcript)
     if any(_FOR_GOOD.search(_normalized(t)) for t in turns):
         return None
-    return next((t.strip()[:1200] for t in turns if _LATER.search(_normalized(t))), None)
+    return next((t.strip()[:1200] for t in _answers(transcript) if _LATER.search(_normalized(t))), None)
 
 
 def interest_quote(transcript):
@@ -261,6 +287,12 @@ def review_response(result, transcript):
         outcome = unresolved(transcript)
     if outcome in ("not_interested", "no_decision", "busy", "insufficient_conversation", "potential_follow_up"):
         later = later_quote(transcript)
+        if later and outcome == "not_interested" and quote and certainty == "clear":
+            # A clear no stays a no, unless "not right now" is that answer or clarifies it afterwards.
+            turns = [_normalized(t) for t in _live_contact_turns(transcript)]
+            at = lambda q: next((i for i, t in enumerate(turns) if _normalized(q)[:60] in t), -1)
+            if at(later) < at(quote):
+                later = None
         if later:
             outcome, quote, scope, certainty = "potential_follow_up", later, "timing", "clear"
             if out.get("sentiment") == "negative":

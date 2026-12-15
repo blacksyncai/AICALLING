@@ -454,3 +454,23 @@ def test_real_mislabels_from_nov_2026():
     sold = run("not_interested", "No, we already sold the house.", reason="already_sold",
                reason_quote="we already sold the house")
     assert sold["response_analysis"]["reason"] == "already_sold"
+
+
+def test_a_near_verbatim_quote_still_counts_as_evidence():
+    from app.services.response_review import quote_from_contact
+    t = [{"role": "assistant", "text": "Are you still thinking about selling?"},
+         {"role": "user", "text": "Yeah, uh, I'm I'm still interested in selling it, yeah."}]
+    assert quote_from_contact("I'm still interested in selling it", t)
+    assert quote_from_contact("Yeah, I'm still interested in selling it.", t)
+    assert not quote_from_contact("I want to buy a boat today", t)
+    assert not quote_from_contact("Yes.", t)
+
+
+def test_background_not_yet_is_not_a_follow_up():
+    from app.services.response_review import later_quote
+    t = [{"role": "assistant", "text": "Hi, is this Susan?"}, {"role": "user", "text": "Hello."},
+         {"role": "assistant", "text": "I'm calling about the building on Grove."},
+         {"role": "user", "text": "Jack, you're at part one. Part two? Not yet."}]
+    assert later_quote(t) is None
+    t[-2]["text"] = "Would you consider selling in the next year?"
+    assert later_quote(t)

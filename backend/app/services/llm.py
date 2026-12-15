@@ -261,6 +261,9 @@ ANALYSIS_STATUS: dict = {"ok": None, "model": None, "error": None, "at": None}
 # for the live conversation only (reviewing calls on it cost far more than the job needs).
 ANALYSIS_PRIMARY = "mistral-small-latest"
 ANALYSIS_BACKUPS = ("qwen/qwen3.8-27b",)
+# Real conversations (a live person spoke) decide the lead's next step, so they get a stronger reviewer; the many
+# voicemail / no-answer calls stay on the cheap one.
+CONVERSATION_MODELS = ("gpt-4.1", "gpt-4.1-mini", "gemini-2.5-flash")
 
 
 def _short_error(exc: Exception) -> str:
@@ -275,7 +278,7 @@ def _short_error(exc: Exception) -> str:
     return type(exc).__name__
 
 
-async def _analysis_json(prompt: str) -> dict | None:
+async def _analysis_json(prompt: str, conversation: bool = False) -> dict | None:
     """The analysis as JSON from the main model, or the first backup provider that answers."""
     from datetime import datetime, timezone
 
@@ -284,7 +287,8 @@ async def _analysis_json(prompt: str) -> dict | None:
     first_error = None
     from app.agent.models import CEREBRAS_MODELS
 
-    for model in dict.fromkeys((ANALYSIS_PRIMARY, settings.analysis_model, *ANALYSIS_BACKUPS)):
+    order = (*CONVERSATION_MODELS, ANALYSIS_PRIMARY) if conversation else (ANALYSIS_PRIMARY, settings.analysis_model)
+    for model in dict.fromkeys((*order, *ANALYSIS_BACKUPS)):
         if model in CEREBRAS_MODELS or not llm_endpoint(model)[0]:
             continue
         try:
@@ -384,6 +388,26 @@ Outcome definitions (pick the single best one):
 - completed: a live conversation happened but the contact never reacted to what the agent was calling about
   (e.g. the call dropped mid-pitch) and none of the above fits.
 
+- screened: a call-screening assistant (Google Call Screen, iPhone screening) answered — it asks the caller's
+  name or "the purpose of this call", says "if you don't mind" / "if that's okay", "please stay on the line" or "I'll
+  see if this person is available" — and the actual person never came on. Not a refusal and not declined_conversation.
+
+How to read the call (these come up constantly):
+- Judge what the contact MEANT, not only exact words. Transcripts are messy speech-to-text; read through
+  stutters, repeats and mis-heard words.
+- "Still interested in selling", "yes it's still available and I'd consider it", "if the numbers make sense I'd
+  consider it", "I'm still looking", naming their price: that's interested, even if no meeting was set.
+- They agree to talk with the team at a day/time but nothing was booked on a calendar: callback (quote it).
+  "Call me anytime" / "give me a call when you have a buyer" is callback or potential_follow_up, never not_interested.
+- A clear brush-off is not_interested even when it's rude or conditional: "waste of time", "I ain't got time for
+  you", "not interested unless you bring a buyer", "I already have an agent" (reason working_with_agent).
+- Asking who's calling, why, how they got the number, or "are you trying to list it?" is a question, not a refusal.
+  If the call ends there, it's no_decision.
+- Someone else answers live (spouse, parent, assistant) and says the owner isn't there or to call another number:
+  wrong_number if the owner can't be reached there, otherwise busy. Never voicemail: a live person spoke.
+- Ignore background speech that wasn't said to the agent (TV, kids, someone else in the room).
+- Pranks, nonsense or crude jokes with no real answer: no_decision, sentiment negative.
+
 No decision is a valid result. Never force an uncertain exchange into interested, callback or not_interested.
 Permission to hear a pitch is not product interest. A refusal of a meeting can coexist with interest in information.
 Callback requires an explicit live request or agreement to another conversation, not merely "busy" or "maybe".
@@ -418,7 +442,7 @@ Return JSON with keys:
 TRANSCRIPT:
 {text}"""
     try:
-        result = await _analysis_json(prompt)
+        result = await _analysis_json(prompt, conversation=answered)
         if result is None:
             return None
         if result.get("outcome") not in CALL_OUTCOMES:
