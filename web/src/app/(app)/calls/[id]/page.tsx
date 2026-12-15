@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Calendar, Clock, Coins, ExternalLink, Pencil, RefreshCw, Sparkles } from "lucide-react";
+import { ArrowLeft, Calendar, Clock, Coins, ExternalLink, Mail, Pencil, RefreshCw, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { use, useState } from "react";
 import useSWR from "swr";
@@ -89,6 +89,7 @@ export default function CallDetailPage({ params }: { params: Promise<{ id: strin
         {!live && (
           <div className="flex gap-2">
           <EditResult callId={id} outcome={call.outcome} summary={call.summary} onSaved={() => mutate()} />
+          {call.call_type !== "web" && <EmailLead callId={id} />}
           <RefundCredits callId={id} used={call.credits_used ?? 0} refunded={call.credits_refunded ?? 0} onDone={() => mutate()} />
           <Button
             size="sm"
@@ -204,6 +205,146 @@ const EDITABLE_OUTCOMES = [
   "no_decision", "insufficient_conversation", "busy", "not_interested", "not_qualified", "declined_conversation",
   "wrong_number", "do_not_call", "voicemail", "no_answer", "hung_up", "language_barrier", "completed",
 ];
+
+const LEAD_HEADINGS = [
+  "Callback requested", "Appointment booked", "Interested lead", "Qualified follow-up", "Potential follow-up",
+  "Call transferred", "Information requested", "Lead update",
+];
+
+type Member = { id: string; name: string; email: string };
+
+/** Platform admins only: email this call to the account's team as a lead update, with the heading and text edited. */
+function EmailLead({ callId }: { callId: string }) {
+  const { session } = useSession();
+  const toast = useToast();
+  const orgId = session?.org?.id;
+  const base = orgId ? `/api/admin/orgs/${orgId}/call-alerts` : "";
+  const [open, setOpen] = useState(false);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [users, setUsers] = useState<string[]>([]);
+  const [heading, setHeading] = useState("");
+  const [subject, setSubject] = useState("");
+  const [message, setMessage] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [password, setPassword] = useState("");
+  if (!session?.user.is_superadmin || !orgId) return null;
+
+  async function unlock() {
+    if (locked) {
+      await post("/api/admin/unlock", { password });
+      setLocked(false);
+      setPassword("");
+    }
+  }
+
+  async function start() {
+    setOpen(true);
+    setLoading(true);
+    try {
+      await unlock();
+      const prefs = await fetcher<{ user_ids: string[]; members: Member[] }>(base);
+      const chosen = prefs.user_ids.filter((u) => prefs.members.some((m) => m.id === u));
+      const to = chosen.length ? chosen : prefs.members.slice(0, 1).map((m) => m.id);
+      setMembers(prefs.members);
+      setUsers(to);
+      if (to.length) {
+        const pv = await post<{ items: { subject: string; summary: string; outcome: string; contact: string }[] }>(
+          `${base}/preview`, { call_ids: [callId], user_ids: to });
+        const it = pv.items[0];
+        setHeading(it.outcome);
+        setSubject(it.subject);
+        setMessage(it.summary);
+      }
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 423) setLocked(true);
+      else toast(e instanceof Error ? e.message : "Couldn't load the email", "error");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function send() {
+    setBusy(true);
+    try {
+      await unlock();
+      const r = await post<{ queued: number; already_notified_or_queued: number }>(`${base}/notify`, {
+        call_ids: [callId], user_ids: users, edits: { [callId]: { subject, heading, message } } });
+      toast(r.queued ? `Lead email sent to ${r.queued} ${r.queued === 1 ? "person" : "people"}` :
+        "Already sent to everyone selected", r.queued ? "success" : "error");
+      setOpen(false);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 423) {
+        setLocked(true);
+        toast("Enter the admin password to unlock this device.", "error");
+      } else toast(e instanceof Error ? e.message : "Couldn't send", "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const contactPart = subject.includes(":") ? subject.slice(subject.indexOf(":")) : "";
+  return (
+    <>
+      <Button size="sm" onClick={() => void start()}>
+        <Mail className="h-3.5 w-3.5" /> Email lead
+      </Button>
+      <Modal open={open} onClose={() => !busy && setOpen(false)} title="Email this lead to the team">
+        <div className="space-y-4">
+          {loading && !locked ? <div className="flex justify-center py-6"><Spinner /></div> : (
+            <>
+              {locked && (
+                <Field label="Admin password" hint="The admin portal isn't unlocked on this device yet.">
+                  <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+                </Field>
+              )}
+              {locked ? (
+                <div className="flex justify-end"><Button variant="primary" disabled={!password} onClick={() => void start()}>Unlock</Button></div>
+              ) : (
+                <>
+                  <fieldset>
+                    <legend className="mb-2 text-sm font-medium">Send to</legend>
+                    <div className="flex flex-wrap gap-3">
+                      {members.map((m) => (
+                        <label key={m.id} className="flex items-center gap-2 text-sm">
+                          <input type="checkbox" checked={users.includes(m.id)}
+                            onChange={() => setUsers(users.includes(m.id) ? users.filter((u) => u !== m.id) : [...users, m.id])} />
+                          {m.name} <span className="text-zinc-400">{m.email}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                  <Field label="Status" hint="The heading of the email, e.g. Callback requested.">
+                    <Input list="lead-headings" value={heading} maxLength={120} onChange={(e) => {
+                      const v = e.target.value;
+                      setHeading(v);
+                      if (contactPart) setSubject(`${v}${contactPart}`);
+                    }} />
+                    <datalist id="lead-headings">{LEAD_HEADINGS.map((h) => <option key={h} value={h} />)}</datalist>
+                  </Field>
+                  <Field label="Subject">
+                    <Input value={subject} maxLength={240} onChange={(e) => setSubject(e.target.value)} />
+                  </Field>
+                  <Field label="Message" hint="Contact, phone, agent and a link to the call are added below it.">
+                    <Textarea rows={7} value={message} maxLength={6000} onChange={(e) => setMessage(e.target.value)} />
+                  </Field>
+                  <p className="text-xs text-zinc-500">Each person gets this call once. BlackSync&apos;s internal copy goes out too.</p>
+                  <div className="flex justify-end gap-2">
+                    <Button onClick={() => setOpen(false)} disabled={busy}>Cancel</Button>
+                    <Button variant="primary" loading={busy} disabled={!users.length || !subject.trim()} onClick={() => void send()}>
+                      <Mail className="h-3.5 w-3.5" /> Send
+                    </Button>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </Modal>
+    </>
+  );
+}
 
 /** Correct a call's result by hand (sticks through re-analysis). */
 /** Platform admins only: give the account back credits this call used (shown on the call and in its credit history). */

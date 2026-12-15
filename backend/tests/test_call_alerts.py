@@ -224,3 +224,22 @@ def test_admin_can_edit_the_email_before_sending(client,setup,monkeypatch):
     assert args[1]=='Potential follow-up: home search on pause'
     assert 'Worth a check-in next month.' in args[2] and 'Potential follow-up' in args[2]
     assert 'Interested in a visit' not in args[2]
+
+
+def test_admin_can_resend_an_updated_lead_email(client,setup,monkeypatch):
+    org,owner,uid,base=setup
+    cid=add_call(org,outcome='callback')
+    sent=[]
+    async def fake(*args,**kwargs):sent.append((args,kwargs));return True
+    monkeypatch.setattr(call_alerts.email,'send_email',fake)
+    assert client.post(base+'/notify',json={'call_ids':[cid],'user_ids':[uid]}).json()['queued']==1
+    asyncio.run(call_alerts.tick())
+    body={'call_ids':[cid],'user_ids':[uid],'edits':{cid:{'subject':'Callback requested: today at 4',
+          'heading':'Callback requested','message':'Call him back today around four or five.'}}}
+    assert client.post(base+'/notify',json=body).json()['queued']==1
+    asyncio.run(call_alerts.tick())
+    mine=[x for x in sent if x[1].get('kind')=='call_alert']
+    assert len(mine)==2 and mine[1][0][1]=='Callback requested: today at 4'
+    assert mine[1][1]['idempotency_key']==mine[0][1]['idempotency_key']+'-r1'
+    # A plain repeat (no edits) still never sends twice.
+    assert client.post(base+'/notify',json={'call_ids':[cid],'user_ids':[uid]}).json()['queued']==0

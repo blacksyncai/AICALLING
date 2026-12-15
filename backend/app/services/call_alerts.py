@@ -89,13 +89,24 @@ async def enqueue(db, org_id, call_ids, user_ids, requested_by=None, automatic=F
         if not call or call.org_id != org_id or call.call_type not in ('outbound', 'inbound') or not call.ended_at:
             raise ValueError('Choose completed phone calls in this account.')
         for user_id in dict.fromkeys(user_ids):
-            if await db.scalar(select(CallAlert.id).where(CallAlert.call_id == call_id, CallAlert.user_id == user_id)):
-                continue
             edit = (edits or {}).get(str(call_id))
             message = None
             if edit:  # the admin's edited email, stored so delivery (and retries) send exactly that
                 message = {**(await payload(db, org, call, prefs, edit)), 'to': members_by_id[user_id].email,
                            'sender': settings.email_from_calls}
+            existing = (await db.execute(select(CallAlert).where(
+                CallAlert.call_id == call_id, CallAlert.user_id == user_id))).scalar_one_or_none()
+            if existing:
+                # An admin can send an updated lead email (e.g. a new status) after an earlier one finished; each
+                # resend gets its own delivery key so the email provider doesn't drop it as a duplicate.
+                if not message or existing.status in ('queued', 'sending', 'retry'):
+                    continue
+                message['resend'] = int((existing.message_payload or {}).get('resend') or 0) + 1
+                existing.message_payload, existing.status, existing.error = message, 'queued', ''
+                existing.attempts, existing.next_at, existing.sent_at = 0, now(), None
+                existing.requested_by, existing.automatic = requested_by, False
+                count += 1
+                continue
             try:
                 async with db.begin_nested():
                     db.add(CallAlert(org_id=org_id, call_id=call_id, user_id=user_id,
@@ -171,7 +182,7 @@ async def deliver(alert_id):
                 return
             try:
                 ok = await email.send_email(data['to'], data['subject'], data['html'], sender=data['sender'],
-                    kind='call_alert', idempotency_key=f'call-alert-{row.id}')
+                    kind='call_alert', idempotency_key=f'call-alert-{row.id}' + (f"-r{data['resend']}" if data.get('resend') else ''))
             except Exception:
                 ok = False
             if ok:

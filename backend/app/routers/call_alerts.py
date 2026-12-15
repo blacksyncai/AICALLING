@@ -101,7 +101,7 @@ async def history(db, org_id, page, search='', outcome=''):
     users = {str(u.id): u.full_name or u.email for u in await alerts.members(db, org_id)}
     from app.models.email_message import EmailMessage
     from app.routers.admin_emails import _track, _iso
-    keys = [f'call-alert-{n.id}' for n in notifications] + [f'call-alert-copy-{c.id}' for c, _ in rows]
+    keys = [_key(n) for n in notifications] + [f'call-alert-copy-{c.id}' for c, _ in rows]
     messages = (await db.scalars(select(EmailMessage).where(EmailMessage.notification_key.in_(keys))
                                .order_by(EmailMessage.sent_at))).all() if keys else []
     by_key = {m.notification_key: m for m in messages}
@@ -125,8 +125,13 @@ async def history(db, org_id, page, search='', outcome=''):
                     'error': n.error, 'automatic': n.automatic, 'attempts': n.attempts,
                     'created_at': _iso(n.created_at), 'sent_at': _iso(n.sent_at),
                     'recipient': (n.message_payload or {}).get('to'), 'sender': (n.message_payload or {}).get('sender'),
-                    'delivery': delivery(f'call-alert-{n.id}')} for n in notifications if n.call_id == c.id]}
+                    'delivery': delivery(_key(n))} for n in notifications if n.call_id == c.id]}
         for c, name in rows]}
+
+
+def _key(n):
+    resend = (n.message_payload or {}).get('resend')
+    return f'call-alert-{n.id}' + (f'-r{resend}' if resend else '')
 
 
 async def preview(db, org_id, body):
