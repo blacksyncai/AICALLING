@@ -1873,7 +1873,9 @@ class HighLevel(Provider):
     description = "Upsert contacts, add call notes, import contacts and auto-call new ones in a sub-account."
     auth_fields = [
         AuthField("api_key", "Private integration token", placeholder="pit-…",
-                  help="Sub-account → Settings → Private Integrations. Scopes: contacts read/write, locations read."),
+                  help="Sub-account → Settings → Private Integrations. Scopes: contacts read/write, locations read, "
+                       "conversations read, conversation messages read, opportunities read/write (Radar reads calls, "
+                       "texts and pipeline stages from these)."),
         AuthField("location_id", "Location (sub-account) ID", secret=False, help="Settings → Business Profile → Location ID."),
     ]
     nango_providers = ("highlevel", "highlevel-white-label")
@@ -1974,14 +1976,143 @@ class HighLevel(Provider):
                     continue
                 dnd = bool(p.get("dnd")) or str(((p.get("dndSettings") or {}).get("Call") or {}).get("status", "")).lower() == "active"
                 name = p.get("contactName") or " ".join(x for x in (p.get("firstName"), p.get("lastName")) if x)
+                extra = {k: v for k, v in {"source": p.get("source") or "",
+                                            "last_activity_at": _parse_time(p.get("lastActivity"))}.items() if v}
                 out.append(Contact(name or "", p["phone"], p.get("email") or "", p.get("companyName") or "", str(p["id"]),
-                                   created, tags=tags, dnc=dnd or bool(_DNC_TAGS & {t.lower() for t in tags})))
+                                   created, tags=tags, dnc=dnd or bool(_DNC_TAGS & {t.lower() for t in tags}),
+                                   stage="Customer" if p.get("type") == "customer" else "", extra=extra))
             meta = page.get("meta") or {}
             if len(rows) < 100 or not meta.get("startAfterId"):
                 break
             params = {**params, "startAfterId": meta["startAfterId"], "startAfter": meta.get("startAfter")}
         return out[:limit]
 
+
+    async def contact_history(self, http, config, signals, state: dict) -> None:
+        """Radar: calls, texts and emails from HighLevel Conversations, and pipeline stages from Opportunities."""
+        if not signals:
+            return
+        loc = self._loc(config)
+        by_id = {s.external_id: s for s in signals}
+        warnings = state.setdefault("warnings", [])
+
+        # Pipeline stage per contact (one paged listing for the whole location).
+        try:
+            names = {st["id"]: st["label"] for p in await self.pipelines(http, config) for st in p["stages"]}
+            page, params = 0, {"location_id": loc, "limit": 100}
+            while page < 30:
+                res = await http.request("GET", "/opportunities/search", params=params)
+                page += 1
+                rows = res.get("opportunities") or []
+                for o in rows:
+                    sig = by_id.get(str(o.get("contactId") or (o.get("contact") or {}).get("id") or ""))
+                    if sig:
+                        _ghl_apply_opportunity(sig, o, names)
+                meta = res.get("meta") or {}
+                if len(rows) < 100 or not (meta.get("startAfterId") or meta.get("nextPage")):
+                    break
+                params = {**params, "startAfterId": meta.get("startAfterId"), "startAfter": meta.get("startAfter"),
+                          "page": meta.get("nextPage") or page + 1}
+        except CrmError as exc:
+            warnings.append(f"Couldn't read GoHighLevel opportunities ({exc.status or exc}). "
+                            "Reconnect with opportunities read access to see pipeline stages.")
+
+        # Which conversations belong to the scanned contacts (newest first, paged).
+        convs: dict[str, list[str]] = {}
+        try:
+            params, pages, done = {"locationId": loc, "limit": 100, "sort": "desc", "sortBy": "last_message_date"}, 0, False
+            while pages < 40 and not done:
+                res = await http.request("GET", "/conversations/search", params=params)
+                pages += 1
+                rows = res.get("conversations") or []
+                for c in rows:
+                    cid, contact = str(c.get("id") or ""), str(c.get("contactId") or "")
+                    if cid and contact in by_id:
+                        convs.setdefault(contact, []).append(cid)
+                last = rows[-1].get("lastMessageDate") if rows else None
+                done = len(rows) < 100 or not last or len(convs) >= len(by_id)
+                params = {**params, "startAfterDate": last}
+        except CrmError as exc:
+            warnings.append(f"Couldn't read GoHighLevel conversations ({exc.status or exc}). Reconnect with "
+                            "conversations and conversation messages read access to see who was called or texted.")
+            return
+        sem = asyncio.Semaphore(8)
+
+        async def one(sig, ids):
+            for cid in ids[:3]:
+                async with sem:
+                    try:
+                        res = await http.request("GET", f"/conversations/{cid}/messages", params={"limit": 100})
+                    except CrmError:
+                        continue
+                box = res.get("messages") if isinstance(res, dict) else None
+                rows = box.get("messages") if isinstance(box, dict) else box if isinstance(box, list) else []
+                _ghl_apply_messages(sig, [m for m in rows or [] if isinstance(m, dict)])
+
+        await asyncio.gather(*(one(by_id[c], ids) for c, ids in convs.items()))
+        for sig in signals:
+            sig.calls_known = True  # every scanned contact's conversations were looked up: none means no calls
+
+
+_GHL_CONNECTED = {"completed", "answered", "in-progress", "connected"}
+
+
+def _ghl_apply_opportunity(sig, o: dict, names: dict) -> None:
+    status = str(o.get("status") or "").lower()
+    stage = names.get(o.get("pipelineStageId"), "") or str(o.get("pipelineStageId") or "")
+    changed = _parse_time(o.get("lastStageChangeAt") or o.get("lastStatusChangeAt") or o.get("updatedAt"))
+    if status == "won":
+        won = _parse_time(o.get("lastStatusChangeAt") or o.get("updatedAt"))
+        if won and (not sig.won_at or won > sig.won_at):
+            sig.won_at = won
+        return
+    if status in ("lost", "abandoned"):
+        if not sig.deal_open:
+            sig.status = "Lost"
+        return
+    if status == "open" and (not sig.deal_updated_at or (changed and changed > sig.deal_updated_at)):
+        sig.deal_open, sig.deal_stage, sig.deal_updated_at = True, stage, changed
+        if sig.status == "Lost":
+            sig.status = ""
+
+
+def _ghl_apply_messages(sig, rows: list[dict]) -> None:
+    """Fold one HighLevel conversation's messages into Radar signals."""
+    for m in rows:
+        when = _parse_time(m.get("dateAdded") or m.get("dateUpdated"))
+        if not when:
+            continue
+        kind = str(m.get("messageType") or m.get("type") or "").upper()
+        if "ACTIVITY" in kind or "NOTE" in kind:
+            continue  # pipeline/appointment activity lines and internal notes, not contact with the person
+        inbound = str(m.get("direction") or "").lower() == "inbound"
+        sig.last_activity_at = max(filter(None, (sig.last_activity_at, when)))
+        if "CALL" in kind or kind == "1":
+            call = (m.get("meta") or {}).get("call") or {}
+            result = str(call.get("status") or m.get("status") or "").lower()
+            try:
+                seconds = int(float(call.get("duration") or 0))
+            except (TypeError, ValueError):
+                seconds = 0
+            connected = result in _GHL_CONNECTED and seconds >= 20 or seconds >= 45
+            if inbound:
+                # Calling in counts even when nobody picked up: they were trying to reach you.
+                if not sig.last_inbound_at or when > sig.last_inbound_at:
+                    sig.last_inbound_at, sig.inbound_kind = when, "Called in" if connected else "Called in (missed)"
+            else:
+                sig.calls += 1
+                if not sig.last_call_at or when > sig.last_call_at:
+                    sig.last_call_at = when
+                    sig.last_call_result = {"no-answer": "no answer", "voicemail": "voicemail", "busy": "busy",
+                                            "failed": "failed", "canceled": "no answer"}.get(result, "" if connected else result)
+            if connected:
+                sig.connected_calls += 1
+                sig.contacted = True
+        elif inbound and any(w in kind for w in ("SMS", "EMAIL", "WHATSAPP", "FB", "IG", "GMB", "LIVE_CHAT", "WEBCHAT")):
+            if not sig.last_inbound_at or when > sig.last_inbound_at:
+                sig.last_inbound_at = when
+                sig.inbound_kind = "Emailed" if "EMAIL" in kind else "Texted back" if "SMS" in kind else "Messaged"
+            sig.contacted = True
 
 # ── Attio ─────────────────────────────────────────────────────────────────────
 

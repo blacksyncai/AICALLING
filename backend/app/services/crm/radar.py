@@ -7,7 +7,7 @@ plays, most urgent first, so every person lands in exactly one play with a reaso
 
   hot          they reached out (email/text/form/inbound call) in the last 7 days, no call since
   never_called in the CRM 1+ day, never called
-  unreached    called 1–5 times, never reached, last try 3+ days ago
+  unreached    called, never reached, last try 3+ days ago
   went_cold    had a real conversation, nothing for 30+ days, deal still open
   stuck        open deal hasn't moved in 21+ days
   past_client  won 6+ months ago (check-in / referrals)
@@ -26,7 +26,7 @@ PLAYS = [
      "suggest": "Call within the hour — they're expecting it."},
     {"key": "never_called", "title": "Haven't been contacted", "why": "In your CRM for a day or more and nobody has called or reached out.",
      "suggest": "Fast first touch: introduce yourself and qualify."},
-    {"key": "unreached", "title": "Tried, never reached", "why": "Called 1–5 times, never got them on the phone.",
+    {"key": "unreached", "title": "Tried, never reached", "why": "Called before, never got them on the phone.",
      "suggest": "Try again at a different time of day; leave a voicemail on the last try."},
     {"key": "went_cold", "title": "Went cold", "why": "Had a real conversation, then nothing for 30+ days.",
      "suggest": "Reference the last conversation and ask what changed."},
@@ -96,7 +96,7 @@ def classify(s: Signals, now: dt.datetime) -> tuple[str, str] | None:
     if never and s.created_at is None and s.extra.get("age_unknown"):
         # The CRM keeps no "added" date and the contact has no history at all (e.g. Cloze).
         return "never_called", "No calls, texts or emails on record"
-    if 1 <= s.calls <= 5 and s.connected_calls == 0 and s.last_call_at and _days(s.last_call_at, now) >= 3:
+    if s.calls >= 1 and s.connected_calls == 0 and s.last_call_at and _days(s.last_call_at, now) >= 3:
         res = f" ({s.last_call_result})" if s.last_call_result else ""
         return "unreached", f"{s.calls} call{'s' if s.calls > 1 else ''}, never reached · last try {_when(s.last_call_at)}{res}"
     if s.connected_calls and last_touch and _days(last_touch, now) >= 30 and (s.deal_open or not s.won_at):
