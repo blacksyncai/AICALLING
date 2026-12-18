@@ -1520,7 +1520,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             model="nova-3", language=stt_language(language),
             api_key=settings.deepgram_api_key,
         ),
-        llm=openai.LLM(**llm_kwargs),
+        llm=_live_llm(model, llm_kwargs),
         tts=expression_tts(tuning.get("emotion")),
         vad=_job_vad(ctx),
         turn_handling={
@@ -2427,6 +2427,26 @@ async def _run_inbound(ctx: JobContext) -> None:
         return
     log.info("inbound_call", to=to_number, room=ctx.room.name, agent=(routed.get("agent") or {}).get("name"))
     await _run_configurable(ctx, routed)
+
+
+def _live_llm(model: str, llm_kwargs: dict):
+    """The conversation model, with a backup on another provider. With no backup, a provider outage or quota error
+    left the agent mute after its opening line: people said "Yes." and heard "Hello? Can you hear me okay?" over
+    and over (Dec 18, every Cerebras agent)."""
+    from livekit.agents.llm import FallbackAdapter
+
+    from app.agent.models import llm_endpoint
+
+    primary = openai.LLM(**llm_kwargs)
+    for backup_model in ("gpt-4.1-mini", "mistral-small-latest"):
+        if backup_model == model:
+            continue
+        key, base_url, _ = llm_endpoint(backup_model)
+        if key and base_url != llm_kwargs.get("base_url"):
+            backup = openai.LLM(model=backup_model, api_key=key, base_url=base_url,
+                                temperature=llm_kwargs.get("temperature", 0.5))
+            return FallbackAdapter([primary, backup], attempt_timeout=4.0, max_retry_per_llm=0)
+    return primary
 
 
 def _amd_llm():
