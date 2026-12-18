@@ -517,3 +517,12 @@ def test_earliest_convenience_greeting_is_voicemail_not_callback():
     ]
     assert reconcile_outcome("callback", transcript) == "voicemail"
     assert not promise_only("Can you call me back at your earliest convenience?")
+
+
+def test_screener_intro_keeps_who_and_why_without_questions():
+    from app.agent.runtime import screener_intro
+
+    assert screener_intro("Hi! How are you doing today? This is Maya, an AI assistant for Steve at Starlink Realty. "
+                          "I'm calling about your property for sale. I was just wondering if it's still available?") == \
+        "This is Maya, an AI assistant for Steve at Starlink Realty. I'm calling about your property for sale."
+    assert screener_intro("Hey, this is {{name}}, right?") == ""  # nothing honest to say: the default line is used

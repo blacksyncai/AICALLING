@@ -1194,6 +1194,19 @@ def screener_line(language: str | None, name: str = "") -> str:
     return named.format(name=name) if name else plain
 
 
+_SMALLTALK_Q = re.compile(r"^(?:hi|hello|hey)?[,!.\s]*(?:how are you(?: doing)?(?: today)?|how's (?:it going|your day))\?$", re.I)
+
+
+def screener_intro(opening: str) -> str:
+    """An honest answer to a call screener's "who's calling and why?", built from the agent's own opening:
+    its statements (who, for whom, why) without the questions meant for the person ("Is it still available?").
+    Dec 17 (Starlink): "Hey Michael, it's just..." told the screener nothing, so nobody picked up."""
+    parts = re.split(r"(?<=[.!?])\s+", " ".join((opening or "").split()))
+    keep = [x for x in parts if x and not x.endswith("?") and not _SMALLTALK_Q.match(x)
+            and x.lower().strip("!,. ") not in ("hi", "hello", "hey")]
+    return " ".join(keep).strip()
+
+
 # The other side's first words being only a promise to call US back ("And I'll call you back.", "We'll return your
 # call shortly, thank you") is the tail of a mailbox greeting: speech-to-text often catches only its last words. A
 # live person who wants a call asks for one ("call me tomorrow"); one who says it at the end of a talk isn't affected

@@ -1777,9 +1777,13 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
         first = (variables.get("first_name") or "").strip() or \
             (variables.get("name") or variables.get("full_name") or "").strip().split(" ")[0]
         try:
-            from app.agent.runtime import screener_line
+            from app.agent.runtime import screener_intro, screener_line
 
-            session.say(screener_line(language, first if first and first.lower() != "there" else ""),
+            # "introduce": say who is calling and why (the agent's opening without its questions), so the person
+            # reading the screener sees a real reason to pick up.
+            intro = screener_intro(render_vars(cfg.get("first_message", ""), variables)) \
+                if screen_action == "introduce" else ""
+            session.say(intro or screener_line(language, first if first and first.lower() != "there" else ""),
                         allow_interruptions=False)
         except Exception as exc:
             log.warning("screener_reply_failed", error=str(exc)[:200])
@@ -1844,7 +1848,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                 screen["seen"] = True
                 vm["heard"] = ""  # a screener that then sends us to voicemail is still caught below
                 log.info("screener_match", room=ctx.room.name, phrase=hit, action=screen_action)
-                screen["holding"] = screen_action == "answer"  # before its turn completes, so we don't reply to it
+                screen["holding"] = screen_action in ("answer", "introduce")  # before its turn completes, so we don't reply to it
                 asyncio.create_task(_answer_screener())
                 return
             from app.agent.runtime import screener_hold_start

@@ -539,6 +539,12 @@ pass only keys to change (they merge with saved tuning). list_voices lists deliv
        "voice_id": STR, "transfer_number": {"type": "string", "description": "\"\" removes it."},
        "voicemail_action": {"type": "string", "enum": ["hang_up", "leave_message", "ignore"]},
        "voicemail_message": STR,
+       "enable_booking": {"type": "boolean", "description": "Book meetings on the agent's connected calendar "
+                                                           "(it needs a calendar saved on the agent)."},
+       "screener_action": {"type": "string", "enum": ["answer", "introduce", "hang_up"],
+                           "description": "When a call screener answers: answer (a short \"Hey Sam, it's "
+                                          "just...\"), introduce (who is calling and why, from the opening line) "
+                                          "or hang_up."},
        "max_duration_seconds": {"type": "integer", "minimum": 30, "maximum": 3600}},
       ["agent_id"], read_only=False, idempotent=True)
 async def update_agent(s: Session, args: dict) -> dict:

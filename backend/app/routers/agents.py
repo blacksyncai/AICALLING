@@ -108,7 +108,7 @@ class AgentUpdate(BaseModel):
     transfer_number: str | None = None
     voicemail_action: str | None = Field(default=None, pattern="^(hang_up|leave_message|ignore)$")
     voicemail_message: str | None = Field(default=None, max_length=1000)
-    screener_action: str | None = Field(default=None, pattern="^(answer|hang_up)$")
+    screener_action: str | None = Field(default=None, pattern="^(answer|introduce|hang_up)$")
     transfer_mode: str | None = Field(default=None, pattern="^(cold|warm)$")
     transfer_handoff: str | None = Field(default=None, max_length=1000)
     transfer_ring_seconds: int | None = Field(default=None, ge=10, le=45)
