@@ -2118,7 +2118,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                 if kind == "user" and state == "speaking":
                     silence["checked_in"] = False
             if kind == "agent" and state in ("speaking", "thinking"):
-                owed.update(text="", nudged=False)  # the agent is answering
+                owed.update(text="", nudged=0)  # the agent is answering
             if kind == "agent" and prev == "speaking" and state == "listening" and held["text"]:
                 asyncio.create_task(_answer_held(_time.monotonic()))
         return _on
@@ -2154,7 +2154,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     # What the contact last said that the agent hasn't answered yet. If a turn never gets its reply (the turn
     # detector holds it, a reply is dropped), the quiet timer used to say "Hello? Can you hear me okay?" to
     # someone who had just spoken (a Mandarin caller heard it five times running).
-    owed: dict = {"text": "", "at": 0.0, "nudged": False}
+    owed: dict = {"text": "", "at": 0.0, "nudged": 0}
 
     def _heard(ev) -> None:
         if (getattr(ev, "transcript", "") or "").strip():
@@ -2165,7 +2165,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                 held.update(text=(held["text"] + " " + text).strip(), at=_time.monotonic())
             return  # said over the agent: a backchannel or an interruption, which the session handles itself
         if getattr(ev, "is_final", False) and (getattr(ev, "transcript", "") or "").strip():
-            owed.update(text=ev.transcript.strip(), at=_time.monotonic(), nudged=False)
+            owed.update(text=ev.transcript.strip(), at=_time.monotonic(), nudged=0)
 
     CHECK_IN_AFTER, HANG_UP_AFTER = 7.0, 8.0  # quiet seconds: check in once, then hang up
     # A pickup where the line never says a word. Line noise keeps the voice detector "hearing" something, which
@@ -2173,6 +2173,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     # Judged on words instead: check in once at 8 s after pickup, hang up at 15 s.
     SILENT_PICKUP_CHECK_IN, SILENT_PICKUP_HANG_UP = 8.0, 15.0
     OWED_REPLY_AFTER = 3.5  # the contact spoke and the agent has said nothing back for this long
+    OWED_GIVE_UP = 15.0  # still no reply after two retries: fall back to the normal check-in and hang-up
     from app.agent.runtime import check_in_line
 
     def _contact_said_anything() -> bool:
@@ -2225,10 +2226,11 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             if not quiet:
                 continue
             idle = _time.monotonic() - silence["since"]
-            if (owed["text"] and not owed["nudged"] and not opening.get("pending")
-                    and _time.monotonic() - owed["at"] > OWED_REPLY_AFTER):
+            owed_for = _time.monotonic() - owed["at"] if owed["text"] else 0.0
+            if (owed["text"] and owed["nudged"] < 2 and not opening.get("pending")
+                    and owed_for > OWED_REPLY_AFTER * (owed["nudged"] + 1)):
                 # They spoke and got nothing back: answer them, don't ask whether they can hear us.
-                owed["nudged"] = True
+                owed["nudged"] += 1
                 silence["since"] = _time.monotonic()
                 log.info("owed_reply", room=ctx.room.name, waited=round(_time.monotonic() - owed["at"], 1))
                 try:
@@ -2237,6 +2239,10 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                         "in the language of the call."))
                 except Exception as exc:
                     log.warning("owed_reply_failed", error=str(exc)[:120])
+                continue
+            if owed["text"] and owed_for < OWED_GIVE_UP:
+                # The contact spoke last. "Hello? Can you hear me okay?" right after their "Yes." ignores them
+                # (Dec 18: John Wicker, Lee Schwartz): it's only for when the agent spoke last and got silence.
                 continue
             if not silence["checked_in"] and idle > CHECK_IN_AFTER:
                 silence["checked_in"] = True
