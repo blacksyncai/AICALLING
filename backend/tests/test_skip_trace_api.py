@@ -85,3 +85,47 @@ def test_admin_tool_creates_a_working_key(client, make_client, provider):
     assert out["key"].startswith("bsk_") and out["account"] == "Keyless Co"
     r = make_client().post("/api/v1/skip-trace", headers={"Authorization": f"Bearer {out['key']}"}, json=_addr(9))
     assert r.status_code == 200 and r.json()["found"] is True
+
+
+def test_admin_moves_api_keys_and_copies_crm_to_new_account(client, make_client, provider):
+    import asyncio
+
+    from app.connector.admin_tools import ADMIN_TOOLS
+    from app.connector.tools import Session
+    from app.database import AsyncSessionLocal
+    from app.models.account import User
+    from app.models.crm import CrmConnection
+    from sqlalchemy import select
+
+    old, _ = _account(client, make_client, name="Old Co", credits=2)
+    new, _ = _account(client, make_client, name="New Co", credits=2)
+
+    async def run(args):
+        async with AsyncSessionLocal() as db:
+            admin = (await db.execute(select(User).limit(1))).scalar_one()
+            s = Session(db=db, user=admin, ctx=None)
+            if args is None:
+                key = await ADMIN_TOOLS["admin_create_api_key"].handler(s, {"account_id": old["id"], "name": "n8n"})
+                import uuid
+                db.add(CrmConnection(id=uuid.uuid4(), org_id=uuid.UUID(old["id"]), provider="followupboss",
+                                     secret_enc="enc", account_label="Fred", settings={"log_calls": True,
+                                     "activity_agent_id": "x", "auto_imports": [{"campaign_id": "y"}]}))
+                await db.commit()
+                return key
+            return await ADMIN_TOOLS["admin_move_connections"].handler(s, args)
+
+    key = asyncio.run(run(None))["key"]
+    args = {"from_account_id": old["id"], "to_account_id": new["id"]}
+    preview = asyncio.run(run(args))
+    assert preview["needs_confirmation"] and preview["crms_to_copy"][0]["dropped_settings"] == ["activity_agent_id", "auto_imports"]
+    done = asyncio.run(run({**args, "confirmed": True}))
+    assert done["done"] and done["api_keys_to_move"][0]["name"] == "n8n"
+
+    async def check():
+        async with AsyncSessionLocal() as db:
+            import uuid
+            rows = (await db.execute(select(CrmConnection).where(CrmConnection.org_id == uuid.UUID(new["id"])))).scalars().all()
+            return [(r.provider, r.secret_enc, r.settings) for r in rows]
+    assert asyncio.run(check()) == [("followupboss", "enc", {"log_calls": True})]
+    r = make_client().post("/api/v1/skip-trace", headers={"Authorization": f"Bearer {key}"}, json=_addr(9))
+    assert r.status_code == 200  # same key, now billed to New Co

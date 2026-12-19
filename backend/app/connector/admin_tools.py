@@ -421,3 +421,66 @@ async def admin_send_email(s: Session, args: dict) -> dict:
     structlog.get_logger(__name__).info("admin_email_sent", to_domain=to.split("@")[-1],
                                         by=getattr(s.user, "email", None))
     return {"sent": True, "from": sender, "to": to, "subject": subject}
+
+
+_OLD_ACCOUNT_REFS = ("speed_to_lead_agent_id", "speed_to_lead_since", "activity_agent_id", "auto_imports")
+
+
+@admin_tool("admin_move_connections", "Move CRM connections and API keys to another account",
+            """For a customer who moved to a new BlackSync account. CRM connections are copied to the new account with
+the same saved key (nothing to re-enter); the old account keeps its copy until you disconnect it there. Settings
+that point at the old account's agents or campaigns (speed-to-lead agent, activity agent, auto-imports) are left
+off the copy. BlackSync API keys (bsk_…, e.g. the skip-trace API) are moved: the same key keeps working and now
+acts in the new account. Without confirmed=true it only shows what would change.""",
+            {"from_account_id": {**ACCOUNT_ID, "description": "The old account."},
+             "to_account_id": {**ACCOUNT_ID, "description": "The new account."},
+             "crms": {"type": "array", "items": {"type": "string"},
+                      "description": "Providers to copy, e.g. [\"followupboss\"] (default: all)."},
+             "api_keys": {"type": "boolean", "description": "Move the old account's active API keys (default true)."},
+             "confirmed": {"type": "boolean"}},
+            ["from_account_id", "to_account_id"], read_only=False, destructive=True)
+async def admin_move_connections(s: Session, args: dict) -> dict:
+    from datetime import datetime, timezone
+
+    from app.models.account import ApiKey
+    from app.models.billing import BillingAudit
+    from app.models.crm import CrmConnection
+
+    source, target = await _org(s, args, "from_account_id"), await _org(s, args, "to_account_id")
+    if source.id == target.id:
+        raise ToolError("Those are the same account.")
+    wanted = {str(p).strip().lower() for p in (args.get("crms") or []) if str(p).strip()}
+    conns = [c for c in (await s.db.execute(select(CrmConnection).where(CrmConnection.org_id == source.id))).scalars()
+             if not wanted or c.provider in wanted]
+    have = {c.provider for c in (await s.db.execute(
+        select(CrmConnection).where(CrmConnection.org_id == target.id))).scalars()}
+    keys = [] if args.get("api_keys") is False else list((await s.db.execute(
+        select(ApiKey).where(ApiKey.org_id == source.id, ApiKey.revoked_at.is_(None)))).scalars())
+    plan = {"from_account": source.name, "to_account": target.name,
+            "crms_to_copy": [{"crm": c.provider, "connected_as": c.account_label,
+                              "dropped_settings": sorted(k for k in (c.settings or {}) if k in _OLD_ACCOUNT_REFS)}
+                             for c in conns if c.provider not in have],
+            "crms_already_on_new_account": sorted(c.provider for c in conns if c.provider in have),
+            "api_keys_to_move": [{"name": k.name, "prefix": k.prefix} for k in keys]}
+    if not plan["crms_to_copy"] and not keys:
+        raise ToolError(f"Nothing to move: {source.name} has no CRM connections or active API keys "
+                        f"that {target.name} doesn't already have.")
+    if not args.get("confirmed"):
+        return {"needs_confirmation": True, **plan, "note": "Confirm with the user, then repeat with confirmed=true."}
+    for c in conns:
+        if c.provider in have:
+            continue
+        s.db.add(CrmConnection(
+            id=uuid.uuid4(), org_id=target.id, provider=c.provider, method=c.method, secret_enc=c.secret_enc,
+            config=dict(c.config or {}), account_label=c.account_label, status="connected",
+            settings={k: v for k, v in (c.settings or {}).items() if k not in _OLD_ACCOUNT_REFS},
+            created_at=datetime.now(timezone.utc)))
+    for k in keys:
+        k.org_id = target.id
+    s.db.add(BillingAudit(admin_id=s.user.id, org_id=target.id, target="connections", previous=source.name[:64],
+                          adjustment="moved", new=target.name[:64],
+                          reason=(f"CRMs copied: {', '.join(x['crm'] for x in plan['crms_to_copy']) or 'none'}; "
+                                  f"API keys moved: {len(keys)}")[:500]))
+    await s.db.commit()
+    return {**plan, "done": True,
+            "next_step": "The old account still has its CRM copy: disconnect it there if it should stop syncing."}
