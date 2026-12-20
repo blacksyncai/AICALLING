@@ -456,8 +456,9 @@ def _pending_call(history: list[dict]) -> dict | None:
 
 @router.get("/config")
 async def config(ctx: CtxDep):
+    # scope: chats are kept per account and per person, so an admin viewing a client never sees other accounts' chats.
     return {"model": "BlackSync Flash", "name": "Sparky", "user": (ctx.user.full_name or "").split(" ")[0] or None,
-            "org": ctx.org.name}
+            "org": ctx.org.name, "scope": f"{ctx.org.id}:{ctx.user.id}", "viewing_as_admin": ctx.role == "superadmin"}
 
 
 @router.post("/chat")

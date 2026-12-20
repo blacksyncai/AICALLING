@@ -134,3 +134,8 @@ def test_sparky_number_purchase_needing_payment_links_to_the_numbers_page(client
     result = _last_tool(out["messages"])
     assert result["buy_url"] == "/phone-numbers?area=737&number=%2B17373657666#get-number"
     assert "checkout_url" not in result
+
+
+def test_sparky_chats_are_scoped_to_account_and_person(client):
+    cfg = client.get("/api/sparky/config").json()
+    assert cfg["scope"].count(":") == 1 and cfg["org"]

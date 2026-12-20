@@ -20,7 +20,9 @@ type Reply = { messages: Msg[]; steps: Step[]; pending: Pending | null; ran?: St
 type FileIn = { name: string; text: string };
 type Chat = { id: string; title: string; messages: Msg[]; pending: Pending | null; activity: Record<number, Step[]>; updated: number };
 
-const STORE = "sparky-chats-v1";
+// Chats are kept per account and per person, so switching accounts (or an admin viewing a client) never
+// shows another account's conversations.
+const storeKey = (scope: string) => `sparky-chats-v2:${scope}`;
 const MAX_FILE = 5 * 1024 * 1024;
 
 const BLOCKS = [
@@ -41,18 +43,20 @@ const QUICK = [
   "How many credits do I have left?",
 ];
 
-function load(): Chat[] {
+function load(scope: string): Chat[] {
   try {
-    const raw = localStorage.getItem(STORE);
+    localStorage.removeItem("sparky-chats-v1"); // the old browser-wide list mixed accounts together
+    const raw = localStorage.getItem(storeKey(scope));
     return raw ? (JSON.parse(raw) as Chat[]) : [];
   } catch {
     return [];
   }
 }
 
-function save(chats: Chat[]) {
+function save(scope: string | null, chats: Chat[]) {
+  if (!scope) return;
   try {
-    localStorage.setItem(STORE, JSON.stringify(chats.slice(0, 25)));
+    localStorage.setItem(storeKey(scope), JSON.stringify(chats.slice(0, 25)));
   } catch {
     /* storage full or blocked: chats just aren't remembered */
   }
@@ -128,7 +132,8 @@ function LinkOut({ href, label }: { href: string; label?: string }) {
 }
 
 export function Sparky() {
-  const { data: cfg } = useSWR<{ model: string; user: string | null; org: string }>("/api/sparky/config", fetcher);
+  const { data: cfg } = useSWR<{ model: string; user: string | null; org: string; scope: string; viewing_as_admin: boolean }>("/api/sparky/config", fetcher);
+  const scope = cfg?.scope ?? null;
   const [chats, setChats] = useState<Chat[]>([]);
   const [chatId, setChatId] = useState<string | null>(null);
   const [input, setInput] = useState("");
@@ -141,7 +146,11 @@ export function Sparky() {
   const endRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => setChats(load()), []);
+  useEffect(() => {
+    if (!scope) return;
+    setChats(load(scope));
+    setChatId(null);
+  }, [scope]);
   const chat = chats.find((c) => c.id === chatId) ?? null;
   const visible = (chat?.messages ?? []).filter((m, i) => m.role !== "tool" && ((m.content || "").trim() || chat?.activity[i + 1]));
 
@@ -152,7 +161,7 @@ export function Sparky() {
   const upsert = (c: Chat) =>
     setChats((prev) => {
       const next = [c, ...prev.filter((x) => x.id !== c.id)];
-      save(next);
+      save(scope, next);
       return next;
     });
 
@@ -239,7 +248,7 @@ export function Sparky() {
   }
 
   function remove(id: string) {
-    setChats((prev) => { const next = prev.filter((c) => c.id !== id); save(next); return next; });
+    setChats((prev) => { const next = prev.filter((c) => c.id !== id); save(scope, next); return next; });
     if (id === chatId) newChat();
   }
 
@@ -360,6 +369,12 @@ export function Sparky() {
               <motion.div animate={{ y: [0, -4, 0] }} transition={{ duration: 2.4, repeat: Infinity, ease: "easeInOut" }}>
                 <Pixel art={SPARKY} size={64} title="Sparky" />
               </motion.div>
+              {cfg?.org && (
+                <span className={cn("mt-4 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium",
+                  cfg.viewing_as_admin ? "bg-amber-100 text-amber-800" : "bg-white/80 text-zinc-600 ring-1 ring-zinc-200")}>
+                  {cfg.viewing_as_admin ? `Viewing ${cfg.org} as admin` : `Working in ${cfg.org}`}
+                </span>
+              )}
               <h1 className="mt-4 font-display text-3xl font-semibold tracking-tight text-zinc-900 sm:text-4xl">
                 {greeting()}{name ? `, ${name}` : ""}. <span className="text-brand-600">Let&apos;s fill your calendar.</span>
               </h1>
