@@ -589,6 +589,12 @@ class BillingSettingsIn(BaseModel):
     clear_lookup_price: bool = False
     lookup_charge_policy: str | None = Field(default=None, pattern="^(match|completed)$")
     lookup_free_daily: int | None = Field(default=None, ge=0, le=1000)
+    prospect_profile_cents: int | None = Field(default=None, ge=0, le=10_000)
+    prospect_email_cents: int | None = Field(default=None, ge=0, le=10_000)
+    prospect_phone_cents: int | None = Field(default=None, ge=0, le=10_000)
+    prospect_free_contacts: int | None = Field(default=None, ge=0, le=1000)
+    prospect_max_per_run: int | None = Field(default=None, ge=1, le=1000)
+    prospect_monthly_cap_cents: int | None = Field(default=None, ge=0, le=10_000_000)
     model_credit_rates: dict[str, float] | None = None
     premium_voice_surcharge: float | None = Field(default=None, ge=0, le=10)
     included_phone_numbers: int | None = Field(default=None, ge=0, le=100)
@@ -1015,6 +1021,57 @@ async def stripe_connection(_: AdminDep):
         "webhook_url": purchases.app_url("/api/billing/webhook"),
         "can_store": secret_store.available(),
     }
+
+
+@admin_router.get("/billing/treg")
+async def treg_connection(_: AdminDep):
+    """Prospector's data key (Treg): where it comes from, without showing it."""
+    from app.services import prospector, secret_store
+
+    key = prospector.api_key()
+    return {"connected": bool(key), "source": "environment" if settings.treg_api_key else ("portal" if key else None),
+            "key_hint": _mask(key), "can_store": secret_store.available()}
+
+
+class TregKeyIn(BaseModel):
+    api_key: str = Field(min_length=10, max_length=300)
+
+
+@admin_router.post("/billing/treg")
+async def connect_treg(body: TregKeyIn, admin: AdminDep, db: DbDep):
+    """Check the key with Treg (its balance), then store it encrypted."""
+    import httpx
+
+    from app.services import secret_store
+
+    key = body.api_key.strip()
+    if settings.treg_api_key:
+        raise HTTPException(status_code=409, detail="The key is set by the TREG_API_KEY environment variable — change it there.")
+    if not secret_store.available():
+        raise HTTPException(status_code=503, detail="Secure storage isn't set up on the server (SECRETS_ENCRYPTION_KEY).")
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            r = await client.get("https://treg.to/billing", headers={"X-Treg-Token": key})
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Treg didn't answer. Try again in a minute.")
+    if r.status_code != 200:
+        raise HTTPException(status_code=400, detail="Treg rejected that key. Copy it again from treg.to.")
+    await secret_store.put(db, "treg_api_key", key)
+    db.add(BillingAudit(admin_id=admin.id, target="pricing", previous="", adjustment="treg_connected",
+                        new=_mask(key)[:64], reason="Prospector data key saved"))
+    await db.commit()
+    return {**await treg_connection(admin), "balance_usd": (r.json() or {}).get("balance_usd")}
+
+
+@admin_router.delete("/billing/treg")
+async def disconnect_treg(admin: AdminDep, db: DbDep):
+    from app.services import secret_store
+
+    await secret_store.remove(db, "treg_api_key")
+    db.add(BillingAudit(admin_id=admin.id, target="pricing", previous="", adjustment="treg_removed", new="",
+                        reason="Prospector data key removed"))
+    await db.commit()
+    return await treg_connection(admin)
 
 
 @admin_router.post("/billing/stripe")

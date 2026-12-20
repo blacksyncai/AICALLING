@@ -78,6 +78,8 @@ async def lifespan(app: FastAPI):
     alert_task = start_alerts() if settings.run_startup_jobs else asyncio.create_task(asyncio.sleep(0))
     from app.services.texting import start_worker as start_texting
     texting_task = start_texting() if settings.run_startup_jobs else asyncio.create_task(asyncio.sleep(0))
+    from app.services import prospector
+    prospector_task = prospector.start_worker() if settings.run_startup_jobs else asyncio.create_task(asyncio.sleep(0))
     from app.services.outbound_call import fix_mislabeled_outcomes
     from app.services.outbound_call import repair_contact_statuses
 
@@ -263,6 +265,7 @@ async def lifespan(app: FastAPI):
     after_start_task.cancel()
     alert_task.cancel()
     texting_task.cancel()
+    prospector_task.cancel()
     track_desk_task.cancel()
     repair_task.cancel()
     log.info("pounce_shutting_down")

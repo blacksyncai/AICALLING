@@ -25,6 +25,12 @@ interface BillingSettings {
   sales_booking_url?: string;
   onboarding_booking_url?: string;
   expert_booking_url?: string;
+  prospect_profile_cents?: number;
+  prospect_email_cents?: number;
+  prospect_phone_cents?: number;
+  prospect_free_contacts?: number;
+  prospect_max_per_run?: number;
+  prospect_monthly_cap_cents?: number;
   stripe_ready: boolean;
   webhook_ready: boolean;
   included_credits_rollover: boolean;
@@ -55,6 +61,7 @@ export function BillingAdminTab() {
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <StripeConnectCard />
+      <ProspectorCard />
       <div className="grid min-w-0 gap-6 lg:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-6">
           <PricingCard />
@@ -184,6 +191,116 @@ function StripeConnectCard() {
             </>
           )}
         </form>
+      )}
+    </Card>
+  );
+}
+
+interface TregConnection { connected: boolean; source: "environment" | "portal" | null; key_hint: string; can_store: boolean; balance_usd?: number }
+
+const PROSPECT_FIELDS: [keyof BillingSettings, string, string, boolean][] = [
+  ["prospect_profile_cents", "Profile price ($)", "Name, title, company, LinkedIn. Charged for every person delivered.", true],
+  ["prospect_email_cents", "Email price ($)", "Added only when a verified work email is found.", true],
+  ["prospect_phone_cents", "Phone price ($)", "Added only when a direct phone is found.", true],
+  ["prospect_free_contacts", "Free contacts per account", "Once, to try it.", false],
+  ["prospect_max_per_run", "Most people per run", "", false],
+  ["prospect_monthly_cap_cents", "Monthly limit per account ($)", "0 = no limit.", true],
+];
+
+const onlyMoney = (v: string) => v.replace(/[^0-9.]/g, "");
+const onlyDigits = (v: string) => v.replace(/[^0-9]/g, "");
+
+/** Prospector (B2B people search): the Treg data key and the prices customers pay per person. */
+function ProspectorCard() {
+  const toast = useToast();
+  const { data, mutate } = useSWR<TregConnection>("/api/admin/billing/treg", fetcher);
+  const { data: cfg, mutate: mutateCfg } = useSWR<BillingSettings>("/api/admin/billing/settings", fetcher);
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState<Record<string, string> | null>(null);
+
+  useEffect(() => {
+    if (cfg && !form)
+      setForm(Object.fromEntries(PROSPECT_FIELDS.map(([k, , , money]) => {
+        const v = Number(cfg[k] ?? 0);
+        return [k, money ? (v / 100).toFixed(2) : String(v)];
+      })));
+  }, [cfg, form]);
+
+  if (!data) return null;
+
+  async function connect(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const r = await post<TregConnection>("/api/admin/billing/treg", { api_key: key.trim() });
+      setKey("");
+      await mutate(r, { revalidate: false });
+      toast(`Prospector data key saved${r.balance_usd != null ? ` — Treg balance $${r.balance_usd.toFixed(2)}` : ""}`);
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function savePrices() {
+    if (!form) return;
+    setBusy(true);
+    try {
+      await patch("/api/admin/billing/settings", {
+        ...Object.fromEntries(PROSPECT_FIELDS.map(([k, , , money]) => [k, money ? Math.round(Number(form[k] || 0) * 100) : Number(form[k] || 0)])),
+        reason: "Prospector prices from admin portal",
+      });
+      await mutateCfg();
+      setForm(null);
+      toast("Prospector prices saved");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card className="overflow-hidden">
+      <div className="flex flex-wrap items-center gap-4 p-5">
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-zinc-900 text-lg font-bold text-white">P</span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-semibold text-zinc-900">Prospector (Treg)</h3>
+            {data.connected ? <Badge tone="green">Connected</Badge> : <Badge tone="gray">Not connected</Badge>}
+          </div>
+          <p className="mt-0.5 text-xs text-zinc-500">
+            {data.connected
+              ? `B2B people search, email and phone for Sparky's lead agents · key ${data.key_hint}${data.source === "environment" ? " (TREG_API_KEY)" : ""}`
+              : "Paste the Treg key to turn on B2B lead search in Sparky. It's checked with Treg and stored encrypted."}
+          </p>
+        </div>
+      </div>
+      {data.source !== "environment" && (
+        <form onSubmit={connect} className="flex flex-col gap-2 border-t border-zinc-100 bg-zinc-50/60 p-5 sm:flex-row">
+          <Input type="password" autoComplete="off" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)}
+            placeholder={data.connected ? "Replace key: treg_…" : "treg_…"} className="font-mono" aria-label="Treg API key" />
+          <Button variant="primary" className="shrink-0 whitespace-nowrap" loading={busy} disabled={key.trim().length < 10 || !data.can_store}>
+            {data.connected ? "Replace key" : "Connect"}
+          </Button>
+        </form>
+      )}
+      {form && (
+        <div className="border-t border-zinc-100 p-5">
+          <div className="grid gap-4 sm:grid-cols-3">
+            {PROSPECT_FIELDS.map(([k, label, hint, money]) => (
+              <Field key={k} label={label} hint={hint || undefined}>
+                <Input inputMode={money ? "decimal" : "numeric"} value={form[k]}
+                  onChange={(e) => setForm({ ...form, [k]: money ? onlyMoney(e.target.value) : onlyDigits(e.target.value) })} />
+              </Field>
+            ))}
+          </div>
+          <div className="mt-4 flex justify-end">
+            <Button variant="primary" loading={busy} onClick={() => void savePrices()}>Save Prospector prices</Button>
+          </div>
+        </div>
       )}
     </Card>
   );

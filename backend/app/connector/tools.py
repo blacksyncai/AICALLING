@@ -1645,3 +1645,206 @@ async def radar_run_automation(s: Session, args: dict) -> dict:
     if args.get("confirmed") is not True:
         return {"needs_confirmation": True, "rule_id": str(key), "call_ids": [str(x) for x in body.call_ids], "writes_performed": False}
     return await run_selected(key, body, ctx, s.db)
+
+
+# ── Prospector (B2B people search with email and phone) ──────────────────────
+
+
+def _prospector_error(exc) -> ToolError:
+    return ToolError(str(exc))
+
+
+@tool("prospector_status", "Prospector balance and prices",
+      """Prospector finds B2B people (role, industry, company size, place) with verified work email and direct phone.
+Returns whether it's on, the price per person (profile always; email and phone only when found), free contacts left,
+the lead balance and this month's spending against the limit. Check it before quoting any Prospector price.""")
+async def prospector_status(s: Session, args: dict) -> dict:
+    from app.services import prospector as pz
+
+    ctx = s.need_account()
+    return {**await pz.status(s.db, ctx.org), "funds_url": link("/billing")}
+
+
+@tool("find_prospects", "Sample a people search",
+      """Free sample (up to 5 people, no email or phone) of who a B2B search finds, to check it's the right
+people before saving it as a lead agent. Describe the people in plain words like a profile would: role or titles,
+seniority, industry, company size and place, e.g. "CFOs at trucking or logistics companies in Texas, 200-1,000
+employees". Reword and sample again if the rows are off.""",
+      {"query": {"type": "string", "description": "Who to find, in plain words."},
+       "limit": {"type": "integer", "minimum": 1, "maximum": 5}}, ["query"], open_world=True)
+async def find_prospects(s: Session, args: dict) -> dict:
+    from app.services import prospector as pz
+
+    ctx = s.need_account()
+    try:
+        return await pz.preview(s.db, ctx.org, str(args.get("query") or ""), _int(args, "limit", 5, 1, 5))
+    except pz.ProspectorError as exc:
+        raise _prospector_error(exc)
+
+
+_AGENT_FIELDS = {
+    "name": {"type": "string", "description": "Short name, e.g. \"Texas logistics CFOs\"."},
+    "query": {"type": "string", "description": "Who to find, in plain words (as tested with find_prospects)."},
+    "schedule": {"type": "string", "enum": ["once", "daily", "weekly"],
+                 "description": "once = one batch; daily/weekly = keep finding new people on that schedule."},
+    "per_run": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "New people per run (default 25)."},
+    "want_email": {"type": "boolean", "description": "Find a verified work email (default true)."},
+    "want_phone": {"type": "boolean", "description": "Find a direct phone (default true). Only people with a phone become callable contacts."},
+    "campaign_id": {"type": "string", "description": "Put people with a phone straight into this campaign."},
+    "push_to_crm": {"type": "boolean", "description": "Also create them in the account's connected CRMs."},
+    "monthly_cap_dollars": {"type": "number", "minimum": 0, "description": "Most this agent may spend a month (0 = no own limit)."},
+}
+
+
+def _agent_values(args: dict, agent) -> None:
+    from app.services import prospector as pz
+
+    if args.get("name") is not None:
+        agent.name = str(args["name"]).strip()[:120]
+    if args.get("query") is not None:
+        q = str(args["query"]).strip()
+        if len(q) < 6:
+            raise ToolError("Describe who to find: role, industry, company size and place.")
+        if q != agent.query:
+            agent.cursor = None
+        agent.query = q[:2000]
+    if args.get("schedule") is not None:
+        if args["schedule"] not in pz.SCHEDULES:
+            raise ToolError("schedule must be once, daily or weekly.")
+        agent.schedule = args["schedule"]
+    if args.get("per_run") is not None:
+        agent.per_run = _int(args, "per_run", 25, 1, 1000)
+    for key in ("want_email", "want_phone", "push_to_crm"):
+        if args.get(key) is not None:
+            setattr(agent, key, bool(args[key]))
+    if "campaign_id" in args:
+        agent.campaign_id = _uuid(args, "campaign_id", False)
+    if args.get("monthly_cap_dollars") is not None:
+        agent.monthly_cap_cents = max(0, int(round(float(args["monthly_cap_dollars"]) * 100)))
+
+
+async def _start_run(s: Session, agent, limit: int | None) -> dict:
+    """Small runs finish here; bigger ones run in the background (phone checks can take a while)."""
+    from app.services import prospector as pz
+
+    n = limit or agent.per_run
+    if n <= 3:
+        try:
+            out = await pz.run(s.db, agent, limit=n, user_id=s.user.id)
+        except pz.ProspectorError as exc:
+            raise _prospector_error(exc)
+        return {**out, "agent": pz.agent_out(agent)}
+    pz.kick(agent.id)
+    return {"status": "running", "agent": pz.agent_out(agent),
+            "message": f"Finding up to {n} people now. It takes a few minutes; list_prospects shows them as they land."}
+
+
+@tool("create_lead_agent", "Create a lead agent",
+      """Saves a B2B people search as a lead agent that finds NEW people (never the same person twice), with work
+email and direct phone, once or on a daily/weekly schedule, and drops people with a phone into Contacts (and a
+campaign / the CRM if set). This spends the lead balance: before calling, get prices from prospector_status, tell the
+user the most it can cost per run (per_run × full price), and the free contacts left. run_now=true starts the first
+run right away.""",
+      {**_AGENT_FIELDS, "run_now": {"type": "boolean", "description": "Start the first run now (default true)."}},
+      ["name", "query"], read_only=False, destructive=True, open_world=True)
+async def create_lead_agent(s: Session, args: dict) -> dict:
+    import datetime as dt
+
+    from app.models.prospector import ProspectAgent
+    from app.services import prospector as pz
+
+    ctx = s.need_manager()
+    if not pz.enabled():
+        raise ToolError("Prospector isn't switched on for BlackSync yet.")
+    agent = ProspectAgent(org_id=ctx.org.id, created_by=s.user.id, query="", want_email=True, want_phone=True,
+                          schedule="once", per_run=25, monthly_cap_cents=0, push_to_crm=False, tags=[], status="active")
+    _agent_values(args, agent)
+    if agent.campaign_id:
+        from app.models.campaign import Campaign
+        camp = await s.db.get(Campaign, agent.campaign_id)
+        if camp is None or camp.org_id != ctx.org.id:
+            raise ToolError("That campaign isn't in this account.")
+    run_now = args.get("run_now") is not False
+    agent.next_run_at = None if run_now else dt.datetime.now(dt.timezone.utc)
+    s.db.add(agent)
+    await s.db.commit()
+    if not run_now:
+        return {"agent": pz.agent_out(agent), "message": "Saved. The first run starts within a few minutes."}
+    return await _start_run(s, agent, None)
+
+
+async def _my_agent(s: Session, args: dict):
+    from app.models.prospector import ProspectAgent
+
+    ctx = s.need_account()
+    agent = await s.db.get(ProspectAgent, _uuid(args, "agent_id"))
+    if agent is None or agent.org_id != ctx.org.id:
+        raise ToolError("That lead agent isn't in this account. list_lead_agents shows them.")
+    return agent
+
+
+@tool("list_lead_agents", "List lead agents",
+      "The account's Prospector lead agents: search, schedule, status, people found, spend and the last run's result.")
+async def list_lead_agents(s: Session, args: dict) -> dict:
+    from app.models.prospector import ProspectAgent
+    from app.services import prospector as pz
+    from sqlalchemy import select
+
+    ctx = s.need_account()
+    rows = (await s.db.execute(select(ProspectAgent).where(ProspectAgent.org_id == ctx.org.id)
+                               .order_by(ProspectAgent.created_at.desc()).limit(50))).scalars().all()
+    return {"agents": [pz.agent_out(a) for a in rows]}
+
+
+@tool("update_lead_agent", "Change a lead agent",
+      """Changes a lead agent's search, schedule, size, campaign or CRM push, or pauses/resumes it
+(status paused|active). Changing the search starts it fresh.""",
+      {"agent_id": ID, **_AGENT_FIELDS, "status": {"type": "string", "enum": ["active", "paused"]}},
+      ["agent_id"], read_only=False)
+async def update_lead_agent(s: Session, args: dict) -> dict:
+    import datetime as dt
+
+    from app.services import prospector as pz
+
+    s.need_manager()
+    agent = await _my_agent(s, args)
+    _agent_values(args, agent)
+    if args.get("status") in ("active", "paused"):
+        agent.status = args["status"]
+        if agent.status == "paused":
+            agent.next_run_at = None
+        elif agent.next_run_at is None and agent.schedule != "once":
+            agent.next_run_at = pz.next_run(agent.schedule, agent.last_run_at or dt.datetime.now(dt.timezone.utc)) \
+                or dt.datetime.now(dt.timezone.utc)
+    agent.updated_at = dt.datetime.now(dt.timezone.utc)
+    await s.db.commit()
+    return {"agent": pz.agent_out(agent)}
+
+
+@tool("run_lead_agent", "Run a lead agent now",
+      """Runs a lead agent right now for up to `limit` new people (default its per_run). Spends the lead balance
+(free contacts first): tell the user the most it can cost before running.""",
+      {"agent_id": ID, "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}, ["agent_id"],
+      read_only=False, destructive=True, open_world=True)
+async def run_lead_agent(s: Session, args: dict) -> dict:
+    s.need_manager()
+    agent = await _my_agent(s, args)
+    limit = _int(args, "limit", agent.per_run, 1, 1000) if args.get("limit") else None
+    return await _start_run(s, agent, limit)
+
+
+@tool("list_prospects", "People Prospector found",
+      "People a lead agent (or all agents) delivered, newest first, with title, company, email, phone and contact id.",
+      {"agent_id": ID, "limit": LIMIT})
+async def list_prospects(s: Session, args: dict) -> dict:
+    from app.models.prospector import Prospect
+    from app.services import prospector as pz
+    from sqlalchemy import select
+
+    ctx = s.need_account()
+    q = select(Prospect).where(Prospect.org_id == ctx.org.id)
+    agent_id = _uuid(args, "agent_id", False)
+    if agent_id:
+        q = q.where(Prospect.agent_id == agent_id)
+    rows = (await s.db.execute(q.order_by(Prospect.created_at.desc()).limit(_int(args, "limit", 20, 1, 100)))).scalars().all()
+    return {"people": [pz.prospect_out(p) for p in rows], "contacts_url": link("/contacts")}

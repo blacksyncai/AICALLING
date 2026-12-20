@@ -151,6 +151,8 @@ class Settings(BaseSettings):
     # ── Billing (Stripe) ─────────────────────────────────────────────────────
     # Secret key (sk_live_… / sk_test_…) and webhook signing secret — backend only.
     stripe_secret_key: str = ""
+    # Treg (treg.to): one key for B2B people search and contact lookups (Prospector). Can also be saved in the admin portal.
+    treg_api_key: str = ""
     # Helcim (Canadian/other customers) — one-time purchases route here when set.
     helcim_api_key: str = ""
     stripe_webhook_secret: str = ""

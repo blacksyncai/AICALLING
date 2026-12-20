@@ -7,6 +7,7 @@ from app.models.campaign import Campaign
 from app.models.call_log import CallLog
 from app.models.lead import Lead
 from app.models.sparky import SparkyChat  # noqa: F401
+from app.models.prospector import Prospect, ProspectAgent  # noqa: F401
 
 __all__ = [
     "Agent", "AgentDraft", "ApiKey", "BusinessProfile", "KnowledgeRevision", "AppSecret", "Campaign", "CallLog", "CreditTransaction", "Invite", "Lead",

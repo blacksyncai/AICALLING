@@ -27,6 +27,16 @@ DEFAULTS: dict = {
     # "match" = charge only when an owner is found; "completed" = every completed lookup.
     "lookup_charge_policy": "match",
     "lookup_free_daily": 5,
+    # Prospector (B2B people search through Treg), charged from the lookup balance per person delivered.
+    # Profile = name, title, company, LinkedIn; email and phone are added only when one is found.
+    "prospect_profile_cents": 5,
+    "prospect_email_cents": 5,
+    "prospect_phone_cents": 20,
+    # Free contacts (profile + email + phone) per account, once, to try it.
+    "prospect_free_contacts": 1,
+    # Most people one agent run may deliver, and most a single account may spend on Prospector in a month.
+    "prospect_max_per_run": 100,
+    "prospect_monthly_cap_cents": 10000,
     "model_credit_rates": DEFAULT_MODEL_RATES,
     # Extra credits/min for Premium (cloned) voices.
     "premium_voice_surcharge": 0.0,

@@ -2,7 +2,7 @@
 
 import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowRight, ArrowUp, BarChart3, Check, ExternalLink, FileSpreadsheet, Hash, Megaphone, MessageSquarePlus, PanelLeft, Paperclip, Search,
+  ArrowRight, ArrowUp, BarChart3, Bot, Check, Home, Mail, Newspaper, Target, UserSearch, ExternalLink, FileSpreadsheet, Hash, Megaphone, MessageSquarePlus, PanelLeft, Paperclip, Search,
   ShieldCheck, Trash2, TrendingUp, Wrench, X, Zap,
 } from "lucide-react";
 import Link from "next/link";
@@ -33,6 +33,20 @@ const BLOCKS = [
     prompt: "Review my calls from the last 7 days: pickup rate, outcomes, hot leads to follow up, and what you'd change." },
   { icon: TrendingUp, art: ART.boost, title: "Boost pickup rate", text: "Spot low answer rates and fix them with more numbers and rotation.",
     prompt: "My pickup rate feels low. Check my numbers and campaigns and recommend how to get more people to answer." },
+];
+
+// The sidebar's own list: things Sparky can find, run or automate (the home-screen cards cover the basics).
+const CAN_DO: { icon: ComponentType<{ className?: string }>; label: string; prompt?: string; soon?: boolean }[] = [
+  { icon: UserSearch, label: "Find B2B leads",
+    prompt: "Find me new B2B leads. Ask me who I'm after: job titles, industry, company size and location." },
+  { icon: Target, label: "Fill a campaign",
+    prompt: "Find new people who fit my ideal customer and put them in a campaign so my agent calls them. Ask me who and which campaign." },
+  { icon: Bot, label: "My lead agents",
+    prompt: "Show my lead agents: what each one looks for, when it runs, and who it found lately." },
+  { icon: Home, label: "Property owners",
+    prompt: "Find a property owner's phone number so my agent can call them. Ask me for the address." },
+  { icon: Mail, label: "Email follow-ups", soon: true },
+  { icon: Newspaper, label: "Daily report", soon: true },
 ];
 
 const QUICK = [
@@ -311,9 +325,12 @@ export function Sparky() {
               className="min-w-0 flex-1 bg-transparent placeholder:text-zinc-600 focus:outline-none focus:placeholder:text-zinc-400" />
           </label>
         </div>
-        <p className="mt-4 px-5 pb-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400">Start</p>
+        <p className="mt-4 px-5 pb-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400">Sparky can do</p>
         <div className="space-y-0.5 px-3">
-          {BLOCKS.map((b) => <SideItem key={b.title} icon={b.icon} label={b.title} onClick={() => { newChat(); startBlock(b); }} />)}
+          {CAN_DO.map((b) => (
+            <SideItem key={b.label} icon={b.icon} label={b.label} soon={b.soon}
+              onClick={b.prompt ? () => { newChat(); setPanel(false); setInput(b.prompt!); boxRef.current?.focus(); } : undefined} />
+          ))}
         </div>
         <p className="mt-4 px-5 pb-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400">Go to</p>
         <div className="space-y-0.5 px-3">
@@ -502,7 +519,15 @@ function StepChips({ steps }: { steps: (Step & { approved?: boolean })[] }) {
   );
 }
 
-function SideItem({ icon: Icon, label, onClick, href, strong }: { icon: ComponentType<{ className?: string }>; label: string; onClick?: () => void; href?: string; strong?: boolean }) {
+function SideItem({ icon: Icon, label, onClick, href, strong, soon }: { icon: ComponentType<{ className?: string }>; label: string; onClick?: () => void; href?: string; strong?: boolean; soon?: boolean }) {
+  if (soon) {
+    return (
+      <div className="flex w-full cursor-default items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm text-zinc-400" title="Coming soon">
+        <Icon className="h-4 w-4 shrink-0 text-zinc-300" />{label}
+        <span className="ml-auto rounded-full bg-zinc-200/70 px-1.5 py-px text-[10px] font-medium text-zinc-500">Soon</span>
+      </div>
+    );
+  }
   const cls = cn("flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-white/60",
     strong ? "font-medium text-zinc-900" : "text-zinc-600 hover:text-zinc-900");
   const inner = <><Icon className={cn("h-4 w-4 shrink-0", strong ? "text-brand-600" : "text-zinc-500")} />{label}</>;

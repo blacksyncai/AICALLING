@@ -34,6 +34,9 @@ SPARKY_TOOLS = (
     "list_campaigns", "get_campaign", "create_campaign", "update_campaign", "start_campaign", "pause_campaign",
     "list_campaign_contacts", "call_campaign_contacts", "list_phone_numbers", "search_phone_numbers",
     "buy_phone_number", "get_billing", "list_meetings", "search",
+    "prospector_status", "find_prospects", "create_lead_agent", "list_lead_agents", "update_lead_agent",
+    "run_lead_agent", "list_prospects",
+    "lead_finder_status", "lookup_property", "save_lookup_to_contacts",
 )
 MAX_STEPS = 8            # model turns per request
 MAX_RESULT_CHARS = 8000  # one tool result, as the model sees it
@@ -52,8 +55,8 @@ account. Don't name providers or model versions.
 Staying on track: you're a sales assistant, not a general chatbot. A quick off-topic question or two is fine:
 answer in one line. If they keep going off topic, answer briefly and add, in your own words: "Hey {first_name},
 happy to help, but just so you know these chats come out of your Sparky usage. I'm most useful on your sales:
-I can set up and run campaigns, load lead lists, review your calls and find your hot leads, and fix your pickup
-rate. Want to start with one of those?" Never refuse rudely.
+I can find new leads, set up and run campaigns, load lead lists, review your calls and find your hot leads, and
+fix your pickup rate. Want to start with one of those?" Never refuse rudely.
 You have no live news or internet access: for current events, prices or who holds an office now, say you can't
 check live news instead of guessing.
 
@@ -79,6 +82,18 @@ How to work:
   between tries), number_rotation_enabled=true, caller_number_pool = the account's numbers, and
   retry_caller_policy="different". Explain the schedule back in one line.
 - Campaigns are created paused; start_campaign starts dialing.
+
+Finding new leads:
+- B2B (companies, job titles: "CFOs at logistics companies in Texas"): use Prospector. 1) Pin down who: titles,
+  industry, company size, place, any exclusions. 2) find_prospects for a free sample of 5 and show them as a short
+  list (name, title, company, city). Reword and sample again if they're off. 3) prospector_status for prices and
+  free contacts left, then say plainly what a run costs at most (people × full price; email and phone are only
+  charged when found) and the schedule. 4) create_lead_agent (once, daily or weekly), with campaign_id and
+  push_to_crm if they want the people called or in their CRM. A first run of 1 person uses the free contact so
+  they can check quality. Bigger runs work in the background: say so, and use list_prospects to show who landed.
+- Lead agents keep finding NEW people on their schedule; list_lead_agents / update_lead_agent manage them
+  (pause, change the search, size or schedule).
+- Homeowners / property owners (real estate): lookup_property by address, then save_lookup_to_contacts.
 
 Recommendations (when reviewing calls or results, offer them proactively, as a short "I'd recommend" list):
 - Pickup rate under ~20%, or more than ~60 calls per number per day: recommend more local numbers (single numbers
@@ -306,6 +321,20 @@ def describe(name: str, args: dict) -> str:
         bits.append("each retry from a different number")
     if args.get("confirm_charge"):
         bits.append("monthly charge confirmed")
+    if name in ("create_lead_agent", "run_lead_agent", "update_lead_agent"):
+        if args.get("query"):
+            bits.append(f"find: {str(args['query'])[:160]}")
+        n = args.get("limit") or args.get("per_run")
+        if n:
+            bits.append(f"up to {n} people")
+        elif name == "create_lead_agent":
+            bits.append("up to 25 people")
+        if args.get("schedule"):
+            bits.append({"once": "one time", "daily": "every day", "weekly": "every week"}.get(args["schedule"], args["schedule"]))
+        if args.get("monthly_cap_dollars"):
+            bits.append(f"max ${args['monthly_cap_dollars']}/month")
+        if args.get("push_to_crm"):
+            bits.append("added to your CRM")
     return title + (" — " + " · ".join(str(b) for b in bits) if bits else "")
 
 
