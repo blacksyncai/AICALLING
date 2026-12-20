@@ -29,7 +29,7 @@ router = APIRouter(prefix="/api/sparky", tags=["sparky"])
 
 # What Sparky may use. Everything else the connector offers (account creation, CRM setup, ...) stays out.
 SPARKY_TOOLS = (
-    "get_started", "list_agents", "get_agent", "list_calls", "get_call", "get_analytics",
+    "review_calls", "get_started", "list_agents", "get_agent", "list_calls", "get_call", "get_analytics",
     "list_contacts", "get_contact", "add_contacts", "import_contacts_csv", "update_contact", "bulk_update_contacts",
     "list_campaigns", "get_campaign", "create_campaign", "update_campaign", "start_campaign", "pause_campaign",
     "list_campaign_contacts", "call_campaign_contacts", "list_phone_numbers", "search_phone_numbers",
@@ -45,6 +45,9 @@ You act inside the user's own BlackSync account through tools. Be brief, warm an
 bullets for lists, no filler. Never invent numbers, names or results: look them up with tools.
 
 How to work:
+- To review calls or results over a period, call review_calls ONCE: it has pickup rate, outcomes, per-number
+  volume, per-campaign numbers and the hot leads. Don't page through list_calls; use get_call only to read one
+  specific call.
 - Look things up first (list_agents, list_campaigns, list_phone_numbers, get_analytics) instead of asking the user
   for ids. Ask only what you can't find (e.g. which agent, when several fit).
 - Anything that changes the account, dials or costs money shows the user an approval card automatically; just call
@@ -65,6 +68,87 @@ Recommendations (when reviewing calls or results, offer them proactively, as a s
 - Hot leads (interested, callback requested): point them out by name so the user can follow up.
 
 Today is {today}. The account is "{org}". Times are in the campaign's time zone."""
+
+
+# ── Sparky's own tools ────────────────────────────────────────────────────────
+
+NO_PICKUP = {"no_answer", "voicemail", "busy", "failed", "screened"}
+HOT = {"meeting_booked", "interested", "callback", "qualified", "information_requested", "potential_follow_up",
+       "transferred"}
+
+
+async def review_calls(s: Session, args: dict) -> dict:
+    """Everything a call review needs in one read, computed from the account's own calls."""
+    from collections import Counter
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import or_, select
+
+    from app.models.billing import PhoneNumber
+    from app.models.call_log import CallLog
+    from app.models.campaign import Campaign
+    from app.models.lead import Lead
+
+    ctx = s.need_account()
+    try:
+        days = max(1, min(90, int(args.get("days") or 7)))
+    except (TypeError, ValueError):
+        days = 7
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    q = select(CallLog.outcome, CallLog.status, CallLog.from_phone, CallLog.campaign_id, CallLog.lead_id,
+               CallLog.summary, CallLog.started_at, CallLog.duration_seconds, CallLog.id).where(
+        CallLog.org_id == ctx.org.id, CallLog.started_at >= since,
+        or_(CallLog.call_type.is_(None), CallLog.call_type != "inbound"))
+    if args.get("campaign_id"):
+        try:
+            q = q.where(CallLog.campaign_id == uuid.UUID(str(args["campaign_id"])))
+        except ValueError:
+            raise ToolError("campaign_id isn't a valid id.")
+    rows = (await s.db.execute(q.limit(20000))).all()
+    total = len(rows)
+    outcomes = Counter((r.outcome or r.status or "unknown") for r in rows)
+    answered = sum(1 for r in rows if (r.outcome or "") not in NO_PICKUP and r.outcome)
+    per_number = Counter(r.from_phone or "unknown" for r in rows)
+    camp_ids = {r.campaign_id for r in rows if r.campaign_id}
+    camps = {c.id: c.name for c in (await s.db.execute(select(Campaign).where(Campaign.id.in_(camp_ids)))).scalars()} if camp_ids else {}
+    by_campaign: dict = {}
+    for r in rows:
+        name = camps.get(r.campaign_id, "No campaign")
+        row = by_campaign.setdefault(name, {"calls": 0, "answered": 0, "hot": 0})
+        row["calls"] += 1
+        row["answered"] += int(bool(r.outcome) and r.outcome not in NO_PICKUP)
+        row["hot"] += int((r.outcome or "") in HOT)
+    hot_rows = sorted((r for r in rows if (r.outcome or "") in HOT), key=lambda r: r.started_at, reverse=True)[:15]
+    lead_ids = {r.lead_id for r in hot_rows if r.lead_id}
+    leads = {l.id: l for l in (await s.db.execute(select(Lead).where(Lead.id.in_(lead_ids)))).scalars()} if lead_ids else {}
+    numbers = (await s.db.execute(select(PhoneNumber.number).where(
+        PhoneNumber.org_id == ctx.org.id, PhoneNumber.status == "active"))).scalars().all()
+    daily = {n: round(c / days, 1) for n, c in per_number.most_common(10)}
+    return {
+        "days": days, "outbound_calls": total, "answered_by_a_person": answered,
+        "pickup_rate_pct": round(100 * answered / total, 1) if total else None,
+        "outcomes": dict(outcomes.most_common()),
+        "by_campaign": by_campaign,
+        "calls_per_caller_number_per_day": daily,
+        "active_caller_numbers": len(numbers),
+        "hot_leads": [{"name": leads[r.lead_id].name if r.lead_id in leads else None,
+                       "phone": leads[r.lead_id].phone if r.lead_id in leads else None,
+                       "outcome": r.outcome, "when": r.started_at.isoformat() if r.started_at else None,
+                       "summary": (r.summary or "")[:240], "call_id": str(r.id)} for r in hot_rows],
+    }
+
+
+EXTRA_TOOLS = {
+    "review_calls": {
+        "description": "One-shot review of outbound calls over the last N days: pickup rate, outcomes, results per "
+                       "campaign, calls per caller number per day, how many numbers the account has, and the hot "
+                       "leads (name, phone, outcome, summary). Use this for any review, report or recommendation.",
+        "parameters": {"type": "object", "properties": {
+            "days": {"type": "integer", "minimum": 1, "maximum": 90, "description": "Default 7."},
+            "campaign_id": {"type": "string", "description": "Only this campaign."}}, "additionalProperties": False},
+        "handler": review_calls, "title": "Review calls",
+    },
+}
 
 
 class FileIn(BaseModel):
@@ -103,6 +187,11 @@ def models() -> list[str]:
 def tool_specs() -> list[dict]:
     specs = []
     for name in SPARKY_TOOLS:
+        if name in EXTRA_TOOLS:
+            x = EXTRA_TOOLS[name]
+            specs.append({"type": "function", "function": {"name": name, "description": x["description"],
+                                                           "parameters": x["parameters"]}})
+            continue
         t = TOOLS.get(name)
         if t is None:
             continue
@@ -118,7 +207,15 @@ def tool_specs() -> list[dict]:
     return specs
 
 
+def title_of(name: str) -> str:
+    if name in EXTRA_TOOLS:
+        return EXTRA_TOOLS[name]["title"]
+    return TOOLS[name].title if name in TOOLS else name
+
+
 def needs_approval(name: str) -> bool:
+    if name in EXTRA_TOOLS:
+        return False
     t = TOOLS.get(name)
     return t is None or not t.read_only
 
@@ -163,14 +260,15 @@ def _clean_history(messages: list[dict]) -> list[dict]:
     return out
 
 
-async def _complete(messages: list[dict]) -> dict:
+async def _complete(messages: list[dict], tools: bool = True) -> dict:
     from app.services.llm import LLMNotConfigured, _chat
 
     last = None
     for model in models():
         sendable = [{k: v for k, v in m.items() if not (m["role"] == "tool" and k == "name")} for m in messages]
-        payload = {"model": model, "messages": sendable, "tools": tool_specs(), "tool_choice": "auto",
-                   "temperature": 0.3, "max_tokens": 1200, "parallel_tool_calls": False}
+        # tool_choice "none" when wrapping up: the tools stay declared (the history has tool calls) but can't be used.
+        payload = {"model": model, "messages": sendable, "temperature": 0.3, "max_tokens": 1200,
+                   "tools": tool_specs(), "tool_choice": "auto" if tools else "none", "parallel_tool_calls": False}
         try:
             data = await _chat(payload, timeout=40.0)
             return data["choices"][0]["message"]
@@ -184,7 +282,8 @@ async def _complete(messages: list[dict]) -> dict:
 
 async def run_tool(db, ctx, name: str, args: dict, files: list[FileIn]) -> dict:
     t = TOOLS.get(name)
-    if t is None or name not in SPARKY_TOOLS:
+    handler = EXTRA_TOOLS[name]["handler"] if name in EXTRA_TOOLS else (t.handler if t else None)
+    if handler is None or name not in SPARKY_TOOLS:
         return {"error": f"Unknown tool {name}."}
     if name == "import_contacts_csv":
         wanted = str(args.pop("file", "") or "").strip().lower()
@@ -193,7 +292,7 @@ async def run_tool(db, ctx, name: str, args: dict, files: list[FileIn]) -> dict:
             return {"error": "That file isn't attached. Ask the user to attach the spreadsheet again."}
         args = {**args, "csv": match.text}
     try:
-        data = await t.handler(Session(user=ctx.user, db=db, ctx=ctx), args)
+        data = await handler(Session(user=ctx.user, db=db, ctx=ctx), args)
         log.info("sparky_tool", tool=name, org_id=str(ctx.org.id))
         return data
     except ToolError as exc:
@@ -251,12 +350,15 @@ async def _loop(db, ctx, history: list[dict], files: list[FileIn]) -> dict:
                 data = {"error": "Not run: one change at a time. Ask again after the user approves the first."}
             else:
                 data = await run_tool(db, ctx, name, args, files)
-                steps.append({"tool": name, "title": TOOLS[name].title if name in TOOLS else name,
-                              "ok": "error" not in data})
+                if not (steps and steps[-1]["tool"] == name):  # one chip for repeated lookups
+                    steps.append({"tool": name, "title": title_of(name), "ok": "error" not in data})
             history.append(_result_msg(call.get("id"), name, data))
         if pending:
             return {"messages": history, "steps": steps, "pending": pending}
-    history.append({"role": "assistant", "content": "That took more steps than I expected. Tell me what to do next."})
+    wrap = {"role": "user", "content": "(Stop looking things up. Answer my request now with what you found above; "
+                                       "say briefly if anything is missing.)"}
+    msg = await _complete([system, *history, wrap], tools=False)
+    history.append({"role": "assistant", "content": msg.get("content") or "I found what I could. Ask me to dig further."})
     return {"messages": history, "steps": steps, "pending": None}
 
 
@@ -311,7 +413,7 @@ async def decide(body: DecideIn, ctx: CtxDep, db: DbDep):
         data = {"declined": True, "message": "The user said no. Don't do it; ask what they'd like instead."}
     history.append(_result_msg(call.get("id"), name, data))
     out = await _loop(db, ctx, history, body.files)
-    out["ran"] = {"tool": name, "title": TOOLS[name].title if name in TOOLS else name, "approved": body.approve,
+    out["ran"] = {"tool": name, "title": title_of(name), "approved": body.approve,
                   "ok": "error" not in data}
     return out
 

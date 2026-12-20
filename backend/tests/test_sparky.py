@@ -16,7 +16,7 @@ def _call(tool_name, **args):
 def script(monkeypatch):
     replies, seen = [], []
 
-    async def fake(messages):
+    async def fake(messages, tools=True):
         seen.append(messages)
         reply = replies.pop(0)
         return reply(messages) if callable(reply) else reply
@@ -94,3 +94,16 @@ def test_sparky_tool_list_has_no_raw_csv_and_rotation_fields():
         assert {"retry_schedule", "caller_number_pool", "retry_caller_policy", "number_rotation_enabled"} <= set(props)
     assert sparky.needs_approval("start_campaign") and not sparky.needs_approval("list_calls")
     assert "create_account" not in specs
+
+
+def test_sparky_review_is_one_tool_and_never_gives_up(client, script, monkeypatch):
+    replies, seen = script
+    monkeypatch.setattr(sparky, "MAX_STEPS", 3)
+    replies += [_call("review_calls", days=7), _call("list_calls"), _call("list_calls"),
+                {"content": "Pickup was 0% over 7 days."}]
+    out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "review my calls"}]}).json()
+    review = json.loads(out["messages"][2]["content"])
+    assert review["days"] == 7 and "pickup_rate_pct" in review and "hot_leads" in review
+    assert [s["tool"] for s in out["steps"]] == ["review_calls", "list_calls"]  # repeats collapse into one chip
+    assert out["messages"][-1]["content"] == "Pickup was 0% over 7 days."
+    assert "Stop looking things up" in seen[-1][-1]["content"]
