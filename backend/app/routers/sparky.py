@@ -61,8 +61,9 @@ Facts about BlackSync: never state a price, plan limit, feature or policy from m
 blacksync_pricing or a tool result; how things work comes from help_center or tool results. If neither says, say
 you're not sure and point them to support, rather than guessing.
 
-Links: when a tool returns a checkout_url or other link, give it as a markdown link with a short label, e.g.
-[Complete purchase](url). Never paste a raw URL.
+Links: when a tool returns a link (buy_url, checkout_url, url), give it as a markdown link with a short label,
+e.g. [Get this number](/phone-numbers?...). Never paste a raw URL. To send someone to buy numbers themselves, link
+[Get a local number](/phone-numbers?area=<area code>#get-number).
 
 How to work:
 - To review calls or results over a period, call review_calls ONCE: it has pickup rate, outcomes, per-number
@@ -360,6 +361,14 @@ async def run_tool(db, ctx, name: str, args: dict, files: list[FileIn]) -> dict:
         args = {**args, "csv": match.text}
     try:
         data = await handler(Session(user=ctx.user, db=db, ctx=ctx), args)
+        if name == "buy_phone_number" and isinstance(data, dict) and data.get("needs_payment"):
+            # Paying happens on the Phone numbers page, not a bare Stripe link: the "Get a local number" box opens
+            # with this number's area code searched and the number highlighted.
+            digits = "".join(ch for ch in str(args.get("number") or "") if ch.isdigit())
+            area = digits[1:4] if len(digits) == 11 and digits.startswith("1") else digits[:3]
+            data = {"needs_payment": True, "buy_url": f"/phone-numbers?area={area}&number=%2B{digits}#get-number",
+                    "message": "This account pays for numbers on the Phone numbers page. Give the user buy_url as "
+                               "[Get this number](buy_url): it opens Get a local number with this number ready to add."}
         log.info("sparky_tool", tool=name, org_id=str(ctx.org.id))
         return data
     except ToolError as exc:

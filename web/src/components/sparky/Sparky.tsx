@@ -2,7 +2,7 @@
 
 import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowUp, BarChart3, Check, ExternalLink, FileSpreadsheet, Hash, Megaphone, MessageSquarePlus, PanelLeft, Paperclip, Search,
+  ArrowRight, ArrowUp, BarChart3, Check, ExternalLink, FileSpreadsheet, Hash, Megaphone, MessageSquarePlus, PanelLeft, Paperclip, Search,
   ShieldCheck, Trash2, TrendingUp, Wrench, X, Zap,
 } from "lucide-react";
 import Link from "next/link";
@@ -66,8 +66,8 @@ function greeting() {
 /** Just enough markdown for Sparky's replies: **bold**, `code`, bullets and numbered lists, paragraphs. */
 function Rich({ text }: { text: string }) {
   const inline = (s: string, key: number): ReactNode[] =>
-    s.split(/(\[[^\]]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s)\]]+|\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
-      const md = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+    s.split(/(\[[^\]]+\]\((?:https?:\/\/|\/)[^)\s]+\)|https?:\/\/[^\s)\]]+|\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
+      const md = part.match(/^\[([^\]]+)\]\(((?:https?:\/\/|\/)[^)\s]+)\)$/);
       if (md || /^https?:\/\//.test(part)) return <LinkOut key={`${key}-${i}`} href={md ? md[2] : part} label={md?.[1].replace(/\*\*/g, "")} />;
       if (part.startsWith("**") && part.endsWith("**")) return <strong key={`${key}-${i}`} className="font-semibold text-zinc-900">{part.slice(2, -2)}</strong>;
       if (part.startsWith("`") && part.endsWith("`")) return <code key={`${key}-${i}`} className="rounded bg-zinc-100 px-1 py-0.5 text-[0.85em]">{part.slice(1, -1)}</code>;
@@ -111,16 +111,17 @@ function Rich({ text }: { text: string }) {
 function LinkOut({ href, label }: { href: string; label?: string }) {
   let host = "";
   try { host = new URL(href).hostname.replace(/^www\./, ""); } catch { /* not a URL */ }
-  const pay = /checkout\.stripe\.com|billing\.stripe\.com|\/billing/.test(href) || /purchase|checkout|pay/i.test(label ?? "");
+  const internal = href.startsWith("/");
+  const pay = /checkout\.stripe\.com|billing\.stripe\.com|\/billing|\/phone-numbers/.test(href) || /purchase|checkout|pay|get .*number/i.test(label ?? "");
   if (pay)
     return (
-      <a href={href} target="_blank" rel="noopener noreferrer"
+      <a href={href} target={internal ? undefined : "_blank"} rel={internal ? undefined : "noopener noreferrer"}
         className="my-1 inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 py-1.5 text-sm font-medium text-white no-underline shadow-sm hover:bg-brand-700">
-        {label ?? "Complete purchase"} <ExternalLink className="h-3.5 w-3.5" />
+        {label ?? "Complete purchase"} {internal ? <ArrowRight className="h-3.5 w-3.5" /> : <ExternalLink className="h-3.5 w-3.5" />}
       </a>
     );
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className="font-medium text-brand-700 underline decoration-brand-300 underline-offset-2 hover:text-brand-800">
+    <a href={href} target={internal ? undefined : "_blank"} rel={internal ? undefined : "noopener noreferrer"} className="font-medium text-brand-700 underline decoration-brand-300 underline-offset-2 hover:text-brand-800">
       {label ?? host ?? "link"}
     </a>
   );

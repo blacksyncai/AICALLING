@@ -118,3 +118,19 @@ def test_sparky_prices_come_from_the_catalog(client):
     assert out["extra_phone_number"].startswith(f"${catalog.PHONE_ADDON['amount_cents'] / 100:.2f}")
     assert "$3.50/month" in out["extra_phone_number"] and "10 local numbers" in out["fresh_number_pack"]
     assert not sparky.needs_approval("blacksync_pricing") and not sparky.needs_approval("help_center")
+
+
+def test_sparky_number_purchase_needing_payment_links_to_the_numbers_page(client, script, monkeypatch):
+    from app.connector.tools import TOOLS
+
+    async def needs_payment(s, args):
+        return {"needs_payment": True, "checkout_url": "https://checkout.stripe.com/x"}
+
+    monkeypatch.setattr(TOOLS["buy_phone_number"], "handler", needs_payment)
+    replies, _ = script
+    replies += [_call("buy_phone_number", number="+17373657666"), {"content": "[Get this number](...)"}]
+    out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "buy it"}]}).json()
+    out = client.post("/api/sparky/decide", json={"messages": out["messages"], "approve": True}).json()
+    result = _last_tool(out["messages"])
+    assert result["buy_url"] == "/phone-numbers?area=737&number=%2B17373657666#get-number"
+    assert "checkout_url" not in result

@@ -18,6 +18,27 @@ import { searchNumberInventory, type AvailableNumber as Available } from "@/lib/
 
 type Pricing = MyPhoneNumbers["pricing"];
 
+/** A link like /phone-numbers?area=737&number=+17375550101#get-number (from Sparky) opens "Get a local number"
+ * with that area code filled in, scrolled into view and highlighted. */
+function linkedNumber(): { area: string; number: string } | null {
+  if (typeof window === "undefined") return null;
+  const q = new URLSearchParams(window.location.search);
+  const area = (q.get("area") ?? "").replace(/\D/g, "").slice(0, 3);
+  return area.length === 3 ? { area, number: q.get("number") ?? "" } : null;
+}
+
+function useSpotlight(active: boolean) {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    document.getElementById("get-number")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setOn(true);
+    const t = setTimeout(() => setOn(false), 4000);
+    return () => clearTimeout(t);
+  }, [active]);
+  return on;
+}
+
 /** What the next number costs: free while it's within the plan's included count, else the monthly add-on. */
 function nextNumberCost(p: Pricing): { free: boolean; text: string } {
   if (!p) return { free: false, text: "" };
@@ -36,9 +57,9 @@ function PriceLine({ pricing }: { pricing: Pricing }) {
 }
 
 /** The "Get a number" call to action: a dark card with an orange glow so it stands out on the page. */
-function GetNumberCard({ title, description, children }: { title: string; description: string; children: React.ReactNode }) {
+function GetNumberCard({ title, description, children, spotlight = false }: { title: string; description: string; children: React.ReactNode; spotlight?: boolean }) {
   return (
-    <section id="get-number" className="relative scroll-mt-6 overflow-hidden rounded-2xl bg-zinc-950 text-white shadow-lg ring-1 ring-zinc-900">
+    <section id="get-number" className={`relative scroll-mt-6 overflow-hidden rounded-2xl bg-zinc-950 text-white shadow-lg ring-1 transition-shadow duration-700 ${spotlight ? "ring-4 ring-brand-400 shadow-[0_0_0_8px_rgba(236,101,60,0.18)]" : "ring-zinc-900"}`}>
       <div
         aria-hidden
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(420px_220px_at_100%_0%,rgba(236,101,60,0.45),transparent_70%),radial-gradient(360px_200px_at_0%_100%,rgba(245,158,11,0.18),transparent_70%)]"
@@ -349,6 +370,9 @@ function NumberHealth({ n }: { n: PhoneNumberItem }) {
 function RequestNumber({ pricing, refresh }: { pricing: Pricing; refresh: () => void }) {
   const toast = useToast();
   const [area, setArea] = useState("");
+  const [linked] = useState(linkedNumber);
+  const spotlight = useSpotlight(!!linked);
+  useEffect(() => { if (linked) setArea(linked.area); }, [linked]);
   const [busy, setBusy] = useState(false);
 
   async function submit(e: FormEvent) {
@@ -367,7 +391,7 @@ function RequestNumber({ pricing, refresh }: { pricing: Pricing; refresh: () => 
   }
 
   return (
-    <GetNumberCard title="Get a local number" description="Tell us the area code you want and we'll set it up for you.">
+    <GetNumberCard spotlight={spotlight} title="Get a local number" description="Tell us the area code you want and we'll set it up for you.">
       <form onSubmit={submit} className="flex items-center gap-2">
         <Input
           value={area}
@@ -392,20 +416,24 @@ function BuyNumber({ pricing, refresh, carriers }: { pricing: Pricing; refresh: 
   const [results, setResults] = useState<Available[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [buying, setBuying] = useState<string | null>(null);
+  const [linked] = useState(linkedNumber);
+  const spotlight = useSpotlight(!!linked);
   // Numbered options, never provider names: 1 is the default, the rest are alternatives.
   const [line, setLine] = useState(0);
   const pick = Math.min(line, Math.max(carriers.length - 1, 0));
   const searchCarriers = carriers.length ? [carriers[pick]] : [];
 
-  async function search(e: FormEvent) {
-    e.preventDefault();
+  async function search(e?: FormEvent, code: string = area) {
+    e?.preventDefault();
     setSearching(true);
     setResults(null);
     try {
       const numbers = await searchNumberInventory(searchCarriers, (carrier) =>
-        api<{ numbers: Available[] }>(`/api/phone-numbers/available?area_code=${encodeURIComponent(area)}&carrier=${encodeURIComponent(carrier)}`),
+        api<{ numbers: Available[] }>(`/api/phone-numbers/available?area_code=${encodeURIComponent(code)}&carrier=${encodeURIComponent(carrier)}`),
       );
-      setResults(numbers);
+      // The number picked in Sparky goes first.
+      const want = linked?.number;
+      setResults(want ? [...numbers.filter((n) => n.number === want), ...numbers.filter((n) => n.number !== want)] : numbers);
     } catch (err) {
       toast((err as Error).message, "error");
     } finally {
@@ -441,8 +469,18 @@ function BuyNumber({ pricing, refresh, carriers }: { pricing: Pricing; refresh: 
     }
   }
 
+  // Opened from a link: search that area code straight away (once the number options are known).
+  const [autoSearched, setAutoSearched] = useState(false);
+  useEffect(() => {
+    if (!linked || autoSearched || !carriers.length) return;
+    setAutoSearched(true);
+    setArea(linked.area);
+    void search(undefined, linked.area);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linked, autoSearched, carriers.length]);
+
   return (
-    <GetNumberCard title="Get a local number" description="Choose a local number for outbound calls.">
+    <GetNumberCard spotlight={spotlight} title="Get a local number" description="Choose a local number for outbound calls.">
       {carriers.length > 1 && (
         <div className="flex gap-2" role="radiogroup" aria-label="Number option">
           {carriers.map((c, i) => (
@@ -477,9 +515,12 @@ function BuyNumber({ pricing, refresh, carriers }: { pricing: Pricing; refresh: 
         <ul className="max-h-80 divide-y divide-zinc-100 overflow-y-auto rounded-xl bg-white text-zinc-900">
           {results.length === 0 && <li className="px-5 py-4 text-sm text-zinc-500">No numbers available in that area code. Try a nearby one.</li>}
           {results.map((n) => (
-            <li key={n.number} className="flex items-center justify-between gap-3 px-5 py-2.5">
+            <li key={n.number} className={`flex items-center justify-between gap-3 px-5 py-2.5 ${linked?.number === n.number ? "bg-brand-50" : ""}`}>
               <div className="min-w-0">
-                <div className="font-mono text-sm tabular-nums">{n.friendly}</div>
+                <div className="font-mono text-sm tabular-nums">
+                  {n.friendly}
+                  {linked?.number === n.number && <span className="ml-2 rounded-full bg-brand-600 px-2 py-0.5 font-sans text-[10px] font-semibold text-white">Picked in Sparky</span>}
+                </div>
                 <div className="text-xs text-zinc-500">{[n.locality, n.region].filter(Boolean).join(", ")}</div>
               </div>
               <Button size="sm" variant="primary" onClick={() => void buy(n)} loading={buying === n.number} disabled={!!buying}>
