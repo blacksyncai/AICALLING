@@ -97,7 +97,7 @@ export interface Activity {
 }
 
 const BRAND: Record<string, string> = {
-  followupboss: "bg-[#1f6feb]", close: "bg-[#2f3e4e]", hubspot: "bg-[#ff7a59]", highlevel: "bg-[#188bf6]",
+  blacksync_crm: "bg-[#d2522b]", followupboss: "bg-[#1f6feb]", close: "bg-[#2f3e4e]", hubspot: "bg-[#ff7a59]", highlevel: "bg-[#188bf6]",
   pipedrive: "bg-[#1a1a1a]", salesforce: "bg-[#00a1e0]", zoho: "bg-[#e42527]", attio: "bg-[#0f0f0f]",
   google_sheets: "bg-[#0f9d58]", slack: "bg-[#4a154b]", hubspot_form: "bg-[#ff7a59]",
 };
@@ -113,6 +113,14 @@ export function Logo({ p }: { p: Provider }) {
   const [failed, setFailed] = useState(false);
   const initials = p.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
   const domain = DOMAIN[p.key];
+  if (p.key === "blacksync_crm" && !failed) {
+    return (
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-white ring-1 ring-zinc-200/80">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="https://crm.blacksync.ai/branding/blacksync-icon.svg" alt="" className="h-6 w-6" onError={() => setFailed(true)} />
+      </span>
+    );
+  }
   if (domain && !failed) {
     return (
       <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-white ring-1 ring-zinc-200/80">

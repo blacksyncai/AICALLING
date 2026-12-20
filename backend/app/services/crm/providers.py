@@ -4066,6 +4066,8 @@ class BlackSyncCloud(Provider):
         return await cloud_radar.segment(self, http, config, kind, value)
 
     key, name = "blacksync_cloud", "BlackSync Cloud"
+    # Replaced by BlackSync CRM: not offered for new connections; existing ones keep syncing until moved over.
+    retired = True
     description = "Sync completed calls, summaries and transcripts to your BlackSync Cloud CRM contacts."
     can_new_leads = False
     docs_url = "https://blacksync.cloud/landing"
@@ -4437,8 +4439,10 @@ class _WebhookCrm(Provider):
         return []
 
 
+from app.services.crm.blacksync_crm import BlackSyncCrm  # noqa: E402
+
 PROVIDERS: dict[str, Provider] = {p.key: p for p in (
-    BlackSyncCloud(), FollowUpBoss(), Close(), HubSpot(), HighLevel(), Pipedrive(), Salesforce(), ZohoCrm(), Attio(),
+    BlackSyncCrm(), BlackSyncCloud(), FollowUpBoss(), Close(), HubSpot(), HighLevel(), Pipedrive(), Salesforce(), ZohoCrm(), Attio(),
     BoldTrail(), Lofty(), SierraInteractive(), OracleSales(), RealGeeks(), Brivity(), Apollo(), Rechat(), BoomTown(), TotalExpert(), Cloze(), DealCloud(),
     _WebhookCrm("dealrelations", "DealRelations", "https://www.ibba.org/resource-center/supplier-directory/dealrelations-inc/"),
     _WebhookCrm("dealstudio", "Deal Studio", "https://businessbrokeragepress.com/dealstudio"),

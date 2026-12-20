@@ -129,7 +129,7 @@ async def overview(ctx: ManagerDep, db: DbDep):
         "can_activity": p.can_activity, "can_map_fields": p.can_map_fields,
         "fields": [{"name": f.name, "label": f.label, "secret": f.secret, "placeholder": f.placeholder, "help": f.help}
                    for f in p.auth_fields],
-    } for p in PROVIDERS.values()]
+    } for p in PROVIDERS.values() if not getattr(p, "retired", False) or any(c.provider == p.key for c in conns)]
     return {"providers": providers, "connections": [conn_to_dict(c) for c in conns],
             "nango_enabled": bool(settings.nango_secret_key)}
 
@@ -169,6 +169,8 @@ async def connect(key: str, body: ConnectIn, ctx: ManagerDep, db: DbDep):
         secret = secret.strip()
     config = {f.name: (body.fields.get(f.name) or "").strip() for f in p.auth_fields if not f.secret}
     existing = await _get_conn(db, ctx.org.id, key)
+    if getattr(p, "retired", False) and not existing:
+        raise HTTPException(status_code=400, detail=f"{p.name} has been replaced by BlackSync CRM. Connect BlackSync CRM instead.")
     if not secret and existing and existing.method == "api_key" and existing.secret_enc:
         secret = secret_store.decrypt_value(existing.secret_enc)  # updating non-secret fields only
     if not secret:
