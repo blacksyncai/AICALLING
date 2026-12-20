@@ -2,9 +2,11 @@
 
 import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowUp, Check, ExternalLink, FileSpreadsheet, MessageSquarePlus, PanelLeft, Paperclip, ShieldCheck, Trash2, Wrench, X, Zap,
+  ArrowUp, BarChart3, Check, ExternalLink, FileSpreadsheet, Hash, Megaphone, MessageSquarePlus, PanelLeft, Paperclip, Search,
+  ShieldCheck, Trash2, TrendingUp, Wrench, X, Zap,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { type ComponentType, type ReactNode, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { AiOrb } from "@/components/ui/ai-orb";
 import { api, fetcher } from "@/lib/api";
@@ -22,13 +24,13 @@ const STORE = "sparky-chats-v1";
 const MAX_FILE = 5 * 1024 * 1024;
 
 const BLOCKS = [
-  { art: ART.campaign, title: "Run a campaign", text: "Pick an agent, set calling hours and retries, and start dialing.",
+  { icon: Megaphone, art: ART.campaign, title: "Run a campaign", text: "Pick an agent, set calling hours and retries, and start dialing.",
     prompt: "Set up a campaign: call each lead 2 times a day from different numbers for the next 3 days. Ask me which agent and which leads." },
-  { art: ART.sheet, title: "Upload a lead list", text: "Attach a spreadsheet and say which agent should call it.",
+  { icon: FileSpreadsheet, art: ART.sheet, title: "Upload a lead list", text: "Attach a spreadsheet and say which agent should call it.",
     prompt: "I'm attaching a lead list. Import it and put it in a campaign with the right agent.", attach: true },
-  { art: ART.review, title: "Review my calls", text: "What happened, who's hot, and what to change.",
+  { icon: BarChart3, art: ART.review, title: "Review my calls", text: "What happened, who's hot, and what to change.",
     prompt: "Review my calls from the last 7 days: pickup rate, outcomes, hot leads to follow up, and what you'd change." },
-  { art: ART.boost, title: "Boost pickup rate", text: "Spot low answer rates and fix them with more numbers and rotation.",
+  { icon: TrendingUp, art: ART.boost, title: "Boost pickup rate", text: "Spot low answer rates and fix them with more numbers and rotation.",
     prompt: "My pickup rate feels low. Check my numbers and campaigns and recommend how to get more people to answer." },
 ];
 
@@ -133,6 +135,7 @@ export function Sparky() {
   const [busy, setBusy] = useState<false | "thinking" | "running">(false);
   const [error, setError] = useState<string | null>(null);
   const [panel, setPanel] = useState(false);
+  const [query, setQuery] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -220,6 +223,7 @@ export function Sparky() {
   }
 
   function startBlock(b: (typeof BLOCKS)[number]) {
+    setPanel(false);
     setInput(b.prompt);
     if (b.attach) fileRef.current?.click();
     boxRef.current?.focus();
@@ -289,32 +293,56 @@ export function Sparky() {
 
   return (
     <div className="-mx-4 -my-6 flex min-h-[calc(100vh-1rem)] sm:-mx-8 sm:-my-8">
-      {/* Chats */}
+      {/* Chats: pinned to the screen like a chat app's sidebar */}
       <aside className={cn(
-        "fixed inset-y-0 left-0 z-40 w-64 border-r border-zinc-200 bg-[#f4f1ee] p-3 transition-transform lg:static lg:z-auto lg:translate-x-0",
+        "fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-zinc-200 bg-[#f4f1ee] transition-transform lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:translate-x-0",
         panel ? "translate-x-0" : "-translate-x-full",
       )}>
-        <div className="mb-3 flex items-center gap-2 px-1">
+        <div className="flex items-center gap-2 px-4 pt-4 pb-3">
           <Pixel art={SPARKY} size={22} />
           <span className="font-display text-[15px] font-semibold text-zinc-900">Sparky</span>
           <button onClick={() => setPanel(false)} className="ml-auto rounded-lg p-1 text-zinc-500 hover:bg-white lg:hidden" aria-label="Close chats"><X className="h-4 w-4" /></button>
         </div>
-        <button onClick={newChat} className="mb-4 flex w-full items-center gap-2 rounded-xl bg-white px-3 py-2 text-sm font-medium text-zinc-800 shadow-sm ring-1 ring-zinc-200 hover:ring-brand-300">
-          <MessageSquarePlus className="h-4 w-4 text-brand-600" /> New chat
-        </button>
-        <p className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400">Chats</p>
-        <div className="space-y-0.5 overflow-y-auto">
-          {chats.length === 0 && <p className="px-2 py-1 text-sm text-zinc-400">Your chats show up here.</p>}
-          {chats.map((c) => (
-            <div key={c.id} className={cn("group flex items-center rounded-lg", c.id === chatId ? "bg-white shadow-sm" : "hover:bg-white/60")}>
-              <button onClick={() => { setChatId(c.id); setPanel(false); }} className="min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm text-zinc-700">
-                {c.title}
-              </button>
-              <button onClick={() => remove(c.id)} className="mr-1 hidden rounded p-1 text-zinc-400 hover:text-red-600 group-hover:block" aria-label="Delete chat">
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+        <div className="space-y-0.5 px-3">
+          <SideItem icon={MessageSquarePlus} label="New chat" onClick={newChat} strong />
+          <label className="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm text-zinc-600 focus-within:bg-white hover:bg-white/60">
+            <Search className="h-4 w-4 shrink-0 text-zinc-500" />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search chats"
+              className="min-w-0 flex-1 bg-transparent placeholder:text-zinc-600 focus:outline-none focus:placeholder:text-zinc-400" />
+          </label>
+        </div>
+        <p className="mt-4 px-5 pb-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400">Start</p>
+        <div className="space-y-0.5 px-3">
+          {BLOCKS.map((b) => <SideItem key={b.title} icon={b.icon} label={b.title} onClick={() => { newChat(); startBlock(b); }} />)}
+        </div>
+        <p className="mt-4 px-5 pb-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400">Go to</p>
+        <div className="space-y-0.5 px-3">
+          <SideItem icon={Megaphone} label="Campaigns" href="/campaigns" />
+          <SideItem icon={Hash} label="Phone numbers" href="/phone-numbers" />
+        </div>
+        <div className="mt-4 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+          {chats.length === 0 && <p className="px-2.5 py-1 text-sm text-zinc-400">Your chats show up here.</p>}
+          {groupChats(chats.filter((c) => !query.trim() || c.title.toLowerCase().includes(query.trim().toLowerCase()))).map(([label, list]) => (
+            <div key={label} className="mb-3">
+              <p className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400">{label}</p>
+              {list.map((c) => (
+                <div key={c.id} className={cn("group flex items-center rounded-lg", c.id === chatId ? "bg-white shadow-sm" : "hover:bg-white/60")}>
+                  <button onClick={() => { setChatId(c.id); setPanel(false); }} className="min-w-0 flex-1 truncate px-2.5 py-1.5 text-left text-sm text-zinc-700">
+                    {c.title}
+                  </button>
+                  <button onClick={() => remove(c.id)} className="mr-1 hidden rounded p-1 text-zinc-400 hover:text-red-600 group-hover:block" aria-label="Delete chat">
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
             </div>
           ))}
+        </div>
+        <div className="border-t border-zinc-200 p-3">
+          <div className="flex items-start gap-2 rounded-xl bg-white/70 px-3 py-2.5 text-xs text-zinc-500">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-brand-600" />
+            <span>Sparky asks before it dials, spends or changes anything. Runs on <span className="font-medium text-zinc-700">BlackSync Flash</span>.</span>
+          </div>
         </div>
       </aside>
       {panel && <button className="fixed inset-0 z-30 bg-black/20 lg:hidden" onClick={() => setPanel(false)} aria-label="Close chats" />}
@@ -461,4 +489,23 @@ function StepChips({ steps }: { steps: (Step & { approved?: boolean })[] }) {
       ))}
     </div>
   );
+}
+
+function SideItem({ icon: Icon, label, onClick, href, strong }: { icon: ComponentType<{ className?: string }>; label: string; onClick?: () => void; href?: string; strong?: boolean }) {
+  const cls = cn("flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-white/60",
+    strong ? "font-medium text-zinc-900" : "text-zinc-600 hover:text-zinc-900");
+  const inner = <><Icon className={cn("h-4 w-4 shrink-0", strong ? "text-brand-600" : "text-zinc-500")} />{label}</>;
+  return href ? <Link href={href} className={cls}>{inner}</Link> : <button onClick={onClick} className={cls}>{inner}</button>;
+}
+
+function groupChats(chats: Chat[]): [string, Chat[]][] {
+  const day = 86_400_000;
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const t = start.getTime();
+  const groups: [string, Chat[]][] = [["Today", []], ["Yesterday", []], ["Previous 7 days", []], ["Older", []]];
+  for (const c of [...chats].sort((a, b) => b.updated - a.updated)) {
+    const i = c.updated >= t ? 0 : c.updated >= t - day ? 1 : c.updated >= t - 7 * day ? 2 : 3;
+    groups[i][1].push(c);
+  }
+  return groups.filter(([, list]) => list.length);
 }
