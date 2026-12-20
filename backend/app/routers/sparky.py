@@ -496,3 +496,65 @@ async def decide(body: DecideIn, ctx: CtxDep, db: DbDep):
                   "ok": "error" not in data}
     return out
 
+
+
+# ── Saved chats ───────────────────────────────────────────────────────────────
+# Everyone sees and edits only their own chats in the account. A BlackSync admin viewing the account
+# (role "superadmin") can also read every person's chats there, read-only.
+
+
+class ChatSave(BaseModel):
+    title: str = Field(default="", max_length=200)
+    messages: list[dict] = Field(default_factory=list, max_length=400)
+    pending: dict | None = None
+    activity: dict = Field(default_factory=dict)
+
+
+def _chat_out(c, author: str | None = None, mine: bool = True) -> dict:
+    return {"id": str(c.id), "title": c.title, "messages": c.messages or [], "pending": c.pending,
+            "activity": c.activity or {}, "updated": int(c.updated_at.timestamp() * 1000) if c.updated_at else 0,
+            "author": author, "mine": mine}
+
+
+@router.get("/chats")
+async def list_chats(ctx: CtxDep, db: DbDep):
+    from sqlalchemy import select
+
+    from app.models.account import User
+    from app.models.sparky import SparkyChat
+
+    q = select(SparkyChat).where(SparkyChat.org_id == ctx.org.id)
+    if ctx.role != "superadmin":
+        q = q.where(SparkyChat.user_id == ctx.user.id)
+    rows = (await db.execute(q.order_by(SparkyChat.updated_at.desc()).limit(200))).scalars().all()
+    names = {u.id: (u.full_name or u.email) for u in (await db.execute(
+        select(User).where(User.id.in_({r.user_id for r in rows})))).scalars()} if rows else {}
+    return {"chats": [_chat_out(r, names.get(r.user_id), r.user_id == ctx.user.id) for r in rows]}
+
+
+@router.put("/chats/{chat_id}")
+async def save_chat(chat_id: uuid.UUID, body: ChatSave, ctx: CtxDep, db: DbDep):
+    from app.models.sparky import SparkyChat, _now
+
+    row = await db.get(SparkyChat, chat_id)
+    if row and (row.org_id != ctx.org.id or row.user_id != ctx.user.id):
+        raise HTTPException(404, "Chat not found")  # never overwrite someone else's chat
+    if len(json.dumps(body.messages, default=str)) > 2_000_000:
+        raise HTTPException(413, "This chat is too long to save. Start a new one.")
+    if row is None:
+        row = SparkyChat(id=chat_id, org_id=ctx.org.id, user_id=ctx.user.id)
+        db.add(row)
+    row.title, row.messages, row.pending, row.activity = body.title, body.messages, body.pending, body.activity
+    row.updated_at = _now()
+    await db.commit()
+    return {"ok": True}
+
+
+@router.delete("/chats/{chat_id}", status_code=204)
+async def delete_chat(chat_id: uuid.UUID, ctx: CtxDep, db: DbDep):
+    from app.models.sparky import SparkyChat
+
+    row = await db.get(SparkyChat, chat_id)
+    if row and row.org_id == ctx.org.id and row.user_id == ctx.user.id:
+        await db.delete(row)
+        await db.commit()

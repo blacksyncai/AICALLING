@@ -18,11 +18,10 @@ type Step = { tool: string; title: string; ok: boolean };
 type Pending = { id: string; tool: string; title: string; summary: string; spends: boolean };
 type Reply = { messages: Msg[]; steps: Step[]; pending: Pending | null; ran?: Step & { approved: boolean } };
 type FileIn = { name: string; text: string };
-type Chat = { id: string; title: string; messages: Msg[]; pending: Pending | null; activity: Record<number, Step[]>; updated: number };
+type Chat = { id: string; title: string; messages: Msg[]; pending: Pending | null; activity: Record<number, Step[]>; updated: number; author?: string | null; mine?: boolean };
 
-// Chats are kept per account and per person, so switching accounts (or an admin viewing a client) never
-// shows another account's conversations.
-const storeKey = (scope: string) => `sparky-chats-v2:${scope}`;
+// Chats are saved on the server per person and per account. An admin viewing an account can also read
+// (not change) everyone's Sparky chats there.
 const MAX_FILE = 5 * 1024 * 1024;
 
 const BLOCKS = [
@@ -43,23 +42,10 @@ const QUICK = [
   "How many credits do I have left?",
 ];
 
-function load(scope: string): Chat[] {
-  try {
-    localStorage.removeItem("sparky-chats-v1"); // the old browser-wide list mixed accounts together
-    const raw = localStorage.getItem(storeKey(scope));
-    return raw ? (JSON.parse(raw) as Chat[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function save(scope: string | null, chats: Chat[]) {
-  if (!scope) return;
-  try {
-    localStorage.setItem(storeKey(scope), JSON.stringify(chats.slice(0, 25)));
-  } catch {
-    /* storage full or blocked: chats just aren't remembered */
-  }
+function persist(c: Chat) {
+  if (c.mine === false) return;
+  api(`/api/sparky/chats/${c.id}`, { method: "PUT", body: JSON.stringify({ title: c.title, messages: c.messages, pending: c.pending, activity: c.activity }) })
+    .catch(() => { /* not saved: the chat still works for this visit */ });
 }
 
 function greeting() {
@@ -148,8 +134,12 @@ export function Sparky() {
 
   useEffect(() => {
     if (!scope) return;
-    setChats(load(scope));
+    try { localStorage.removeItem("sparky-chats-v1"); } catch { /* ignore */ }
+    let live = true;
+    setChats([]);
     setChatId(null);
+    api<Chat[]>("/api/sparky/chats").then((list) => { if (live) setChats(list); }).catch(() => {});
+    return () => { live = false; };
   }, [scope]);
   const chat = chats.find((c) => c.id === chatId) ?? null;
   const visible = (chat?.messages ?? []).filter((m, i) => m.role !== "tool" && ((m.content || "").trim() || chat?.activity[i + 1]));
@@ -160,9 +150,8 @@ export function Sparky() {
 
   const upsert = (c: Chat) =>
     setChats((prev) => {
-      const next = [c, ...prev.filter((x) => x.id !== c.id)];
-      save(scope, next);
-      return next;
+      persist(c);
+      return [c, ...prev.filter((x) => x.id !== c.id)];
     });
 
   async function pickFiles(list: FileList | null) {
@@ -194,7 +183,7 @@ export function Sparky() {
     if (!content || busy) return;
     setError(null);
     const note = files.length ? `\n\n${describeFiles(files)}` : "";
-    const base: Chat = chat ?? { id: crypto.randomUUID(), title: content.slice(0, 60), messages: [], pending: null, activity: {}, updated: Date.now() };
+    const base: Chat = chat && chat.mine !== false ? chat : { id: crypto.randomUUID(), title: content.slice(0, 60), messages: [], pending: null, activity: {}, updated: Date.now() };
     const draft: Chat = { ...base, pending: null, messages: [...base.messages, { role: "user", content: content + note }], updated: Date.now() };
     upsert(draft);
     setChatId(draft.id);
@@ -248,7 +237,8 @@ export function Sparky() {
   }
 
   function remove(id: string) {
-    setChats((prev) => { const next = prev.filter((c) => c.id !== id); save(scope, next); return next; });
+    setChats((prev) => prev.filter((c) => c.id !== id));
+    api(`/api/sparky/chats/${id}`, { method: "DELETE" }).catch(() => {});
     if (id === chatId) newChat();
   }
 
@@ -339,10 +329,11 @@ export function Sparky() {
                 <div key={c.id} className={cn("group flex items-center rounded-lg", c.id === chatId ? "bg-white shadow-sm" : "hover:bg-white/60")}>
                   <button onClick={() => { setChatId(c.id); setPanel(false); }} className="min-w-0 flex-1 truncate px-2.5 py-1.5 text-left text-sm text-zinc-700">
                     {c.title}
+                    {c.mine === false && c.author && <span className="block truncate text-[11px] text-zinc-400">{c.author}</span>}
                   </button>
-                  <button onClick={() => remove(c.id)} className="mr-1 hidden rounded p-1 text-zinc-400 hover:text-red-600 group-hover:block" aria-label="Delete chat">
+                  {c.mine !== false && <button onClick={() => remove(c.id)} className="mr-1 hidden rounded p-1 text-zinc-400 hover:text-red-600 group-hover:block" aria-label="Delete chat">
                     <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  </button>}
                 </div>
               ))}
             </div>
@@ -446,7 +437,7 @@ export function Sparky() {
               })}
 
               <AnimatePresence>
-                {chat.pending && !busy && (
+                {chat.pending && !busy && chat.mine !== false && (
                   <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="mb-5 ml-8 rounded-2xl border border-brand-200 bg-brand-50/60 p-4">
                     <div className="flex items-start gap-3">
                       <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-brand-600" />
@@ -479,7 +470,11 @@ export function Sparky() {
             </div>
             <div className="sticky bottom-0 bg-gradient-to-t from-[#f8f6f3] via-[#f8f6f3] to-transparent px-4 pt-6 pb-5 sm:px-8">
               <div className="mx-auto max-w-3xl">
-                {composer}
+                {chat.mine === false ? (
+                  <p className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-center text-sm text-amber-800">
+                    Read-only: this is {chat.author ?? "a team member"}&apos;s Sparky chat. Start a new chat to talk to Sparky yourself.
+                  </p>
+                ) : composer}
                 <p className="mt-2 text-center text-[11px] text-zinc-400">Sparky asks before it dials, spends or changes anything.</p>
               </div>
             </div>

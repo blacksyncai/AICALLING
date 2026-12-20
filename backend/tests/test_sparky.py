@@ -139,3 +139,31 @@ def test_sparky_number_purchase_needing_payment_links_to_the_numbers_page(client
 def test_sparky_chats_are_scoped_to_account_and_person(client):
     cfg = client.get("/api/sparky/config").json()
     assert cfg["scope"].count(":") == 1 and cfg["org"]
+
+
+def test_saved_chats_are_private_but_admins_can_read_them_in_the_account(client, make_client):
+    import uuid as _uuid
+
+    from tests.test_lead_finder import _account
+
+    org, owner = _account(client, make_client, name="Sparky Chat Co", credits=0)
+    cid = str(_uuid.uuid4())
+    chat = {"title": "Load my FSBO list", "messages": [{"role": "user", "content": "load my FSBO list"}], "activity": {}}
+    assert owner.put(f"/api/sparky/chats/{cid}", json=chat).status_code == 200
+    mine = owner.get("/api/sparky/chats").json()["chats"]
+    assert [c["title"] for c in mine] == ["Load my FSBO list"] and mine[0]["mine"] is True
+
+    # The BlackSync admin, viewing that account, reads it (read-only).
+    assert client.post("/api/auth/switch-org", json={"org_id": org["id"]}).status_code == 200
+    try:
+        seen = client.get("/api/sparky/chats").json()["chats"]
+        assert seen[0]["messages"][0]["content"] == "load my FSBO list" and seen[0]["mine"] is False and seen[0]["author"]
+        assert client.put(f"/api/sparky/chats/{cid}", json={**chat, "title": "x"}).status_code == 404
+        client.delete(f"/api/sparky/chats/{cid}")
+    finally:
+        client.post("/api/auth/switch-org", json={"org_id": None})
+    assert owner.get("/api/sparky/chats").json()["chats"][0]["title"] == "Load my FSBO list"  # untouched
+
+    # Another account never sees it.
+    _, other = _account(client, make_client, name="Other Sparky Co", credits=0)
+    assert other.get("/api/sparky/chats").json()["chats"] == []
