@@ -107,3 +107,14 @@ def test_sparky_review_is_one_tool_and_never_gives_up(client, script, monkeypatc
     assert [s["tool"] for s in out["steps"]] == ["review_calls", "list_calls"]  # repeats collapse into one chip
     assert out["messages"][-1]["content"] == "Pickup was 0% over 7 days."
     assert "Stop looking things up" in seen[-1][-1]["content"]
+
+
+def test_sparky_prices_come_from_the_catalog(client):
+    import asyncio
+
+    from app.services.billing import catalog
+
+    out = asyncio.run(sparky.blacksync_pricing(None, {}))
+    assert out["extra_phone_number"].startswith(f"${catalog.PHONE_ADDON['amount_cents'] / 100:.2f}")
+    assert "$3.50/month" in out["extra_phone_number"] and "10 local numbers" in out["fresh_number_pack"]
+    assert not sparky.needs_approval("blacksync_pricing") and not sparky.needs_approval("help_center")

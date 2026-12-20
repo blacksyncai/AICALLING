@@ -2,7 +2,7 @@
 
 import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowUp, Check, FileSpreadsheet, MessageSquarePlus, PanelLeft, Paperclip, ShieldCheck, Trash2, Wrench, X, Zap,
+  ArrowUp, Check, ExternalLink, FileSpreadsheet, MessageSquarePlus, PanelLeft, Paperclip, ShieldCheck, Trash2, Wrench, X, Zap,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
@@ -64,7 +64,9 @@ function greeting() {
 /** Just enough markdown for Sparky's replies: **bold**, `code`, bullets and numbered lists, paragraphs. */
 function Rich({ text }: { text: string }) {
   const inline = (s: string, key: number): ReactNode[] =>
-    s.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
+    s.split(/(\[[^\]]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s)\]]+|\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
+      const md = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+      if (md || /^https?:\/\//.test(part)) return <LinkOut key={`${key}-${i}`} href={md ? md[2] : part} label={md?.[1].replace(/\*\*/g, "")} />;
       if (part.startsWith("**") && part.endsWith("**")) return <strong key={`${key}-${i}`} className="font-semibold text-zinc-900">{part.slice(2, -2)}</strong>;
       if (part.startsWith("`") && part.endsWith("`")) return <code key={`${key}-${i}`} className="rounded bg-zinc-100 px-1 py-0.5 text-[0.85em]">{part.slice(1, -1)}</code>;
       return part;
@@ -100,7 +102,26 @@ function Rich({ text }: { text: string }) {
     );
   });
   flush();
-  return <div className="text-[15px] leading-relaxed text-zinc-700">{blocks}</div>;
+  return <div className="min-w-0 text-[15px] leading-relaxed text-zinc-700 [overflow-wrap:anywhere]">{blocks}</div>;
+}
+
+/** Links open in a new tab; checkout and billing links get a proper button so buying is one click. */
+function LinkOut({ href, label }: { href: string; label?: string }) {
+  let host = "";
+  try { host = new URL(href).hostname.replace(/^www\./, ""); } catch { /* not a URL */ }
+  const pay = /checkout\.stripe\.com|billing\.stripe\.com|\/billing/.test(href) || /purchase|checkout|pay/i.test(label ?? "");
+  if (pay)
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer"
+        className="my-1 inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 py-1.5 text-sm font-medium text-white no-underline shadow-sm hover:bg-brand-700">
+        {label ?? "Complete purchase"} <ExternalLink className="h-3.5 w-3.5" />
+      </a>
+    );
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="font-medium text-brand-700 underline decoration-brand-300 underline-offset-2 hover:text-brand-800">
+      {label ?? host ?? "link"}
+    </a>
+  );
 }
 
 export function Sparky() {
@@ -299,7 +320,7 @@ export function Sparky() {
       {panel && <button className="fixed inset-0 z-30 bg-black/20 lg:hidden" onClick={() => setPanel(false)} aria-label="Close chats" />}
 
       {/* Conversation */}
-      <section className="relative flex min-w-0 flex-1 flex-col">
+      <section className="relative flex min-w-0 flex-1 flex-col overflow-x-hidden">
         <div className="flex items-center gap-2 px-4 pt-4 sm:px-8 lg:hidden">
           <button onClick={() => setPanel(true)} className="rounded-lg p-1.5 text-zinc-600 hover:bg-white" aria-label="Show chats"><PanelLeft className="h-5 w-5" /></button>
         </div>
@@ -360,7 +381,7 @@ export function Sparky() {
                   <div key={i} className="mb-5">
                     {m.role === "user" ? (
                       <div className="flex justify-end">
-                        <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-zinc-900 px-4 py-2.5 text-[15px] text-white">
+                        <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl [overflow-wrap:anywhere] rounded-br-md bg-zinc-900 px-4 py-2.5 text-[15px] text-white">
                           {m.content.split("\n\n[Attached file:")[0]}
                           {m.content.includes("[Attached file:") && (
                             <span className="mt-1.5 flex items-center gap-1 text-xs text-zinc-300"><FileSpreadsheet className="h-3.5 w-3.5" /> spreadsheet attached</span>
@@ -387,7 +408,7 @@ export function Sparky() {
                       <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-brand-600" />
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-semibold text-zinc-900">Approve: {chat.pending.title}</p>
-                        <p className="mt-0.5 break-words text-sm text-zinc-600">{chat.pending.summary}</p>
+                        <p className="mt-0.5 text-sm text-zinc-600 [overflow-wrap:anywhere]">{chat.pending.summary}</p>
                         {chat.pending.spends && <p className="mt-1 text-xs text-brand-700">This dials real people or costs money.</p>}
                         <div className="mt-3 flex gap-2">
                           <button onClick={() => decide(true)} className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-brand-600">

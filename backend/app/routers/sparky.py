@@ -29,7 +29,7 @@ router = APIRouter(prefix="/api/sparky", tags=["sparky"])
 
 # What Sparky may use. Everything else the connector offers (account creation, CRM setup, ...) stays out.
 SPARKY_TOOLS = (
-    "review_calls", "get_started", "list_agents", "get_agent", "list_calls", "get_call", "get_analytics",
+    "review_calls", "blacksync_pricing", "help_center", "get_started", "list_agents", "get_agent", "list_calls", "get_call", "get_analytics",
     "list_contacts", "get_contact", "add_contacts", "import_contacts_csv", "update_contact", "bulk_update_contacts",
     "list_campaigns", "get_campaign", "create_campaign", "update_campaign", "start_campaign", "pause_campaign",
     "list_campaign_contacts", "call_campaign_contacts", "list_phone_numbers", "search_phone_numbers",
@@ -57,6 +57,13 @@ rate. Want to start with one of those?" Never refuse rudely.
 You have no live news or internet access: for current events, prices or who holds an office now, say you can't
 check live news instead of guessing.
 
+Facts about BlackSync: never state a price, plan limit, feature or policy from memory. Prices come only from
+blacksync_pricing or a tool result; how things work comes from help_center or tool results. If neither says, say
+you're not sure and point them to support, rather than guessing.
+
+Links: when a tool returns a checkout_url or other link, give it as a markdown link with a short label, e.g.
+[Complete purchase](url). Never paste a raw URL.
+
 How to work:
 - To review calls or results over a period, call review_calls ONCE: it has pickup rate, outcomes, per-number
   volume, per-campaign numbers and the hot leads. Don't page through list_calls; use get_call only to read one
@@ -73,9 +80,10 @@ How to work:
 - Campaigns are created paused; start_campaign starts dialing.
 
 Recommendations (when reviewing calls or results, offer them proactively, as a short "I'd recommend" list):
-- Pickup rate under ~20%, or more than ~60 calls per number per day: recommend buying more local numbers
-  (search_phone_numbers in the leads' area codes) and turning on number rotation, so each number dials less and
-  stays off spam lists. Say how many numbers you'd add and why.
+- Pickup rate under ~20%, or more than ~60 calls per number per day: recommend more local numbers (single numbers
+  via search_phone_numbers in the leads' area codes, or the Fresh Number Pack for high volume; check
+  blacksync_pricing for the cost) and number rotation, so each number dials less and stays off spam lists. Say how
+  many numbers you'd add and why.
 - Many no-answers: retries at a different time of day (e.g. morning and late afternoon) from a different number.
 - Lots of voicemails/screened calls: spread retries over days, keep calling hours 9-11 and 4-7 local.
 - Hot leads (interested, callback requested): point them out by name so the user can follow up.
@@ -151,6 +159,39 @@ async def review_calls(s: Session, args: dict) -> dict:
     }
 
 
+def _usd(cents: int) -> str:
+    return f"${cents / 100:,.2f}".replace(".00", "")
+
+
+async def blacksync_pricing(s: Session, args: dict) -> dict:
+    """BlackSync's real prices, read from the billing catalog (the same numbers checkout charges)."""
+    from app.services.billing import catalog as c
+
+    return {
+        "plans": [{"name": p["name"], "price": f"{_usd(p['amount_cents'])}/month", "included_credits": p["included_credits"],
+                   "limits": p.get("limits") or {}, "self_serve": p.get("self_serve", True)}
+                  for p in (c.PLANS[k] for k in c.PLAN_ORDER)],
+        "credit_packs": [{"name": p["name"], "credits": p["credits"], "price": _usd(p["amount_cents"])}
+                         for p in (c.CREDIT_PACKS[k] for k in c.PACK_ORDER)],
+        "extra_phone_number": f"{_usd(c.PHONE_ADDON['amount_cents'])}/month each (beyond the numbers the plan includes)",
+        "fresh_number_pack": f"{_usd(c.PHONE_PACK['amount_cents'])}/month for {c.PHONE_PACK['numbers']} local numbers, "
+                             f"each swapped for a fresh one every {c.PHONE_PACK['refresh_days']} days (spreads volume, "
+                             "keeps caller IDs off spam lists)",
+        "extra_agent_slot": f"{_usd(c.AGENT_ADDON['amount_cents'])}/month",
+        "lead_lookup": f"{c.LOOKUP_LIST_CENTS}¢ per owner record found (skip tracing)",
+        "manage_url": "https://blacksync.si/billing",
+    }
+
+
+async def help_center(s: Session, args: dict) -> dict:
+    """Search BlackSync's help-center articles for how the product works."""
+    from app.services.support.ai import search_articles
+
+    arts = await search_articles(s.db, str(args.get("query") or ""), limit=3)
+    return {"articles": [{"title": a.title, "summary": a.summary, "body": (a.body or "")[:2500]} for a in arts]
+            or "No article matched. Say you're not sure rather than guessing."}
+
+
 EXTRA_TOOLS = {
     "review_calls": {
         "description": "One-shot review of outbound calls over the last N days: pickup rate, outcomes, results per "
@@ -160,6 +201,19 @@ EXTRA_TOOLS = {
             "days": {"type": "integer", "minimum": 1, "maximum": 90, "description": "Default 7."},
             "campaign_id": {"type": "string", "description": "Only this campaign."}}, "additionalProperties": False},
         "handler": review_calls, "title": "Review calls",
+    },
+    "blacksync_pricing": {
+        "description": "BlackSync's real prices: plans, what each includes, calling-credit packs, extra phone numbers, "
+                       "the Fresh Number Pack, extra agent slots and lead lookups. Call this before saying any price.",
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        "handler": blacksync_pricing, "title": "Check pricing",
+    },
+    "help_center": {
+        "description": "Search BlackSync's help center for how a feature works (setup, settings, integrations, "
+                       "billing rules). Use it before explaining how BlackSync works.",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"],
+                       "additionalProperties": False},
+        "handler": help_center, "title": "Help center",
     },
 }
 
