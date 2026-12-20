@@ -137,4 +137,4 @@ def test_rejected_key_says_how_to_reconnect(monkeypatch):
         lambda req: httpx.Response(401, json={"message": "The BlackSync CRM token is missing, wrong or revoked."})))))
     with pytest.raises(CrmError, match=r"^Reconnect: get a new key in BlackSync CRM → Settings → BlackSync AI\.$"):
         run(P.verify(P.native_http("bsc_old", CFG), CFG))
-    assert P.auth_fields[0].help == "Paste your key from BlackSync CRM → Settings → BlackSync AI → Get my key."
+    assert P.auth_fields[0].help == "Paste your key from BlackSync CRM → Settings → BlackSync AI → Create API key."

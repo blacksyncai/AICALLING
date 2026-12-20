@@ -70,7 +70,7 @@ class BlackSyncCrm(Provider):
     # One field: the key names its workspace, and the CRM always lives at crm.blacksync.ai.
     auth_fields = [
         AuthField("api_key", "API key", placeholder="bsc_…",
-                  help="Paste your key from BlackSync CRM → Settings → BlackSync AI → Get my key."),
+                  help="Paste your key from BlackSync CRM → Settings → BlackSync AI → Create API key."),
     ]
 
     # ── connection ────────────────────────────────────────────────────────────
