@@ -805,6 +805,18 @@ answer one of the account's phone numbers. Calling hours are local times in the 
                      "description": "0=Mon … 6=Sun."},
        "timezone": {"type": "string", "description": "IANA time zone."},
        "max_attempts": {"type": "integer", "minimum": 1, "maximum": 10},
+       "retry_schedule": {"type": "array", "items": {"type": "integer", "minimum": 1},
+                          "description": "Minutes to wait before each retry of an unanswered contact, in order "
+                                         "(e.g. [240, 1200] = again 4 h later, then the next day). Overrides "
+                                         "max_attempts/retry_delay_minutes."},
+       "number_rotation_enabled": {"type": "boolean", "description": "Spread calls across caller_number_pool."},
+       "caller_number_pool": {"type": "array", "items": STR,
+                              "description": "The account's own numbers (E.164) to call from in rotation."},
+       "retry_caller_policy": {"type": "string", "enum": ["same", "different"],
+                               "description": "different = each retry calls from another number in the pool."},
+       "try_other_numbers": {"type": "boolean", "description": "Contacts with several phones: try each one."},
+       "rounds_per_number": {"type": "integer", "minimum": 1, "maximum": 10},
+       "number_gap_minutes": {"type": "integer", "minimum": 1, "maximum": 1440},
        "max_concurrent_calls": {"type": "integer", "minimum": 1, "maximum": 20}},
       ["name", "agent_id"], read_only=False)
 async def create_campaign(s: Session, args: dict) -> dict:
@@ -963,12 +975,25 @@ async def call_contact_tool(s: Session, args: dict) -> dict:
 
 @tool("update_campaign", "Edit a campaign",
       """Changes a campaign's name, agent, calling hours (HH:MM in its time zone), days (0=Mon … 6=Sun), time zone,
-retries, concurrency or caller number. Only the fields you pass change.""",
+retries (retry_schedule), number rotation (which of the account's numbers to call from, and a different one on each
+retry), concurrency or caller number. Only the fields you pass change.""",
       {"campaign_id": ID, "name": STR, "description": STR, "agent_id": ID,
        "call_window_start": STR, "call_window_end": STR,
        "call_days": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}},
        "timezone": STR, "max_attempts": {"type": "integer", "minimum": 1, "maximum": 10},
        "retry_delay_minutes": {"type": "integer", "minimum": 1},
+       "retry_schedule": {"type": "array", "items": {"type": "integer", "minimum": 1},
+                          "description": "Minutes to wait before each retry of an unanswered contact, in order "
+                                         "(e.g. [240, 1200] = again 4 h later, then the next day). Overrides "
+                                         "max_attempts/retry_delay_minutes."},
+       "number_rotation_enabled": {"type": "boolean", "description": "Spread calls across caller_number_pool."},
+       "caller_number_pool": {"type": "array", "items": STR,
+                              "description": "The account's own numbers (E.164) to call from in rotation."},
+       "retry_caller_policy": {"type": "string", "enum": ["same", "different"],
+                               "description": "different = each retry calls from another number in the pool."},
+       "try_other_numbers": {"type": "boolean", "description": "Contacts with several phones: try each one."},
+       "rounds_per_number": {"type": "integer", "minimum": 1, "maximum": 10},
+       "number_gap_minutes": {"type": "integer", "minimum": 1, "maximum": 1440},
        "max_concurrent_calls": {"type": "integer", "minimum": 1, "maximum": 20}, "phone_number_id": ID},
       ["campaign_id"], read_only=False, idempotent=True)
 async def update_campaign_tool(s: Session, args: dict) -> dict:

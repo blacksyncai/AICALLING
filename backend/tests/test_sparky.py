@@ -1,0 +1,96 @@
+"""Sparky: reads run straight away, changes wait for Approve, attached spreadsheets import by file name."""
+
+import json
+
+import pytest
+
+from app.routers import sparky
+
+
+def _call(tool_name, **args):
+    return {"content": "", "tool_calls": [{"id": "x", "type": "function",
+                                           "function": {"name": tool_name, "arguments": json.dumps(args)}}]}
+
+
+@pytest.fixture
+def script(monkeypatch):
+    replies, seen = [], []
+
+    async def fake(messages):
+        seen.append(messages)
+        reply = replies.pop(0)
+        return reply(messages) if callable(reply) else reply
+
+    monkeypatch.setattr(sparky, "_complete", fake)
+    return replies, seen
+
+
+def _last_tool(messages):
+    return json.loads([m for m in messages if m["role"] == "tool"][-1]["content"])
+
+
+def test_sparky_reads_then_waits_for_approval_and_imports_the_file(client, agent_id, script):
+    replies, seen = script
+    replies += [
+        _call("list_agents"),
+        lambda msgs: _call("create_campaign", name="Sparky test list", agent_id=agent_id,
+                           retry_schedule=[240, 1200], retry_caller_policy="different"),
+    ]
+    files = [{"name": "leads.csv", "text": "name,phone,city\nAna Ruiz,+15125550181,Austin\nBo Li,+15125550182,Waco\n"}]
+    r = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "Load leads.csv"}],
+                                              "files": files})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["steps"][0]["tool"] == "list_agents" and out["steps"][0]["ok"]
+    pending = out["pending"]
+    assert pending["tool"] == "create_campaign" and "different number" in pending["summary"]
+    assert not any(c["name"] == "Sparky test list" for c in client.get("/api/campaigns/").json()["campaigns"])
+
+    # Approve: the campaign is made, then the model asks to import the attached file into it.
+    def import_it(msgs):
+        camp = _last_tool(msgs)
+        assert camp["name"] == "Sparky test list", camp
+        return _call("import_contacts_csv", file="leads.csv", campaign_id=camp["id"])
+
+    replies += [import_it]
+    out = client.post("/api/sparky/decide", json={"messages": out["messages"], "files": files, "approve": True}).json()
+    assert out["ran"] == {"tool": "create_campaign", "title": "Create a campaign", "approved": True, "ok": True}
+    assert out["pending"]["tool"] == "import_contacts_csv"
+
+    replies += [{"content": "Done: 2 leads are in Sparky test list."}]
+    out = client.post("/api/sparky/decide", json={"messages": out["messages"], "files": files, "approve": True}).json()
+    result = _last_tool(out["messages"])
+    assert "error" not in result, result
+    assert out["messages"][-1]["content"].startswith("Done")
+    assert out["pending"] is None
+
+    # The model never got the CSV text itself, and tool ids are provider-safe.
+    assert all("Ana Ruiz" not in json.dumps(m) for m in seen[-1] if m["role"] != "tool")
+    ids = [c["id"] for m in out["messages"] if m.get("tool_calls") for c in m["tool_calls"]]
+    assert ids and all(len(i) == 9 and i.isalnum() for i in ids)
+
+
+def test_sparky_decline_and_typing_instead_of_approving(client, agent_id, script):
+    replies, _ = script
+    replies += [_call("pause_campaign", campaign_id="00000000-0000-0000-0000-000000000000"),
+                {"content": "Okay, I won't."}]
+    out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "pause it"}]}).json()
+    assert out["pending"]["tool"] == "pause_campaign"
+    out2 = client.post("/api/sparky/decide", json={"messages": out["messages"], "approve": False}).json()
+    assert _last_tool(out2["messages"])["declined"] is True and out2["ran"]["approved"] is False
+
+    replies += [{"content": "Sure, what instead?"}]
+    msgs = out["messages"] + [{"role": "user", "content": "actually never mind"}]
+    out3 = client.post("/api/sparky/chat", json={"messages": msgs}).json()
+    assert "didn't approve" in _last_tool(out3["messages"])["error"]
+    assert client.post("/api/sparky/decide", json={"messages": out3["messages"], "approve": True}).status_code == 409
+
+
+def test_sparky_tool_list_has_no_raw_csv_and_rotation_fields():
+    specs = {s["function"]["name"]: s["function"]["parameters"] for s in sparky.tool_specs()}
+    assert "csv" not in specs["import_contacts_csv"]["properties"] and "file" in specs["import_contacts_csv"]["required"]
+    for name in ("create_campaign", "update_campaign"):
+        props = specs[name]["properties"]
+        assert {"retry_schedule", "caller_number_pool", "retry_caller_policy", "number_rotation_enabled"} <= set(props)
+    assert sparky.needs_approval("start_campaign") and not sparky.needs_approval("list_calls")
+    assert "create_account" not in specs

@@ -1,0 +1,443 @@
+"use client";
+
+import { AnimatePresence, motion } from "motion/react";
+import {
+  ArrowUp, Check, FileSpreadsheet, MessageSquarePlus, PanelLeft, Paperclip, ShieldCheck, Trash2, Wrench, X, Zap,
+} from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import useSWR from "swr";
+import { AiOrb } from "@/components/ui/ai-orb";
+import { api, fetcher } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { ART, Pixel, SPARKY } from "./pixel";
+
+type Msg = { role: "user" | "assistant" | "tool"; content: string; tool_calls?: unknown[]; tool_call_id?: string; name?: string };
+type Step = { tool: string; title: string; ok: boolean };
+type Pending = { id: string; tool: string; title: string; summary: string; spends: boolean };
+type Reply = { messages: Msg[]; steps: Step[]; pending: Pending | null; ran?: Step & { approved: boolean } };
+type FileIn = { name: string; text: string };
+type Chat = { id: string; title: string; messages: Msg[]; pending: Pending | null; activity: Record<number, Step[]>; updated: number };
+
+const STORE = "sparky-chats-v1";
+const MAX_FILE = 5 * 1024 * 1024;
+
+const BLOCKS = [
+  { art: ART.campaign, title: "Run a campaign", text: "Pick an agent, set calling hours and retries, and start dialing.",
+    prompt: "Set up a campaign: call each lead 2 times a day from different numbers for the next 3 days. Ask me which agent and which leads." },
+  { art: ART.sheet, title: "Upload a lead list", text: "Attach a spreadsheet and say which agent should call it.",
+    prompt: "I'm attaching a lead list. Import it and put it in a campaign with the right agent.", attach: true },
+  { art: ART.review, title: "Review my calls", text: "What happened, who's hot, and what to change.",
+    prompt: "Review my calls from the last 7 days: pickup rate, outcomes, hot leads to follow up, and what you'd change." },
+  { art: ART.boost, title: "Boost pickup rate", text: "Spot low answer rates and fix them with more numbers and rotation.",
+    prompt: "My pickup rate feels low. Check my numbers and campaigns and recommend how to get more people to answer." },
+];
+
+const QUICK = [
+  "Call everyone who didn't pick up again tomorrow from a different number",
+  "Which leads are hot right now?",
+  "Pause all running campaigns",
+  "How many credits do I have left?",
+];
+
+function load(): Chat[] {
+  try {
+    const raw = localStorage.getItem(STORE);
+    return raw ? (JSON.parse(raw) as Chat[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function save(chats: Chat[]) {
+  try {
+    localStorage.setItem(STORE, JSON.stringify(chats.slice(0, 25)));
+  } catch {
+    /* storage full or blocked: chats just aren't remembered */
+  }
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? "Morning" : h < 18 ? "Afternoon" : "Evening";
+}
+
+/** Just enough markdown for Sparky's replies: **bold**, `code`, bullets and numbered lists, paragraphs. */
+function Rich({ text }: { text: string }) {
+  const inline = (s: string, key: number): ReactNode[] =>
+    s.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
+      if (part.startsWith("**") && part.endsWith("**")) return <strong key={`${key}-${i}`} className="font-semibold text-zinc-900">{part.slice(2, -2)}</strong>;
+      if (part.startsWith("`") && part.endsWith("`")) return <code key={`${key}-${i}`} className="rounded bg-zinc-100 px-1 py-0.5 text-[0.85em]">{part.slice(1, -1)}</code>;
+      return part;
+    });
+  const blocks: ReactNode[] = [];
+  let list: { ordered: boolean; items: string[] } | null = null;
+  const flush = () => {
+    if (!list) return;
+    const Tag = list.ordered ? "ol" : "ul";
+    blocks.push(
+      <Tag key={blocks.length} className={cn("my-1.5 space-y-1 pl-5", list.ordered ? "list-decimal" : "list-disc marker:text-brand-500")}>
+        {list.items.map((it, i) => <li key={i}>{inline(it, i)}</li>)}
+      </Tag>,
+    );
+    list = null;
+  };
+  text.split("\n").forEach((line) => {
+    const bullet = line.match(/^\s*[-*•]\s+(.*)$/);
+    const num = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (bullet || num) {
+      const ordered = !!num;
+      if (list && list.ordered !== ordered) flush();
+      list = list ?? { ordered, items: [] };
+      list.items.push((bullet ?? num)![1]);
+      return;
+    }
+    flush();
+    if (!line.trim()) return;
+    const h = line.match(/^#{1,4}\s+(.*)$/);
+    blocks.push(
+      h ? <p key={blocks.length} className="mt-2 font-semibold text-zinc-900">{inline(h[1], blocks.length)}</p>
+        : <p key={blocks.length} className="my-1">{inline(line, blocks.length)}</p>,
+    );
+  });
+  flush();
+  return <div className="text-[15px] leading-relaxed text-zinc-700">{blocks}</div>;
+}
+
+export function Sparky() {
+  const { data: cfg } = useSWR<{ model: string; user: string | null; org: string }>("/api/sparky/config", fetcher);
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [chatId, setChatId] = useState<string | null>(null);
+  const [input, setInput] = useState("");
+  const [files, setFiles] = useState<FileIn[]>([]);
+  const [busy, setBusy] = useState<false | "thinking" | "running">(false);
+  const [error, setError] = useState<string | null>(null);
+  const [panel, setPanel] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => setChats(load()), []);
+  const chat = chats.find((c) => c.id === chatId) ?? null;
+  const visible = (chat?.messages ?? []).filter((m, i) => m.role !== "tool" && ((m.content || "").trim() || chat?.activity[i + 1]));
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [chat?.messages.length, busy, chat?.pending]);
+
+  const upsert = (c: Chat) =>
+    setChats((prev) => {
+      const next = [c, ...prev.filter((x) => x.id !== c.id)];
+      save(next);
+      return next;
+    });
+
+  async function pickFiles(list: FileList | null) {
+    if (!list) return;
+    const out: FileIn[] = [];
+    for (const f of Array.from(list)) {
+      if (f.size > MAX_FILE) { setError(`${f.name} is over 5 MB. Split it into smaller files.`); continue; }
+      if (!/\.(csv|tsv|txt)$/i.test(f.name)) { setError(`${f.name}: export it as CSV first (File → Download → CSV).`); continue; }
+      out.push({ name: f.name, text: await f.text() });
+    }
+    setFiles((prev) => [...prev.filter((p) => !out.some((o) => o.name === p.name)), ...out].slice(0, 5));
+  }
+
+  function describeFiles(fs: FileIn[]) {
+    return fs.map((f) => {
+      const lines = f.text.split(/\r?\n/).filter((l) => l.trim());
+      return `[Attached file: ${f.name} — ${Math.max(0, lines.length - 1)} rows. Columns: ${lines[0] ?? ""}. First rows:\n${lines.slice(1, 4).join("\n")}]`;
+    }).join("\n");
+  }
+
+  function finish(base: Chat, out: Reply) {
+    const turn = out.messages.length;
+    const steps = [...(out.ran ? [out.ran] : []), ...out.steps];
+    upsert({ ...base, messages: out.messages, pending: out.pending, activity: steps.length ? { ...base.activity, [turn]: steps } : base.activity, updated: Date.now() });
+  }
+
+  async function send(text: string) {
+    const content = text.trim();
+    if (!content || busy) return;
+    setError(null);
+    const note = files.length ? `\n\n${describeFiles(files)}` : "";
+    const base: Chat = chat ?? { id: crypto.randomUUID(), title: content.slice(0, 60), messages: [], pending: null, activity: {}, updated: Date.now() };
+    const draft: Chat = { ...base, pending: null, messages: [...base.messages, { role: "user", content: content + note }], updated: Date.now() };
+    upsert(draft);
+    setChatId(draft.id);
+    setInput("");
+    setBusy("thinking");
+    try {
+      const out = await api<Reply>("/api/sparky/chat", { method: "POST", body: JSON.stringify({ messages: draft.messages, files: allFiles(draft) }) });
+      finish(draft, out);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Sparky couldn't answer. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Files stay with the chat for this visit so an approved import still has them.
+  const [chatFiles, setChatFiles] = useState<Record<string, FileIn[]>>({});
+  function allFiles(c: Chat) {
+    const merged = [...(chatFiles[c.id] ?? []), ...files.filter((f) => !(chatFiles[c.id] ?? []).some((x) => x.name === f.name))];
+    if (files.length) { setChatFiles((p) => ({ ...p, [c.id]: merged })); setFiles([]); }
+    return merged;
+  }
+
+  async function decide(approve: boolean) {
+    if (!chat || busy) return;
+    setError(null);
+    setBusy(approve ? "running" : "thinking");
+    try {
+      const out = await api<Reply>("/api/sparky/decide", { method: "POST", body: JSON.stringify({ messages: chat.messages, files: chatFiles[chat.id] ?? [], approve }) });
+      finish(chat, out);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function startBlock(b: (typeof BLOCKS)[number]) {
+    setInput(b.prompt);
+    if (b.attach) fileRef.current?.click();
+    boxRef.current?.focus();
+  }
+
+  function newChat() {
+    setChatId(null);
+    setInput("");
+    setFiles([]);
+    setError(null);
+    setPanel(false);
+  }
+
+  function remove(id: string) {
+    setChats((prev) => { const next = prev.filter((c) => c.id !== id); save(next); return next; });
+    if (id === chatId) newChat();
+  }
+
+  const name = cfg?.user;
+  const composer = (
+    <form
+      onSubmit={(e) => { e.preventDefault(); send(input); }}
+      className="rounded-[22px] border border-zinc-200 bg-white p-2 shadow-[0_1px_0_rgba(0,0,0,0.02),0_12px_32px_-16px_rgba(33,27,24,0.18)] focus-within:border-brand-300"
+    >
+      {files.length > 0 && (
+        <div className="flex flex-wrap gap-2 px-2 pt-1 pb-2">
+          {files.map((f) => (
+            <span key={f.name} className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 text-xs text-zinc-700">
+              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+              {f.name}
+              <button type="button" onClick={() => setFiles((p) => p.filter((x) => x.name !== f.name))} aria-label={`Remove ${f.name}`} className="text-zinc-400 hover:text-zinc-700">
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <textarea
+        ref={boxRef}
+        value={input}
+        onChange={(e) => setInput(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input); } }}
+        rows={chat ? 1 : 2}
+        placeholder={chat ? "Reply to Sparky…" : "What should your agents do today?"}
+        className="block max-h-48 min-h-[44px] w-full resize-none bg-transparent px-3 py-2 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+      />
+      <div className="flex items-center gap-1.5 px-1">
+        <input ref={fileRef} type="file" accept=".csv,.tsv,.txt" multiple hidden onChange={(e) => { pickFiles(e.target.files); e.target.value = ""; }} />
+        <button type="button" onClick={() => fileRef.current?.click()} className="inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 text-sm text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800" aria-label="Attach a spreadsheet">
+          <Paperclip className="h-4 w-4" />
+          <span className="hidden sm:inline">Spreadsheet</span>
+        </button>
+        <span className="inline-flex h-7 items-center gap-1 rounded-full border border-zinc-200 px-2.5 text-xs font-medium text-zinc-600">
+          <Zap className="h-3 w-3 fill-brand-500 text-brand-500" /> BlackSync Flash
+        </span>
+        <button
+          type="submit"
+          disabled={!input.trim() || !!busy}
+          className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-xl bg-zinc-900 text-white transition hover:bg-brand-600 disabled:bg-zinc-200 disabled:text-zinc-400"
+          aria-label="Send"
+        >
+          <ArrowUp className="h-4 w-4" />
+        </button>
+      </div>
+    </form>
+  );
+
+  return (
+    <div className="-mx-4 -my-6 flex min-h-[calc(100vh-1rem)] sm:-mx-8 sm:-my-8">
+      {/* Chats */}
+      <aside className={cn(
+        "fixed inset-y-0 left-0 z-40 w-64 border-r border-zinc-200 bg-[#f4f1ee] p-3 transition-transform lg:static lg:z-auto lg:translate-x-0",
+        panel ? "translate-x-0" : "-translate-x-full",
+      )}>
+        <div className="mb-3 flex items-center gap-2 px-1">
+          <Pixel art={SPARKY} size={22} />
+          <span className="font-display text-[15px] font-semibold text-zinc-900">Sparky</span>
+          <button onClick={() => setPanel(false)} className="ml-auto rounded-lg p-1 text-zinc-500 hover:bg-white lg:hidden" aria-label="Close chats"><X className="h-4 w-4" /></button>
+        </div>
+        <button onClick={newChat} className="mb-4 flex w-full items-center gap-2 rounded-xl bg-white px-3 py-2 text-sm font-medium text-zinc-800 shadow-sm ring-1 ring-zinc-200 hover:ring-brand-300">
+          <MessageSquarePlus className="h-4 w-4 text-brand-600" /> New chat
+        </button>
+        <p className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400">Chats</p>
+        <div className="space-y-0.5 overflow-y-auto">
+          {chats.length === 0 && <p className="px-2 py-1 text-sm text-zinc-400">Your chats show up here.</p>}
+          {chats.map((c) => (
+            <div key={c.id} className={cn("group flex items-center rounded-lg", c.id === chatId ? "bg-white shadow-sm" : "hover:bg-white/60")}>
+              <button onClick={() => { setChatId(c.id); setPanel(false); }} className="min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm text-zinc-700">
+                {c.title}
+              </button>
+              <button onClick={() => remove(c.id)} className="mr-1 hidden rounded p-1 text-zinc-400 hover:text-red-600 group-hover:block" aria-label="Delete chat">
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      </aside>
+      {panel && <button className="fixed inset-0 z-30 bg-black/20 lg:hidden" onClick={() => setPanel(false)} aria-label="Close chats" />}
+
+      {/* Conversation */}
+      <section className="relative flex min-w-0 flex-1 flex-col">
+        <div className="flex items-center gap-2 px-4 pt-4 sm:px-8 lg:hidden">
+          <button onClick={() => setPanel(true)} className="rounded-lg p-1.5 text-zinc-600 hover:bg-white" aria-label="Show chats"><PanelLeft className="h-5 w-5" /></button>
+        </div>
+
+        {!chat ? (
+          <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-4 py-10 sm:px-8">
+            <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="mb-7 flex flex-col items-center text-center">
+              <motion.div animate={{ y: [0, -4, 0] }} transition={{ duration: 2.4, repeat: Infinity, ease: "easeInOut" }}>
+                <Pixel art={SPARKY} size={64} title="Sparky" />
+              </motion.div>
+              <h1 className="mt-4 font-display text-3xl font-semibold tracking-tight text-zinc-900 sm:text-4xl">
+                {greeting()}{name ? `, ${name}` : ""}. <span className="text-brand-600">Let&apos;s fill your calendar.</span>
+              </h1>
+              <p className="mt-2 max-w-lg text-[15px] text-zinc-500">
+                Tell Sparky what you want in plain words. It sets up campaigns, loads your lists and reviews your calls,
+                and asks before anything dials or costs money.
+              </p>
+            </motion.div>
+            {composer}
+            <div className="mt-3 flex flex-wrap justify-center gap-2">
+              {QUICK.map((q) => (
+                <button key={q} onClick={() => send(q)} className="rounded-full border border-zinc-200 bg-white/70 px-3 py-1.5 text-xs text-zinc-600 hover:border-brand-300 hover:text-zinc-900">
+                  {q}
+                </button>
+              ))}
+            </div>
+            <div className="mt-10">
+              <p className="mb-3 text-sm font-medium text-zinc-900">Get started <span className="font-normal text-zinc-400">— choose a building block</span></p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {BLOCKS.map((b, i) => (
+                  <motion.button
+                    key={b.title}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: 0.05 * i }}
+                    onClick={() => startBlock(b)}
+                    className="group flex items-center gap-4 rounded-2xl border border-zinc-200 bg-white p-4 text-left transition hover:-translate-y-0.5 hover:border-brand-300 hover:shadow-[0_12px_28px_-18px_rgba(236,101,60,0.6)]"
+                  >
+                    <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-brand-50 transition group-hover:bg-brand-100">
+                      <Pixel art={b.art} size={34} />
+                    </span>
+                    <span>
+                      <span className="block font-medium text-zinc-900">{b.title}</span>
+                      <span className="block text-sm text-zinc-500">{b.text}</span>
+                    </span>
+                  </motion.button>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="mx-auto w-full max-w-3xl flex-1 px-4 pt-6 pb-40 sm:px-8">
+              {visible.map((m, i) => {
+                const index = chat.messages.indexOf(m);
+                const steps = chat.activity[index + 1] ?? [];
+                return (
+                  <div key={i} className="mb-5">
+                    {m.role === "user" ? (
+                      <div className="flex justify-end">
+                        <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-zinc-900 px-4 py-2.5 text-[15px] text-white">
+                          {m.content.split("\n\n[Attached file:")[0]}
+                          {m.content.includes("[Attached file:") && (
+                            <span className="mt-1.5 flex items-center gap-1 text-xs text-zinc-300"><FileSpreadsheet className="h-3.5 w-3.5" /> spreadsheet attached</span>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex gap-3">
+                        <Pixel art={SPARKY} size={22} className="mt-1 shrink-0" />
+                        <div className="min-w-0 flex-1">
+                          {m.content.trim() && <Rich text={m.content} />}
+                          {steps.length > 0 && <StepChips steps={steps} />}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              <AnimatePresence>
+                {chat.pending && !busy && (
+                  <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="mb-5 ml-8 rounded-2xl border border-brand-200 bg-brand-50/60 p-4">
+                    <div className="flex items-start gap-3">
+                      <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-brand-600" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-zinc-900">Approve: {chat.pending.title}</p>
+                        <p className="mt-0.5 break-words text-sm text-zinc-600">{chat.pending.summary}</p>
+                        {chat.pending.spends && <p className="mt-1 text-xs text-brand-700">This dials real people or costs money.</p>}
+                        <div className="mt-3 flex gap-2">
+                          <button onClick={() => decide(true)} className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-brand-600">
+                            <Check className="h-4 w-4" /> Approve
+                          </button>
+                          <button onClick={() => decide(false)} className="rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50">
+                            Not now
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {busy && (
+                <div className="mb-5 flex items-center gap-3 text-sm text-zinc-500">
+                  <AiOrb state={busy === "running" ? "tool-call" : "thinking"} size="md" />
+                  {busy === "running" ? "Working on it…" : "Sparky is thinking…"}
+                </div>
+              )}
+              {error && <p className="mb-5 rounded-xl bg-red-50 px-4 py-2.5 text-sm text-red-700">{error}</p>}
+              <div ref={endRef} />
+            </div>
+            <div className="sticky bottom-0 bg-gradient-to-t from-[#f8f6f3] via-[#f8f6f3] to-transparent px-4 pt-6 pb-5 sm:px-8">
+              <div className="mx-auto max-w-3xl">
+                {composer}
+                <p className="mt-2 text-center text-[11px] text-zinc-400">Sparky asks before it dials, spends or changes anything.</p>
+              </div>
+            </div>
+          </>
+        )}
+        {!chat && error && <p className="mx-auto mb-6 max-w-3xl rounded-xl bg-red-50 px-4 py-2.5 text-sm text-red-700">{error}</p>}
+      </section>
+    </div>
+  );
+}
+
+function StepChips({ steps }: { steps: (Step & { approved?: boolean })[] }) {
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {steps.map((s, i) => (
+        <span key={i} className={cn(
+          "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]",
+          s.approved === false ? "border-zinc-200 text-zinc-400 line-through" : s.ok ? "border-zinc-200 bg-white text-zinc-500" : "border-red-200 bg-red-50 text-red-600",
+        )}>
+          {s.approved ? <Check className="h-3 w-3 text-emerald-600" /> : <Wrench className="h-3 w-3" />}
+          {s.title}
+        </span>
+      ))}
+    </div>
+  );
+}

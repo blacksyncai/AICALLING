@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, ArrowUp, BarChart3, BookOpen, Bot, CalendarCheck, ChevronLeft, ChevronsUpDown, Coins, Contact, CreditCard, Hash, LayoutDashboard, LogOut, Megaphone, Menu, Lock, PhoneCall, Plug, Radar, Search, UserRound, UserSearch, X, Truck } from "lucide-react";
+import { ArrowRight, ArrowUp, BarChart3, BookOpen, Bot, CalendarCheck, ChevronLeft, ChevronsUpDown, Coins, Contact, CreditCard, Hash, LayoutDashboard, LogOut, Megaphone, Menu, Lock, PhoneCall, Plug, Radar, Search, Sparkles, UserRound, UserSearch, X, Truck } from "lucide-react";
 import useSWR from "swr";
 import type { Entitlements } from "@/components/billing/types";
 import { fetcher } from "@/lib/api";
@@ -20,7 +20,8 @@ type NavItem = { href: string; label: string; icon: typeof Bot; managersOnly?: b
   feature?: "radar" };
 
 const NAV: { title: string | null; items: NavItem[] }[] = [
-  { title: null, items: [{ href: "/dashboard", label: "Dashboard", icon: LayoutDashboard }] },
+  { title: null, items: [{ href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+    { href: "/sparky", label: "Sparky", icon: Sparkles, badge: "New" }] },
   {
     title: "Build",
     items: [

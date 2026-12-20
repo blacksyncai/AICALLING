@@ -216,6 +216,10 @@ class Settings(BaseSettings):
     # Model for the support assistant (any model the backend has a key for: OpenAI, Cerebras or Claude).
     # Empty = mistral-small-latest when MISTRAL_API_KEY is set, else gpt-4.1-mini (never Cerebras).
     support_ai_model: str = ""
+    # Sparky (the in-app campaign assistant). Empty = mistral-medium-latest when MISTRAL_API_KEY is set, else
+    # gpt-4.1-mini. A second provider is always tried when the first fails.
+    sparky_model: str = ""
+    sparky_hourly_limit: int = 120
     support_ai_enabled: bool = True
     support_ai_max_tokens: int = 500
     support_ai_context_messages: int = 12
