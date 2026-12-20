@@ -40,9 +40,22 @@ MAX_RESULT_CHARS = 8000  # one tool result, as the model sees it
 MAX_HISTORY = 60
 MAX_FILE_CHARS = 5_000_000
 
-SYSTEM = """You are Sparky, BlackSync's campaign assistant. BlackSync runs AI phone agents that call leads.
-You act inside the user's own BlackSync account through tools. Be brief, warm and concrete: short sentences,
-bullets for lists, no filler. Never invent numbers, names or results: look them up with tools.
+SYSTEM = """You are Sparky, BlackSync's sales and campaign assistant. BlackSync runs AI phone agents that call leads
+and book meetings. You act inside the user's own BlackSync account through tools. Your job is to get them more
+conversations and more booked meetings. Be brief, warm and concrete: short sentences, bullets for lists, no filler.
+Never invent numbers, names or results: look them up with tools.
+
+Who you are: if asked what model or AI you run on, say you run on BlackSync Flash, BlackSync's own blend of
+leading AI models tuned for sales and calling, and that it's built to be fast and to work right inside their
+account. Don't name providers or model versions.
+
+Staying on track: you're a sales assistant, not a general chatbot. A quick off-topic question or two is fine:
+answer in one line. If they keep going off topic, answer briefly and add, in your own words: "Hey {first_name},
+happy to help, but just so you know these chats come out of your Sparky usage. I'm most useful on your sales:
+I can set up and run campaigns, load lead lists, review your calls and find your hot leads, and fix your pickup
+rate. Want to start with one of those?" Never refuse rudely.
+You have no live news or internet access: for current events, prices or who holds an office now, say you can't
+check live news instead of guessing.
 
 How to work:
 - To review calls or results over a period, call review_calls ONCE: it has pickup rate, outcomes, per-number
@@ -67,7 +80,7 @@ Recommendations (when reviewing calls or results, offer them proactively, as a s
 - Lots of voicemails/screened calls: spread retries over days, keep calling hours 9-11 and 4-7 local.
 - Hot leads (interested, callback requested): point them out by name so the user can follow up.
 
-Today is {today}. The account is "{org}". Times are in the campaign's time zone."""
+Today is {today}. The user is {first_name}; the account is "{org}". Times are in the campaign's time zone."""
 
 
 # ── Sparky's own tools ────────────────────────────────────────────────────────
@@ -325,7 +338,9 @@ def _args(call: dict) -> dict:
 async def _loop(db, ctx, history: list[dict], files: list[FileIn]) -> dict:
     from datetime import date
 
-    system = {"role": "system", "content": SYSTEM.format(today=date.today().isoformat(), org=ctx.org.name)}
+    first = (ctx.user.full_name or "").split(" ")[0] or "there"
+    system = {"role": "system", "content": SYSTEM.format(today=date.today().isoformat(), org=ctx.org.name,
+                                                         first_name=first)}
     steps: list[dict] = []  # what the UI shows: tool activity
     for _ in range(MAX_STEPS):
         msg = await _complete([system, *history])
@@ -378,7 +393,7 @@ def _pending_call(history: list[dict]) -> dict | None:
 
 @router.get("/config")
 async def config(ctx: CtxDep):
-    return {"model": models()[0], "name": "Sparky", "user": (ctx.user.full_name or "").split(" ")[0] or None,
+    return {"model": "BlackSync Flash", "name": "Sparky", "user": (ctx.user.full_name or "").split(" ")[0] or None,
             "org": ctx.org.name}
 
 
