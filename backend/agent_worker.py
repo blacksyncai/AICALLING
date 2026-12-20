@@ -2104,7 +2104,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
 
     # Phone calls: hang up after a long silence (a voicemail that's recording, or a dead line) instead of
     # sitting on the line — and billing — until the carrier cuts it off.
-    silence = {"agent": "", "user": "", "since": _time.monotonic(), "checked_in": False}
+    silence = {"agent": "", "user": "", "since": _time.monotonic(), "checked_in": False, "nudges": 0}
     words = {"any": False}
 
     def _activity(kind: str):
@@ -2117,6 +2117,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                 silence["since"] = _time.monotonic()
                 if kind == "user" and state == "speaking":
                     silence["checked_in"] = False
+                    silence["nudges"] = 0
             if kind == "agent" and state in ("speaking", "thinking"):
                 owed.update(text="", nudged=0)  # the agent is answering
             if kind == "agent" and prev == "speaking" and state == "listening" and held["text"]:
@@ -2174,7 +2175,13 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     SILENT_PICKUP_CHECK_IN, SILENT_PICKUP_HANG_UP = 8.0, 15.0
     OWED_REPLY_AFTER = 3.5  # the contact spoke and the agent has said nothing back for this long
     OWED_GIVE_UP = 15.0  # still no reply after two retries: fall back to the normal check-in and hang-up
-    from app.agent.runtime import check_in_line
+    from app.agent.runtime import (asked_to_hold, check_in_line, in_booking, quiet_plan, still_there_line,
+                                   take_your_time_line)
+
+    def _last_contact_words() -> str:
+        if owed["text"]:
+            return owed["text"]
+        return next((t.get("text") or "" for t in reversed(run.transcript) if t.get("role") == "user"), "")
 
     def _contact_said_anything() -> bool:
         return bool(screen["passed"] or vm["heard"].strip() or any(
@@ -2227,6 +2234,9 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                 continue
             idle = _time.monotonic() - silence["since"]
             owed_for = _time.monotonic() - owed["at"] if owed["text"] else 0.0
+            if owed["text"] and asked_to_hold(owed["text"]):
+                # "Hold on, let me check my calendar": stay quiet and let them look (no prompt to answer it).
+                owed.update(text="", nudged=0)
             if (owed["text"] and owed["nudged"] < 2 and not opening.get("pending")
                     and owed_for > OWED_REPLY_AFTER * (owed["nudged"] + 1)):
                 # They spoke and got nothing back: answer them, don't ask whether they can hear us.
@@ -2243,6 +2253,32 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             if owed["text"] and owed_for < OWED_GIVE_UP:
                 # The contact spoke last. "Hello? Can you hear me okay?" right after their "Yes." ignores them
                 # (Dec 18: John Wicker, Lee Schwartz): it's only for when the agent spoke last and got silence.
+                continue
+            if _contact_said_anything():
+                # Mid-conversation: someone thinking or checking their calendar. Ask gently and give them time
+                # instead of "Can you hear me?" at 7 s and a hang-up 8 s later.
+                patient = asked_to_hold(_last_contact_words()) or in_booking(run.transcript)
+                nudges, hang_up_after = quiet_plan(patient)
+                n = silence["nudges"]
+                if n < len(nudges) and idle > nudges[n][0]:
+                    silence["nudges"] = n + 1
+                    silence["checked_in"] = True
+                    kind = nudges[n][1]
+                    log.info("quiet_nudge", room=ctx.room.name, seconds=round(idle, 1), kind=kind, patient=patient)
+                    try:
+                        session.say(take_your_time_line(language) if kind == "take_your_time" else
+                                    still_there_line(language), allow_interruptions=True)
+                    except Exception as exc:
+                        log.warning("silence_check_in_failed", error=str(exc)[:120])
+                    continue
+                if n >= len(nudges) and idle > hang_up_after:
+                    log.info("silence_hangup", room=ctx.room.name, seconds=round(idle, 1), mute=False,
+                             patient=patient)
+                    run.transcript.append({"role": "tool", "tool": "end_call", "args": {"reason": "silence"},
+                                           "result": {"success": True}, "ts": round(_time.monotonic() - run.t0, 2)})
+                    _mark_ended()
+                    await _delete_room(ctx.room.name)
+                    return
                 continue
             if not silence["checked_in"] and idle > CHECK_IN_AFTER:
                 silence["checked_in"] = True

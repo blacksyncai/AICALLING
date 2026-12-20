@@ -1239,3 +1239,98 @@ def held_short_answer(text: str, heard_at: float, agent_stopped: float, min_word
     """
     words = len((text or "").split())
     return 0 < words < max(min_words, 1) + 1 and words <= 3 and agent_stopped - heard_at <= 2.5
+
+
+# ── Quiet line mid-call ──────────────────────────────────────────────────────
+# "Hello? Can you hear me okay?" is for a pickup where nobody has said a word. Once the contact has spoken, a
+# quiet line is usually someone thinking or checking something (their calendar while booking): the agent waits
+# longer and asks gently ("Are you still there?"), and when they asked it to hold or it's mid-booking it gives
+# them time first ("No rush, take your time").
+
+STILL_THERE_LINES = {
+    "en": "Are you still there?",
+    "zh": "您还在吗？",
+    "es": "¿Sigue ahí?",
+    "pt": "Ainda está aí?",
+    "fr": "Vous êtes toujours là ?",
+    "de": "Sind Sie noch da?",
+    "it": "È ancora lì?",
+    "ar": "هل ما زلت معي؟",
+    "hi": "क्या आप अभी भी लाइन पर हैं?",
+    "tl": "Nandiyan pa po ba kayo?",
+    "vi": "Anh chị còn nghe máy không ạ?",
+    "ko": "아직 계세요?",
+    "ja": "まだいらっしゃいますか？",
+    "ru": "Вы ещё на линии?",
+    "tr": "Hâlâ orada mısınız?",
+    "pl": "Czy jest Pan jeszcze?",
+    "nl": "Bent u er nog?",
+}
+
+TAKE_YOUR_TIME_LINES = {
+    "en": "No rush, take your time. I'm still here.",
+    "zh": "不着急，您慢慢来，我在线等您。",
+    "es": "Sin prisa, tómese su tiempo. Aquí sigo.",
+    "pt": "Sem pressa, fique à vontade. Continuo aqui.",
+    "fr": "Prenez votre temps, je suis toujours là.",
+    "de": "Kein Stress, lassen Sie sich Zeit. Ich bin noch dran.",
+    "it": "Nessuna fretta, faccia con calma. Sono ancora qui.",
+    "ar": "لا عجلة، خذ وقتك. أنا ما زلت معك.",
+    "hi": "कोई जल्दी नहीं, आराम से देख लीजिए। मैं लाइन पर हूँ।",
+    "tl": "Walang pong madalian, take your time po. Nandito pa rin po ako.",
+    "vi": "Không vội đâu ạ, anh chị cứ từ từ. Em vẫn đang chờ máy.",
+    "ko": "천천히 하세요. 저 계속 기다리고 있을게요.",
+    "ja": "ごゆっくりどうぞ。このままお待ちしています。",
+    "ru": "Не торопитесь, я на линии.",
+    "tr": "Acele yok, rahatça bakın. Hattayım.",
+    "pl": "Spokojnie, proszę się nie spieszyć. Jestem na linii.",
+    "nl": "Geen haast, neem gerust de tijd. Ik ben er nog.",
+}
+
+
+def still_there_line(language: str | None) -> str:
+    return STILL_THERE_LINES.get((language or "en").split("-")[0], STILL_THERE_LINES["en"])
+
+
+def take_your_time_line(language: str | None) -> str:
+    return TAKE_YOUR_TIME_LINES.get((language or "en").split("-")[0], TAKE_YOUR_TIME_LINES["en"])
+
+
+_HOLD_CUES = (
+    "hold on", "hang on", "one sec", "one second", "just a sec", "wait a sec", "give me a sec", "just a moment",
+    "one moment", "give me a moment", "give me a min", "just a minute", "wait a minute", "bear with me", "let me check", "let me look", "let me see", "let me pull",
+    "let me find", "let me grab", "let me get my", "checking my", "my calendar", "my schedule", "looking at my",
+    "pull up my", "un momento", "un segundo", "espere", "espera", "déjame ver", "dejame ver",
+    "déjeme ver", "dejeme ver", "permítame", "permitame",
+)
+
+
+def asked_to_hold(text: str | None) -> bool:
+    """The contact asked the agent to wait or said they're checking something."""
+    t = (text or "").lower().replace("’", "'")
+    return bool(t) and any(c in t for c in _HOLD_CUES)
+
+
+_BOOKING_TOOLS = {"check_availability", "book_appointment", "book_meeting", "find_existing_meeting",
+                  "reschedule_meeting"}
+_BOOKING_WORDS = re.compile(
+    r"\b(calendar|schedule|scheduling|availability|available|appointment|book|booking|slot|slots|meeting|"
+    r"what time|which time|what day|which day|does .{0,30} work|works for you|monday|tuesday|wednesday|"
+    r"thursday|friday|saturday|sunday|tomorrow|morning|afternoon|evening|\d{1,2}(:\d\d)?\s?(am|pm|a\.m\.|p\.m\.))\b")
+
+
+def in_booking(transcript: list[dict]) -> bool:
+    """The call is at the booking step: a calendar tool ran recently or the agent's last words were about times."""
+    recent = transcript[-8:]
+    if any(t.get("role") == "tool" and t.get("tool") in _BOOKING_TOOLS for t in recent):
+        return True
+    last_agent = next((t.get("text") or "" for t in reversed(transcript) if t.get("role") == "assistant"), "")
+    return bool(_BOOKING_WORDS.search(last_agent.lower()))
+
+
+def quiet_plan(patient: bool) -> tuple[list[tuple[float, str]], float]:
+    """Mid-call quiet line: [(seconds of quiet before this nudge, line kind)], then seconds after the last nudge
+    before hanging up. Patient = they asked to hold or it's mid-booking (checking a calendar takes a while)."""
+    if patient:
+        return [(15.0, "take_your_time"), (15.0, "still_there")], 20.0
+    return [(10.0, "still_there")], 12.0

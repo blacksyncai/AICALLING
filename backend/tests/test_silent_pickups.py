@@ -35,3 +35,21 @@ def test_a_live_word_or_an_inbound_call_is_left_alone():
     quiet = [{"role": "assistant", "text": "Thanks for calling, how can I help?"}]
     assert silent_pickup_outcome(_call("insufficient_conversation", quiet, call_type="inbound"), None) is None
     assert silent_pickup_outcome(_call("not_interested", quiet), None) is None
+
+
+def test_mid_call_quiet_line_waits_and_asks_gently():
+    from app.agent.runtime import asked_to_hold, in_booking, quiet_plan, still_there_line, take_your_time_line
+
+    # Checking a calendar while booking: no "can you hear me", a long wait, "take your time" first.
+    assert asked_to_hold("Hold on, let me check my calendar real quick")
+    assert asked_to_hold("un momento, déjame ver")
+    assert not asked_to_hold("Yeah that sounds good")
+    assert in_booking([{"role": "assistant", "text": "Would Tuesday at 2 pm or Thursday morning work better?"}])
+    assert in_booking([{"role": "tool", "tool": "check_availability"}, {"role": "user", "text": "ok"}])
+    assert not in_booking([{"role": "assistant", "text": "Got it. And how long have you owned the home?"}])
+    nudges, hang_up = quiet_plan(True)
+    assert nudges[0] == (15.0, "take_your_time") and sum(s for s, _ in nudges) + hang_up >= 45
+    nudges, hang_up = quiet_plan(False)
+    assert nudges[0][0] >= 10 and nudges[0][1] == "still_there"
+    assert "hear me" not in still_there_line("en").lower() and still_there_line("es") == "¿Sigue ahí?"
+    assert take_your_time_line("en").startswith("No rush")
