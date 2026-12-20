@@ -47,6 +47,21 @@ def _person_contact(p: dict) -> Contact:
                    extra={k: p.get(k) for k in ("last_activity_at", "source") if p.get(k)})
 
 
+RECONNECT = "Reconnect: get a new key in BlackSync CRM → Settings → BlackSync AI."
+
+
+class _CrmHttp(NativeHttp):
+    """A rejected key reads as one plain step to fix it."""
+
+    async def request(self, method, path, *, params=None, json=None):
+        try:
+            return await super().request(method, path, params=params, json=json)
+        except CrmError as exc:
+            if exc.status == 401:
+                raise CrmError(RECONNECT, 401) from None
+            raise
+
+
 class BlackSyncCrm(Provider):
     key, name = "blacksync_crm", "BlackSync CRM"
     description = "Push every AI call into your BlackSync CRM: the person, their lead's stage, the summary and transcript."
@@ -55,7 +70,7 @@ class BlackSyncCrm(Provider):
     # One field: the key names its workspace, and the CRM always lives at crm.blacksync.ai.
     auth_fields = [
         AuthField("api_key", "API key", placeholder="bsc_…",
-                  help="In BlackSync CRM: Settings → Integrations → BlackSync AI → Create token."),
+                  help="Paste your key from BlackSync CRM → Settings → BlackSync AI → Get my key."),
     ]
 
     # ── connection ────────────────────────────────────────────────────────────
@@ -82,7 +97,7 @@ class BlackSyncCrm(Provider):
     def native_http(self, secret, config):
         if not secret or secret != secret.strip() or any(c.isspace() for c in secret):
             raise CrmError("Paste only the API key, without 'Bearer' or spaces.")
-        return NativeHttp(self.base_url(config) + API, headers={"Authorization": f"Bearer {secret}"})
+        return _CrmHttp(self.base_url(config) + API, headers={"Authorization": f"Bearer {secret}"})
 
     async def verify(self, http, config):
         me = (await http.request("GET", "/me")).get("data") or {}

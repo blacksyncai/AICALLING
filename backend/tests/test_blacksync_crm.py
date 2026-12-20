@@ -130,3 +130,11 @@ def test_blacksync_cloud_is_retired_for_new_connections(client):
     assert "blacksync_crm" in keys and "blacksync_cloud" not in keys
     r = client.post("/api/integrations/crm/blacksync_cloud/connect", json={"fields": {"api_key": "x"}})
     assert r.status_code in (400, 403, 404), r.text
+
+
+def test_rejected_key_says_how_to_reconnect(monkeypatch):
+    monkeypatch.setattr(BaseHttp, "client_factory", staticmethod(lambda: httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda req: httpx.Response(401, json={"message": "The BlackSync CRM token is missing, wrong or revoked."})))))
+    with pytest.raises(CrmError, match=r"^Reconnect: get a new key in BlackSync CRM → Settings → BlackSync AI\.$"):
+        run(P.verify(P.native_http("bsc_old", CFG), CFG))
+    assert P.auth_fields[0].help == "Paste your key from BlackSync CRM → Settings → BlackSync AI → Get my key."
