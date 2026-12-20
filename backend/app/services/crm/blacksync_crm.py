@@ -49,15 +49,13 @@ def _person_contact(p: dict) -> Contact:
 
 class BlackSyncCrm(Provider):
     key, name = "blacksync_crm", "BlackSync CRM"
-    description = ("BlackSync's own CRM: every AI call lands on the person and their lead with the summary, "
-                   "transcript and outcome, leads move through your pipelines, and Radar finds who to call.")
+    description = "Push every AI call into your BlackSync CRM: the person, their lead's stage, the summary and transcript."
     docs_url = DEFAULT_URL
     can_new_leads = True
+    # One field: the key names its workspace, and the CRM always lives at crm.blacksync.ai.
     auth_fields = [
-        AuthField("api_key", "CRM API token", placeholder="bsc_…",
-                  help="BlackSync CRM → Settings → Integrations → BlackSync AI → Create token."),
-        AuthField("instance_url", "CRM address", secret=False, placeholder=DEFAULT_URL,
-                  help="Leave empty for crm.blacksync.ai. Only change it for a private CRM address."),
+        AuthField("api_key", "API key", placeholder="bsc_…",
+                  help="In BlackSync CRM: Settings → Integrations → BlackSync AI → Create token."),
     ]
 
     # ── connection ────────────────────────────────────────────────────────────
@@ -83,7 +81,7 @@ class BlackSyncCrm(Provider):
 
     def native_http(self, secret, config):
         if not secret or secret != secret.strip() or any(c.isspace() for c in secret):
-            raise CrmError("Paste only the CRM API token, without 'Bearer' or spaces.")
+            raise CrmError("Paste only the API key, without 'Bearer' or spaces.")
         return NativeHttp(self.base_url(config) + API, headers={"Authorization": f"Bearer {secret}"})
 
     async def verify(self, http, config):
