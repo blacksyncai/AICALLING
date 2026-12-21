@@ -130,3 +130,47 @@ def test_prospector_stops_when_the_balance_is_empty(client, treg, monkeypatch):
 
     asyncio.run(go())
     assert pz.SEARCH_TOOL not in treg  # nothing was bought
+
+
+def test_deep_search_finds_missing_numbers_at_cost_plus_markup(client, treg, monkeypatch):
+    import asyncio
+
+    from app.database import AsyncSessionLocal
+    from app.models.account import Organization
+    from app.models.prospector import ProspectAgent
+
+    base = pz._call
+    caps = []
+
+    async def deep(tool_id, body, max_cost_usd=None, timeout=60.0):
+        if tool_id == pz.PHONE_TOOL and max_cost_usd and max_cost_usd > pz.PHONE_MAX_USD:
+            caps.append(max_cost_usd)
+            n = int(body["linkedin_url"].rsplit("-", 1)[1])
+            return ({"output": {"phone": "+12145550102"}}, 200_000) if n == 2 else ({"output": {}}, 0)
+        return await base(tool_id, body, max_cost_usd=max_cost_usd, timeout=timeout)
+
+    monkeypatch.setattr(pz, "_call", deep)
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            org = Organization(name="Deep search co", lookup_balance_cents=500)
+            db.add(org)
+            await db.flush()
+            agent = ProspectAgent(org_id=org.id, name="Deep", query="CFOs in Texas", schedule="once", per_run=4,
+                                  want_email=True, want_phone=True, status="active", tags=[])
+            db.add(agent)
+            await db.commit()
+            first = await pz.run(db, agent)
+            offer = first["deep_search_available"]
+            assert offer["people"] == 2 and offer["max_each_cents"] == 31 and offer["max_total_cents"] == 62, first
+            await db.refresh(org)
+            bal = org.lookup_balance_cents
+            out = await pz.deep_search(db, org, agent_id=agent.id, limit=2, max_each_cents=31)
+            assert out["searched"] == 2 and out["found"] == 1 and out["charged_cents"] == 26, out  # 20¢ cost + 6¢
+            await db.refresh(org)
+            assert org.lookup_balance_cents == bal - 26
+            assert caps == [0.25, 0.25]
+            again = await pz.deep_search(db, org, agent_id=agent.id, limit=2, max_each_cents=31)
+            assert again["status"] == "nothing_to_search"  # each person is deep-searched once
+
+    asyncio.run(go())

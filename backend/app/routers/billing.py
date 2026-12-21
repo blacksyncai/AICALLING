@@ -665,6 +665,8 @@ class BillingSettingsIn(BaseModel):
     prospect_profile_cents: int | None = Field(default=None, ge=0, le=10_000)
     prospect_email_cents: int | None = Field(default=None, ge=0, le=10_000)
     prospect_phone_cents: int | None = Field(default=None, ge=0, le=10_000)
+    prospect_deep_max_cents: int | None = Field(default=None, ge=0, le=500)
+    prospect_deep_markup_cents: int | None = Field(default=None, ge=0, le=500)
     prospect_free_contacts: int | None = Field(default=None, ge=0, le=1000)
     prospect_max_per_run: int | None = Field(default=None, ge=1, le=1000)
     prospect_monthly_cap_cents: int | None = Field(default=None, ge=0, le=10_000_000)

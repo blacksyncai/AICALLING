@@ -1833,6 +1833,29 @@ async def run_lead_agent(s: Session, args: dict) -> dict:
     return await _start_run(s, agent, limit)
 
 
+@tool("deep_search_prospects", "Deep search for missing numbers",
+      """For people a lead agent delivered without a phone number: tries pricier phone sources. Each number found
+costs our data cost + a small markup, never more than max_each_cents; nothing is charged when no number is found.
+Use when a run result has deep_search_available (or prospector_status shows deep_search_waiting): tell the user how
+many people, the most each can cost (deep_search.max_each_cents) and the most in total, and pass those numbers.""",
+      {"agent_id": ID, "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "How many people to try."},
+       "max_each_cents": {"type": "integer", "minimum": 1, "maximum": 500,
+                          "description": "The most one found number may cost, as told to the user."}},
+      ["limit", "max_each_cents"], read_only=False, destructive=True, open_world=True)
+async def deep_search_prospects(s: Session, args: dict) -> dict:
+    from app.services import prospector as pz
+
+    ctx = s.need_manager()
+    if not pz.enabled():
+        raise ToolError("Prospector isn't switched on for BlackSync yet.")
+    agent_id = _uuid(args, "agent_id", False)
+    try:
+        return await pz.deep_search(s.db, ctx.org, agent_id=agent_id, limit=_int(args, "limit", 25, 1, 100),
+                                    max_each_cents=_int(args, "max_each_cents", 0, 1, 500), user_id=s.user.id)
+    except pz.ProspectorError as exc:
+        raise _prospector_error(exc)
+
+
 @tool("list_prospects", "People Prospector found",
       "People a lead agent (or all agents) delivered, newest first, with title, company, email, phone and contact id.",
       {"agent_id": ID, "limit": LIMIT})

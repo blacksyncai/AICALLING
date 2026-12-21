@@ -29,6 +29,8 @@ interface BillingSettings {
   prospect_email_cents?: number;
   prospect_phone_cents?: number;
   prospect_free_contacts?: number;
+  prospect_deep_max_cents?: number;
+  prospect_deep_markup_cents?: number;
   prospect_max_per_run?: number;
   prospect_monthly_cap_cents?: number;
   stripe_ready: boolean;
@@ -251,6 +253,8 @@ const PROSPECT_FIELDS: [keyof BillingSettings, string, string, boolean][] = [
   ["prospect_profile_cents", "Profile price ($)", "Name, title, company, LinkedIn. Charged for every person delivered.", true],
   ["prospect_email_cents", "Email price ($)", "Added only when a verified work email is found.", true],
   ["prospect_phone_cents", "Phone price ($)", "Added only when a direct phone is found.", true],
+  ["prospect_deep_max_cents", "Deep search: most we pay per number ($)", "For numbers the standard lookup missed. The standard lookup stops at $0.06.", true],
+  ["prospect_deep_markup_cents", "Deep search: your markup ($)", "Added to our cost, only when a number is found. The client approves the max first.", true],
   ["prospect_free_contacts", "Free contacts per account", "Once, to try it.", false],
   ["prospect_max_per_run", "Most people per run", "", false],
   ["prospect_monthly_cap_cents", "Monthly limit per account ($)", "0 = no limit.", true],

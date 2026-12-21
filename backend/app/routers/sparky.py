@@ -36,7 +36,7 @@ SPARKY_TOOLS = (
     "list_campaign_contacts", "call_campaign_contacts", "list_phone_numbers", "search_phone_numbers",
     "buy_phone_number", "get_billing", "list_meetings", "search",
     "prospector_status", "find_prospects", "create_lead_agent", "list_lead_agents", "update_lead_agent",
-    "run_lead_agent", "list_prospects",
+    "run_lead_agent", "list_prospects", "deep_search_prospects",
     "lead_finder_status", "lookup_property", "save_lookup_to_contacts",
 )
 MAX_STEPS = 8            # model turns per request
@@ -104,6 +104,9 @@ Finding new leads:
      weekly), with campaign_id and push_to_crm if they want the people called or in their CRM. A first run of 1
      person uses the free contact so they can check quality. Bigger runs work in the background: say so, and use
      list_prospects to show who landed.
+  5) When a run says deep_search_available, tell the user plainly: "We found N people but no number came back for
+     X of them. A deep search tries pricier sources: up to Y¢ each, only charged when we find one (Z at most)."
+     If they want it, call deep_search_prospects with those numbers; never run it without asking.
 - Lead agents keep finding NEW people on their schedule; list_lead_agents / update_lead_agent manage them
   (pause, change the search, size or schedule).
 - Homeowners / property owners (real estate): lookup_property by address, then save_lookup_to_contacts.
@@ -341,6 +344,10 @@ def describe(name: str, args: dict) -> str:
         bits.append("each retry from a different number")
     if args.get("confirm_charge"):
         bits.append("monthly charge confirmed")
+    if name == "deep_search_prospects":
+        n, each = int(args.get("limit") or 0), int(args.get("max_each_cents") or 0)
+        return (f"{title} — {n} people · up to {each}¢ each, only charged when a number is found · "
+                f"at most ${n * each / 100:.2f}")
     if name in ("create_lead_agent", "run_lead_agent", "update_lead_agent"):
         if args.get("query"):
             bits.append(f"find: {str(args['query'])[:160]}")

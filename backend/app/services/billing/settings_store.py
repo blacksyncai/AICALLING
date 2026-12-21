@@ -32,6 +32,9 @@ DEFAULTS: dict = {
     "prospect_profile_cents": 5,
     "prospect_email_cents": 5,
     "prospect_phone_cents": 20,
+    # Deep search for numbers the standard lookup missed: our data cost (at most this) + the markup, only when found.
+    "prospect_deep_max_cents": 25,
+    "prospect_deep_markup_cents": 6,
     # Free contacts (profile + email + phone) per account, once, to try it.
     "prospect_free_contacts": 1,
     # Most people one agent run may deliver, and most a single account may spend on Prospector in a month.
