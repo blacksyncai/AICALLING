@@ -152,7 +152,7 @@ export function Sparky() {
     let live = true;
     setChats([]);
     setChatId(null);
-    api<Chat[]>("/api/sparky/chats").then((list) => { if (live) setChats(list); }).catch(() => {});
+    api<Chat[]>("/api/sparky/chats").then((list) => { if (live) setChats(Array.isArray(list) ? list.map(tidyChat) : []); }).catch(() => {});
     return () => { live = false; };
   }, [scope]);
   const chat = chats.find((c) => c.id === chatId) ?? null;
@@ -532,6 +532,16 @@ function SideItem({ icon: Icon, label, onClick, href, strong, soon }: { icon: Co
     strong ? "font-medium text-zinc-900" : "text-zinc-600 hover:text-zinc-900");
   const inner = <><Icon className={cn("h-4 w-4 shrink-0", strong ? "text-brand-600" : "text-zinc-500")} />{label}</>;
   return href ? <Link href={href} className={cls}>{inner}</Link> : <button onClick={onClick} className={cls}>{inner}</button>;
+}
+
+/** Saved chats come back from the server; never let one odd row take the page down. */
+function tidyChat(c: Chat): Chat {
+  const messages = (Array.isArray(c.messages) ? c.messages : [])
+    .filter((m) => m && typeof m === "object")
+    .map((m) => ({ ...m, content: typeof m.content === "string" ? m.content : "" }));
+  const activity: Record<number, Step[]> = {};
+  for (const [k, v] of Object.entries(c.activity && typeof c.activity === "object" ? c.activity : {})) if (Array.isArray(v)) activity[Number(k)] = v;
+  return { ...c, title: typeof c.title === "string" && c.title ? c.title : "Untitled chat", messages, activity, updated: Number(c.updated) || 0 };
 }
 
 function groupChats(chats: Chat[]): [string, Chat[]][] {
