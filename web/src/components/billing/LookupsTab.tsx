@@ -26,7 +26,7 @@ export function LookupsTab({ canManage }: { canManage: boolean }) {
   const [busy, setBusy] = useState<string | null>(null);
   const { data: countryData } = useSWR<{ country: string }>("/api/billing/country", fetcher);
   const [askCountry, setAskCountry] = useState<string | null>(null);
-  const inApp = useInAppPay(() => { mutate("/api/billing/lookups"); });
+  const inApp = useInAppPay(() => { mutate("/api/billing/lookups"); }, (r) => void add(r.key, "US", true));
 
   if (!data || !cat)
     return (
@@ -35,9 +35,9 @@ export function LookupsTab({ canManage }: { canManage: boolean }) {
       </div>
     );
 
-  async function add(key: string, countryOverride?: string) {
+  async function add(key: string, countryOverride?: string, hosted = false) {
     const f = cat?.lookup_funds.find((x) => x.key === key);
-    if (f && countryData?.country === "US" && inApp.start({
+    if (!hosted && f && countryData?.country === "US" && inApp.start({
       kind: "lookup_funds", key, amountCents: f.amount_cents, label: `${usd(f.amount_cents, 0)} lead lookup balance`,
     })) return;
     if (!countryOverride) {

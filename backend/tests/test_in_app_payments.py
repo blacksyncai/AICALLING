@@ -131,3 +131,18 @@ def test_admin_publishable_key_must_match_mode(client, stripe, monkeypatch):  # 
     assert r.status_code == 400 and "test" in r.json()["detail"]
     r = client.post("/api/admin/billing/stripe/publishable", json={"publishable_key": "sk_test_" + "x" * 20})
     assert r.status_code == 400
+
+
+def test_saved_wallet_cards_show_once():
+    from app.services.billing.stripe_api import dedupe_cards
+
+    def pm(i, fp, last4="2291", exp=(10, 2029), wallet="apple_pay"):
+        return {"id": i, "card": {"fingerprint": fp, "brand": "visa", "last4": last4, "exp_month": exp[0],
+                                  "exp_year": exp[1], "wallet": {"type": wallet}}}
+
+    rows = [pm("pm_5", "A"), pm("pm_4", "A"), pm("pm_3", "A"), pm("pm_2", "B", "2465", (9, 2029)), pm("pm_1", "A")]
+    cards = dedupe_cards(rows, "pm_3")
+    assert [c["id"] for c in cards] == ["pm_3", "pm_2"]
+    assert cards[0]["default"] and not cards[1]["default"]
+    cards = dedupe_cards(rows, None)
+    assert [c["id"] for c in cards] == ["pm_5", "pm_2"] and cards[0]["default"]

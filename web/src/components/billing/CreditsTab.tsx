@@ -39,7 +39,7 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
   const [checkingCode, setCheckingCode] = useState(false);
   const access = cat?.pack_access;
   const packsLocked = !!access && !access.allowed;
-  const inApp = useInAppPay(() => { mutate("/api/billing/credits"); mutate("/api/billing/catalog"); });
+  const inApp = useInAppPay(() => { mutate("/api/billing/credits"); mutate("/api/billing/catalog"); }, (r) => void buy(r.key, "US", true));
 
   if (!data || !cat)
     return (
@@ -65,11 +65,11 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
     }
   }
 
-  async function buy(pack: string, countryOverride?: string) {
+  async function buy(pack: string, countryOverride?: string, hosted = false) {
     // US accounts with a saved-card setup pay right here, without leaving the app.
     const p = cat?.packs.find((x) => x.key === pack);
     const pct = offer?.percent[pack];
-    if (p && countryData?.country === "US" && inApp.start({
+    if (!hosted && p && countryData?.country === "US" && inApp.start({
       kind: "credit_pack", key: pack, label: `${p.credits.toLocaleString()} credits`,
       amountCents: pct ? Math.round((p.amount_cents * (100 - pct)) / 100) : p.amount_cents,
       ...(pct && offer ? { code: offer.code } : {}),

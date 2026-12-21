@@ -2,7 +2,7 @@
 
 import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
 import { loadStripe, type Stripe } from "@stripe/stripe-js";
-import { CreditCard, Lock, Plus, Star, Trash2 } from "lucide-react";
+import { Coins, ExternalLink, Lock, Plus, Star, Trash2, UserSearch } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import useSWR, { mutate } from "swr";
 import { useToast } from "@/components/toast";
@@ -30,9 +30,56 @@ export function usePaymentMethods() {
   return useSWR<PaymentMethods>(PM_KEY, fetcher);
 }
 
-// ── Add a card ────────────────────────────────────────────────────────────────
+// ── Shared pieces ─────────────────────────────────────────────────────────────
 
-function AddCardForm({ onDone, makeDefault }: { onDone: (pmId: string | null) => void; makeDefault: boolean }) {
+const APPEARANCE = {
+  theme: "stripe" as const,
+  variables: { colorPrimary: "#ec653c", borderRadius: "10px", fontSizeBase: "15px", spacingUnit: "4px" },
+  rules: { ".Input": { boxShadow: "none", borderColor: "#e4e4e7" }, ".Input:focus": { borderColor: "#ec653c" } },
+};
+
+function TrustLine() {
+  return (
+    <p className="flex items-center justify-center gap-1.5 text-xs text-zinc-500">
+      <Lock className="h-3.5 w-3.5 shrink-0" /> Saved securely by Stripe. BlackSync never sees your card number.
+    </p>
+  );
+}
+
+const MARKS: Record<string, string> = { apple_pay: "Apple", google_pay: "GPay", link: "Link", visa: "VISA", mastercard: "MC", amex: "AMEX", american_express: "AMEX", discover: "DISC" };
+
+function BrandMark({ c }: { c: SavedCard }) {
+  const mark = MARKS[c.wallet ?? ""] ?? MARKS[c.brand ?? ""] ?? (c.brand ?? "Card").slice(0, 4);
+  return (
+    <span className="flex h-7 w-11 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-white text-[10px] font-bold tracking-wide text-zinc-700 shadow-xs">
+      {mark}
+    </span>
+  );
+}
+
+/** Stripe's own card form (the card number never touches BlackSync), with a setup secret fetched when it opens. */
+function CardForm({ submitLabel, makeDefault, trust = true, onSaved }: {
+  submitLabel: React.ReactNode; makeDefault: boolean; trust?: boolean; onSaved: (pmId: string) => Promise<void> | void;
+}) {
+  const { data } = usePaymentMethods();
+  const [secret, setSecret] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    post<{ client_secret: string }>(`${PM_KEY}/setup`).then((r) => setSecret(r.client_secret)).catch((e) => setError((e as Error).message));
+  }, []);
+  const pk = data?.publishable_key;
+  if (error) return <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>;
+  if (!secret || !pk) return <div className="flex justify-center py-12"><Spinner /></div>;
+  return (
+    <Elements stripe={stripeFor(pk)} options={{ clientSecret: secret, appearance: APPEARANCE }}>
+      <CardFormInner submitLabel={submitLabel} makeDefault={makeDefault} trust={trust} onSaved={onSaved} />
+    </Elements>
+  );
+}
+
+function CardFormInner({ submitLabel, makeDefault, trust, onSaved }: {
+  submitLabel: React.ReactNode; makeDefault: boolean; trust: boolean; onSaved: (pmId: string) => Promise<void> | void;
+}) {
   const stripe = useStripe();
   const elements = useElements();
   const [busy, setBusy] = useState(false);
@@ -43,86 +90,83 @@ function AddCardForm({ onDone, makeDefault }: { onDone: (pmId: string | null) =>
     if (!stripe || !elements) return;
     setBusy(true);
     setError(null);
-    const { error: err, setupIntent } = await stripe.confirmSetup({
-      elements, redirect: "if_required", confirmParams: { return_url: window.location.href },
-    });
-    if (err) {
-      setError(err.message ?? "That card couldn't be saved.");
+    try {
+      const { error: err, setupIntent } = await stripe.confirmSetup({
+        elements, redirect: "if_required", confirmParams: { return_url: window.location.href },
+      });
+      if (err) throw new Error(err.message ?? "That card couldn't be saved.");
+      const pmId = typeof setupIntent?.payment_method === "string" ? setupIntent.payment_method : setupIntent?.payment_method?.id;
+      if (!pmId) throw new Error("That card couldn't be saved.");
+      if (makeDefault) {
+        try { await post(`${PM_KEY}/${pmId}/default`); } catch { /* the card is saved either way */ }
+      }
+      await mutate(PM_KEY);
+      await onSaved(pmId);
+    } catch (e2) {
+      setError((e2 as Error).message);
+    } finally {
       setBusy(false);
-      return;
     }
-    const pmId = typeof setupIntent?.payment_method === "string" ? setupIntent.payment_method : setupIntent?.payment_method?.id ?? null;
-    if (pmId && makeDefault) {
-      try { await post(`${PM_KEY}/${pmId}/default`); } catch { /* the card is saved either way */ }
-    }
-    await mutate(PM_KEY);
-    onDone(pmId);
   }
 
   return (
     <form onSubmit={save} className="flex flex-col gap-4">
-      <PaymentElement options={{ layout: "tabs" }} />
-      {error && <p className="text-sm text-red-600">{error}</p>}
-      <p className="flex items-center gap-1.5 text-xs text-zinc-500">
-        <Lock className="h-3.5 w-3.5" /> Saved securely by Stripe. BlackSync never sees your card number.
-      </p>
-      <Button variant="primary" loading={busy} disabled={!stripe}>Save card</Button>
+      <PaymentElement options={{ layout: "tabs", wallets: { applePay: "auto", googlePay: "auto" } }} />
+      {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+      <Button variant="primary" className="h-11 w-full text-[15px]" loading={busy} disabled={!stripe}>{submitLabel}</Button>
+      {trust && <TrustLine />}
     </form>
   );
 }
 
+// ── Add a card ────────────────────────────────────────────────────────────────
+
 export function AddCardModal({ open, onClose, onAdded }: { open: boolean; onClose: () => void; onAdded?: (pmId: string | null) => void }) {
   const { data } = usePaymentMethods();
-  const [secret, setSecret] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) { setSecret(null); setError(null); return; }
-    post<{ client_secret: string }>(`${PM_KEY}/setup`).then((r) => setSecret(r.client_secret)).catch((e) => setError((e as Error).message));
-  }, [open]);
-
-  const pk = data?.publishable_key;
   return (
-    <Modal open={open} onClose={onClose} title="Add a card">
-      {error ? <p className="text-sm text-red-600">{error}</p> : !secret || !pk ? (
-        <div className="flex justify-center py-10"><Spinner /></div>
-      ) : (
-        <Elements stripe={stripeFor(pk)} options={{ clientSecret: secret, appearance: { theme: "stripe", variables: { colorPrimary: "#ec653c", borderRadius: "10px" } } }}>
-          <AddCardForm makeDefault={!(data?.cards.length)} onDone={(pmId) => { onAdded?.(pmId); onClose(); }} />
-        </Elements>
+    <Modal open={open} onClose={onClose} title="Add a payment method">
+      {open && (
+        <div className="flex flex-col gap-4">
+          <p className="text-sm text-zinc-600">Save a card for purchases and auto-recharge. You can remove it any time under Billing → Invoices.</p>
+          <CardForm submitLabel={<><Lock className="h-4 w-4" /> Save card</>} makeDefault={!(data?.cards.length)}
+                    onSaved={(pmId) => { onAdded?.(pmId); onClose(); }} />
+        </div>
       )}
     </Modal>
   );
 }
 
-// ── Pay with a saved card ─────────────────────────────────────────────────────
+// ── Pay ───────────────────────────────────────────────────────────────────────
 
 export interface PayRequest { kind: "credit_pack" | "lookup_funds"; key: string; amountCents: number; label: string; code?: string }
 
 type PayResult = { status: "paid" | "requires_action" | "processing"; purchase_id: string; client_secret?: string };
 
-function PayModal({ req, onClose, onPaid }: { req: PayRequest | null; onClose: () => void; onPaid: (req: PayRequest) => void }) {
+function PayModal({ req, onClose, onPaid, onHosted }: {
+  req: PayRequest | null; onClose: () => void; onPaid: (req: PayRequest) => void; onHosted?: (req: PayRequest) => void;
+}) {
   const toast = useToast();
   const { data } = usePaymentMethods();
   const [cardId, setCardId] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [newCard, setNewCard] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cards = data?.cards ?? [];
+  const entering = newCard || cards.length === 0;
 
   useEffect(() => {
-    if (req) { setError(null); setBusy(false); }
+    if (req) { setError(null); setBusy(false); setNewCard(false); }
   }, [req]);
   useEffect(() => {
     if (!cards.some((c) => c.id === cardId)) setCardId((cards.find((c) => c.default) ?? cards[0])?.id ?? null);
   }, [cards, cardId]);
 
-  async function pay() {
-    if (!req || !cardId || !data?.publishable_key) return;
+  async function pay(pmId: string | null) {
+    if (!req || !pmId || !data?.publishable_key) return;
     setBusy(true);
     setError(null);
     try {
-      let res = await post<PayResult>("/api/billing/pay", { kind: req.kind, key: req.key, payment_method_id: cardId, ...(req.code ? { code: req.code } : {}) });
+      let res = await post<PayResult>("/api/billing/pay", { kind: req.kind, key: req.key, payment_method_id: pmId, ...(req.code ? { code: req.code } : {}) });
       if (res.status === "requires_action" && res.client_secret) {
         // The bank wants to confirm it's you (3-D Secure): Stripe shows that check here, then the server re-reads the charge.
         const stripe = await stripeFor(data.publishable_key);
@@ -147,47 +191,96 @@ function PayModal({ req, onClose, onPaid }: { req: PayRequest | null; onClose: (
     }
   }
 
+  const payLabel = req ? <><Lock className="h-4 w-4" /> Pay {usd(req.amountCents)}</> : null;
   return (
-    <>
-      <Modal open={!!req && !adding} onClose={onClose} title={req ? `Buy ${req.label}` : ""}>
-        {req && (
-          <div className="flex flex-col gap-4">
-            <div className="flex items-baseline justify-between rounded-xl bg-zinc-50 px-4 py-3">
-              <span className="text-sm text-zinc-600">{req.label}</span>
-              <span className="font-display text-xl font-semibold tabular-nums">{usd(req.amountCents)}</span>
+    <Modal open={!!req} onClose={onClose} title="Checkout">
+      {req && (
+        <div className="flex flex-col gap-5">
+          {/* Order summary */}
+          <div className="overflow-hidden rounded-xl border border-zinc-200">
+            <div className="flex items-center gap-3 bg-zinc-50/80 px-4 py-3.5">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-600 ring-1 ring-brand-100">
+                {req.kind === "credit_pack" ? <Coins className="h-5 w-5" /> : <UserSearch className="h-5 w-5" />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold text-zinc-900">{req.label}</span>
+                <span className="block text-xs text-zinc-500">{req.kind === "credit_pack" ? "AI calling credits · never expire" : "Lead lookup balance"}{req.code ? ` · code ${req.code}` : ""}</span>
+              </span>
+              <span className="font-display text-lg font-semibold tabular-nums text-zinc-900">{usd(req.amountCents)}</span>
             </div>
-            {cards.length === 0 ? (
-              <p className="text-sm text-zinc-600">Add a card to pay. It&apos;s saved for next time.</p>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {cards.map((c) => (
-                  <label key={c.id} className={`flex cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 ${cardId === c.id ? "border-brand-500 bg-brand-50/50" : "border-zinc-200 hover:bg-zinc-50"}`}>
-                    <input type="radio" name="card" className="accent-brand-600" checked={cardId === c.id} onChange={() => setCardId(c.id)} />
-                    <CreditCard className="h-4 w-4 text-zinc-500" />
-                    <span className="flex-1 text-sm font-medium text-zinc-800">{cardLabel(c)}</span>
-                    <span className="text-xs text-zinc-500">{c.exp_month}/{String(c.exp_year ?? "").slice(-2)}</span>
-                  </label>
-                ))}
-              </div>
-            )}
-            <button type="button" onClick={() => setAdding(true)} className="flex items-center gap-1.5 self-start text-sm font-medium text-brand-700 hover:underline">
-              <Plus className="h-4 w-4" /> {cards.length ? "Use a new card" : "Add a card"}
-            </button>
-            {error && <p className="text-sm text-red-600">{error}</p>}
-            <Button variant="primary" loading={busy} disabled={!cardId} onClick={() => void pay()}>
-              <Lock className="h-4 w-4" /> Pay {usd(req.amountCents)}
-            </Button>
-            <p className="text-center text-xs text-zinc-500">Charged now to the card above. Payments are processed by Stripe.</p>
+            <div className="flex items-center justify-between border-t border-zinc-200 px-4 py-2.5 text-sm">
+              <span className="text-zinc-600">Total due today</span>
+              <span className="font-semibold tabular-nums text-zinc-900">{usd(req.amountCents)}</span>
+            </div>
           </div>
-        )}
-      </Modal>
-      <AddCardModal open={adding} onClose={() => setAdding(false)} onAdded={(pmId) => { if (pmId) setCardId(pmId); }} />
-    </>
+
+          {/* Payment method */}
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-zinc-900">{entering ? "Card details" : "Pay with"}</span>
+              {newCard && cards.length > 0 && (
+                <button type="button" onClick={() => setNewCard(false)} className="text-xs font-medium text-zinc-500 hover:text-zinc-900">Use a saved card</button>
+              )}
+            </div>
+            {entering ? (
+              <CardForm key={req.key} submitLabel={payLabel} makeDefault={cards.length === 0} trust={false}
+                        onSaved={async (pmId) => { setCardId(pmId); setNewCard(false); await pay(pmId); }} />
+            ) : (
+              <>
+                <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
+                  {cards.map((c) => (
+                    <label key={c.id} className={`flex cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-3 transition-colors ${cardId === c.id ? "border-brand-500 bg-brand-50/40 ring-1 ring-brand-500" : "border-zinc-200 hover:border-zinc-300 hover:bg-zinc-50"}`}>
+                      <input type="radio" name="card" className="sr-only" checked={cardId === c.id} onChange={() => setCardId(c.id)} />
+                      <BrandMark c={c} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-medium text-zinc-900">{cardLabel(c)}</span>
+                        <span className="block text-xs text-zinc-500">Expires {c.exp_month}/{String(c.exp_year ?? "").slice(-2)}</span>
+                      </span>
+                      {c.default && <Badge tone="gray">Default</Badge>}
+                      <span className={`flex h-4 w-4 items-center justify-center rounded-full border ${cardId === c.id ? "border-brand-600 bg-brand-600" : "border-zinc-300"}`}>
+                        {cardId === c.id && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <button type="button" onClick={() => setNewCard(true)}
+                        className="flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-300 py-2.5 text-sm font-medium text-zinc-600 hover:border-zinc-400 hover:text-zinc-900">
+                  <Plus className="h-4 w-4" /> Pay with a new card
+                </button>
+                <Button variant="primary" className="h-11 w-full text-[15px]" loading={busy} disabled={!cardId} onClick={() => void pay(cardId)}>
+                  {payLabel}
+                </Button>
+              </>
+            )}
+            {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+          </div>
+
+          {onHosted && (
+            <>
+              <div className="flex items-center gap-3 text-xs text-zinc-400">
+                <span className="h-px flex-1 bg-zinc-200" /> or <span className="h-px flex-1 bg-zinc-200" />
+              </div>
+              <Button className="h-10 w-full" disabled={busy} onClick={() => { const r = req; onClose(); onHosted(r); }}>
+                <ExternalLink className="h-4 w-4" /> Pay on Stripe&apos;s secure page
+              </Button>
+            </>
+          )}
+
+          <div className="flex flex-col gap-1 border-t border-zinc-100 pt-4">
+            <TrustLine />
+            <p className="text-center text-[11px] text-zinc-400">You&apos;re charged {usd(req.amountCents)} once, now. Payments are processed by Stripe.</p>
+          </div>
+        </div>
+      )}
+    </Modal>
   );
 }
 
-/** One-click buying. `start(req)` returns false when in-app payments are off (use the regular checkout instead). */
-export function useInAppPay(onPaid: (req: PayRequest) => void) {
+/**
+ * One-click buying. `start(req)` returns false when in-app payments are off (use the regular checkout instead).
+ * `onHosted` sends the same purchase to Stripe's hosted payment page, offered as the second option in the pop-up.
+ */
+export function useInAppPay(onPaid: (req: PayRequest) => void, onHosted?: (req: PayRequest) => void) {
   const { data } = usePaymentMethods();
   const [req, setReq] = useState<PayRequest | null>(null);
   const start = useCallback((r: PayRequest) => {
@@ -195,7 +288,7 @@ export function useInAppPay(onPaid: (req: PayRequest) => void) {
     setReq(r);
     return true;
   }, [data?.enabled]);
-  const modal = <PayModal req={req} onClose={() => setReq(null)} onPaid={onPaid} />;
+  const modal = <PayModal req={req} onClose={() => setReq(null)} onPaid={onPaid} onHosted={onHosted} />;
   return { enabled: !!data?.enabled, start, modal };
 }
 
@@ -237,7 +330,7 @@ export function SavedCards({ canManage }: { canManage: boolean }) {
         <ul className="flex flex-col divide-y divide-zinc-100">
           {data.cards.map((c) => (
             <li key={c.id} className="flex flex-wrap items-center gap-3 py-2.5">
-              <CreditCard className="h-4 w-4 text-zinc-500" />
+              <BrandMark c={c} />
               <span className="text-sm font-medium text-zinc-800">{cardLabel(c)}</span>
               <span className="text-xs text-zinc-500">Expires {c.exp_month}/{c.exp_year}</span>
               {c.default && <Badge tone="green">Default</Badge>}
@@ -251,6 +344,7 @@ export function SavedCards({ canManage }: { canManage: boolean }) {
           ))}
         </ul>
       )}
+      <div className="mt-3 border-t border-zinc-100 pt-3"><TrustLine /></div>
       <AddCardModal open={adding} onClose={() => setAdding(false)} />
     </div>
   );

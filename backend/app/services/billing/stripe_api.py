@@ -182,15 +182,35 @@ def _card_out(pm: dict, default_id: str | None) -> dict:
             "default": pm["id"] == default_id}
 
 
+def _same_card(pm: dict) -> tuple:
+    """Apple Pay / Link save a fresh payment method each time; the card behind them is the same."""
+    card = pm.get("card") or {}
+    return (card.get("fingerprint") or f"{card.get('brand')}:{card.get('last4')}", card.get("exp_month"), card.get("exp_year"))
+
+
+def dedupe_cards(pms: list[dict], default_id: str | None) -> list[dict]:
+    """One row per real card (the default copy wins, else the newest), the default flagged."""
+    picked: dict[tuple, dict] = {}
+    for pm in pms:  # Stripe lists newest first
+        key = _same_card(pm)
+        if key not in picked or pm["id"] == default_id:
+            picked[key] = pm
+    cards = [_card_out(pm, default_id) for pm in picked.values()]
+    if cards and not any(c["default"] for c in cards):
+        cards[0]["default"] = True  # what auto-recharge falls back to
+    return cards
+
+
+async def _customer_cards(s, customer: str) -> list[dict]:
+    pms = await _run(s.PaymentMethod.list, customer=customer, type="card", limit=50)
+    return [_plain(pm) for pm in pms["data"]]
+
+
 async def list_cards(customer: str) -> list[dict]:
     s = _client()
     cust = _plain(await _run(s.Customer.retrieve, customer))
     default_id = (cust.get("invoice_settings") or {}).get("default_payment_method")
-    pms = await _run(s.PaymentMethod.list, customer=customer, type="card", limit=20)
-    cards = [_card_out(_plain(pm), default_id) for pm in pms["data"]]
-    if cards and not any(c["default"] for c in cards):
-        cards[0]["default"] = True  # what auto-recharge falls back to
-    return cards
+    return dedupe_cards(await _customer_cards(s, customer), default_id)
 
 
 async def create_setup_intent(customer: str) -> str:
@@ -215,9 +235,13 @@ async def set_default_card(customer: str, payment_method: str) -> None:
 
 
 async def remove_card(customer: str, payment_method: str) -> None:
+    """Removes the card and its hidden duplicates, so the same card doesn't reappear."""
     s = _client()
-    await _own_card(s, customer, payment_method)
-    await _run(s.PaymentMethod.detach, payment_method)
+    pm = await _own_card(s, customer, payment_method)
+    key = _same_card(pm)
+    ids = {p["id"] for p in await _customer_cards(s, customer) if _same_card(p) == key} | {payment_method}
+    for pid in ids:
+        await _run(s.PaymentMethod.detach, pid)
 
 
 async def charge_on_session(*, customer: str, payment_method: str, amount_cents: int, idempotency_key: str,
