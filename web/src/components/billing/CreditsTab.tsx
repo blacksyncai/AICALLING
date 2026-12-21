@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { type AutoRechargeCfg, type Catalog, type CreditBreakdown, type LedgerRow, fmtDate, fmtDateTime, usd } from "./types";
 import { CountryPopup } from "./CountryPopup";
 import { amount } from "./units";
+import { useInAppPay } from "./InAppPay";
 
 interface CreditsData extends CreditBreakdown {
   ledger: LedgerRow[];
@@ -38,6 +39,7 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
   const [checkingCode, setCheckingCode] = useState(false);
   const access = cat?.pack_access;
   const packsLocked = !!access && !access.allowed;
+  const inApp = useInAppPay(() => { mutate("/api/billing/credits"); mutate("/api/billing/catalog"); });
 
   if (!data || !cat)
     return (
@@ -64,6 +66,14 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
   }
 
   async function buy(pack: string, countryOverride?: string) {
+    // US accounts with a saved-card setup pay right here, without leaving the app.
+    const p = cat?.packs.find((x) => x.key === pack);
+    const pct = offer?.percent[pack];
+    if (p && countryData?.country === "US" && inApp.start({
+      kind: "credit_pack", key: pack, label: `${p.credits.toLocaleString()} credits`,
+      amountCents: pct ? Math.round((p.amount_cents * (100 - pct)) / 100) : p.amount_cents,
+      ...(pct && offer ? { code: offer.code } : {}),
+    })) return;
     // Ask where they're based the first time; the choice routes Stripe vs Helcim.
     if (!countryOverride) {
       setAskCountry(pack);
@@ -173,6 +183,7 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
         </p>
       </div>
 
+      {inApp.modal}
       <AutoRecharge canManage={canManage} onPlan={access?.on_plan ?? true} packs={cat.packs.filter((p) => p.available)} />
       <CountryPopup
         initial={countryData?.country}

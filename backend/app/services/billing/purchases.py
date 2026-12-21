@@ -536,3 +536,113 @@ async def add_lookup_funds(db: AsyncSession, org: Organization, amount_cents: in
                                         note=note[:500], stripe_ref=stripe_ref, purchase_id=purchase_id,
                                         created_by=created_by, lookup_id=lookup_id, batch_id=batch_id))
     return new - cur
+
+
+# ── In-app payments (saved card, no redirect) ─────────────────────────────────
+# The same one-time purchases as Checkout (credit packs, lead balance), charged to a card saved in the app.
+# Granted only from Stripe's own answer: the charge's synchronous result, the PaymentIntent re-read after a bank
+# check, or the payment_intent.* webhook — never from the browser saying it paid.
+
+IN_APP_KINDS = ("credit_pack", "lookup_funds")
+
+
+async def _one_time_item(db: AsyncSession, org: Organization, kind: str, key: str, code: str | None) -> tuple[dict, int]:
+    """(item with the amount to charge, credits or cents granted) for a one-time purchase — the same rules as Checkout."""
+    from app.services.billing import promos
+
+    if kind == "credit_pack":
+        pack = catalog.CREDIT_PACKS.get(key)
+        if not pack:
+            raise BillingError("Unknown credit pack.")
+        access = await pack_access(db, org)
+        if not access["allowed"]:
+            raise BillingError(access["reason"], 402)
+        percent = None
+        if code and code.strip():
+            offer = promos.code_offer(code, org)
+            if offer is None:
+                raise BillingError("That code isn't valid for this account.")
+            percent = offer.get(key)
+            if not percent:
+                raise BillingError("That code doesn't apply to this pack.")
+        item = {**pack, "amount_cents": promos.discounted_cents(pack["amount_cents"], percent)} if percent else pack
+        grant = pack["credits"]
+    elif kind == "lookup_funds":
+        item = catalog.LOOKUP_FUNDS.get(key)
+        if not item:
+            raise BillingError("Unknown amount.")
+        grant = catalog.lookup_grant_cents(item)
+    else:
+        raise BillingError("That can't be bought here.")
+    try:
+        await catalog.sellable_price(key)  # same on/off switch as Checkout
+    except catalog.NotSellable as exc:
+        raise BillingError(str(exc), 409)
+    return item, grant
+
+
+async def pay_in_app(db: AsyncSession, org: Organization, user_id: uuid.UUID, *, kind: str, key: str,
+                     payment_method: str | None = None, code: str | None = None) -> dict:
+    """Charge a saved card for a one-time purchase. {status: paid | requires_action, purchase_id, client_secret?}."""
+    if uses_helcim(org):
+        raise BillingError("This account pays through Helcim. Use the regular checkout.", 409)
+    if not stripe_api.in_app_ready():
+        raise BillingError("In-app payments aren't switched on yet. Use the regular checkout.", 409)
+    item, grant = await _one_time_item(db, org, kind, key, code)
+    cid = await ensure_customer(db, org)
+    if not payment_method:
+        card = await stripe_api.default_payment_method(cid)
+        if not card:
+            raise BillingError("Add a card first.", 402)
+        payment_method = card["id"]
+    purchase = Purchase(org_id=org.id, kind=kind, pack_key=item["key"], amount_cents=item["amount_cents"],
+                        credits=grant, status="pending", created_by=user_id)
+    db.add(purchase)
+    await db.flush()
+    meta = {"org_id": str(org.id), "purchase_id": str(purchase.id), "purchase_type": "in_app", "kind": kind,
+            "pack": item["key"]}
+    try:
+        pi = await stripe_api.charge_on_session(
+            customer=cid, payment_method=payment_method, amount_cents=item["amount_cents"],
+            idempotency_key=f"bs-inapp-{purchase.id}", metadata=meta,
+            description=f"BlackSync — {item.get('name') or item['key']}")
+    except Exception as exc:
+        purchase.status, purchase.error = "failed", "Couldn't reach the payment provider."
+        await db.commit()
+        log.warning("in_app_charge_error", org_id=str(org.id), error=type(exc).__name__)
+        raise BillingError("Couldn't start the payment. Nothing was charged. Try again.", 502) from exc
+    purchase.stripe_payment_intent_id = pi.get("id")
+    log.info("in_app_charge", org_id=str(org.id), kind=kind, item=item["key"], purchase_id=str(purchase.id),
+             status=pi.get("status"))
+    return await _settle_in_app(db, purchase, pi)
+
+
+async def _settle_in_app(db: AsyncSession, purchase: Purchase, pi: dict) -> dict:
+    status = pi.get("status")
+    if status == "succeeded":
+        await fulfill(db, purchase.id, payment_intent=pi.get("id"), org_id=purchase.org_id)
+        await db.commit()
+        return {"status": "paid", "purchase_id": str(purchase.id)}
+    if status in ("requires_action", "requires_confirmation"):
+        await db.commit()
+        return {"status": "requires_action", "purchase_id": str(purchase.id), "client_secret": pi.get("client_secret")}
+    if status == "processing":
+        await db.commit()  # the webhook grants it when the bank finishes
+        return {"status": "processing", "purchase_id": str(purchase.id)}
+    err = pi.get("error") or ((pi.get("last_payment_error") or {}).get("message")) or "The card was declined."
+    await mark_failed(db, purchase.id, err)
+    await db.commit()
+    raise BillingError(f"{err} Nothing was charged.", 402)
+
+
+async def confirm_in_app(db: AsyncSession, org: Organization, purchase_id: uuid.UUID) -> dict:
+    """After the bank check in the browser: re-read the charge from Stripe and grant it if it went through."""
+    p = await db.get(Purchase, purchase_id)
+    if p is None or p.org_id != org.id or not p.stripe_payment_intent_id:
+        raise BillingError("Purchase not found.", 404)
+    if p.status == "paid":
+        return {"status": "paid", "purchase_id": str(p.id)}
+    pi = await stripe_api.retrieve_payment_intent(p.stripe_payment_intent_id)
+    if (pi.get("metadata") or {}).get("purchase_id") != str(p.id):
+        raise BillingError("Purchase not found.", 404)
+    return await _settle_in_app(db, p, pi)

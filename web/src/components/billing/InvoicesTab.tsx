@@ -8,6 +8,7 @@ import { Badge, Button, Notice, Spinner } from "@/components/ui";
 import { Card, CardHeader, emptyCls, listCls, rowCls } from "./surface";
 import { cn, humanize } from "@/lib/utils";
 import { fetcher, post } from "@/lib/api";
+import { SavedCards } from "./InAppPay";
 import { type Card as CardInfo, type Purchase, fmtDate, fmtDateTime, usd } from "./types";
 
 interface Invoices {
@@ -73,6 +74,7 @@ export function InvoicesTab({ canManage }: { canManage: boolean }) {
         )}
       </Card>
       <p className="-mt-3 text-xs text-zinc-500">Cards are handled by Stripe — BlackSync never sees or stores your card number.</p>
+      <SavedCards canManage={canManage} />
 
       {data.error && <Notice>{data.error}</Notice>}
 

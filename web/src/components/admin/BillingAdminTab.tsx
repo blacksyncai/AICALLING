@@ -76,6 +76,8 @@ export function BillingAdminTab() {
 }
 
 interface StripeConnection {
+  publishable_hint?: string;
+  in_app_ready?: boolean;
   connected: boolean;
   source: "environment" | "portal" | null;
   mode: "live" | "test" | null;
@@ -192,7 +194,54 @@ function StripeConnectCard() {
           )}
         </form>
       )}
+      {data.connected && <InAppKeyRow data={data} onSaved={(r) => void mutate(r, { revalidate: false })} />}
     </Card>
+  );
+}
+
+/** The publishable key turns on paying by card inside the app (Credits, Lead lookups, Invoices → Saved cards). */
+function InAppKeyRow({ data, onSaved }: { data: StripeConnection; onSaved: (r: StripeConnection) => void }) {
+  const toast = useToast();
+  const [pk, setPk] = useState("");
+  const [busy, setBusy] = useState(false);
+  const want = data.mode === "test" ? "pk_test_…" : "pk_live_…";
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const r = await post<StripeConnection>("/api/admin/billing/stripe/publishable", { publishable_key: pk.trim() });
+      setPk("");
+      onSaved(r);
+      toast(r.in_app_ready ? "In-app payments are on" : "Key saved");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="flex flex-col gap-2 border-t border-zinc-100 p-5">
+      <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-zinc-900">
+        Pay inside the app
+        {data.in_app_ready ? <Badge tone="green">On</Badge> : <Badge tone="gray">Off</Badge>}
+      </div>
+      <p className="text-xs text-zinc-500">
+        {data.in_app_ready
+          ? `Clients pay for credits and lead lookups with a saved card without leaving BlackSync (key ${data.publishable_hint}). Plans still use Stripe Checkout.`
+          : "Paste the publishable key (Stripe Dashboard → Developers → API keys) so US clients can save a card and pay without leaving the app."}
+      </p>
+      {data.can_store && (
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Input value={pk} onChange={(e) => setPk(e.target.value)} placeholder={want} className="font-mono"
+                 autoComplete="off" spellCheck={false} aria-label="Stripe publishable key" />
+          <Button variant="primary" className="shrink-0 whitespace-nowrap" loading={busy} disabled={!pk.trim().startsWith("pk_")}>
+            {data.in_app_ready ? "Replace key" : "Turn on"}
+          </Button>
+        </div>
+      )}
+    </form>
   );
 }
 

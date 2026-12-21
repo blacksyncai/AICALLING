@@ -44,6 +44,23 @@ def ready() -> bool:
     return bool(secret_key())
 
 
+def publishable_key() -> str:
+    """The public key the in-app card form loads Stripe with (STRIPE_PUBLISHABLE_KEY, else saved in the admin portal)."""
+    from app.services import secret_store
+
+    return (settings.stripe_publishable_key or secret_store.get("stripe_publishable_key") or "").strip()
+
+
+def key_mode(key: str) -> str | None:
+    return "live" if "_live_" in (key or "") else ("test" if "_test_" in (key or "") else None)
+
+
+def in_app_ready() -> bool:
+    """Cards can be added and charged inside the app: both keys set, and from the same Stripe mode."""
+    pk = publishable_key()
+    return bool(pk and ready() and key_mode(pk) == key_mode(secret_key()))
+
+
 def _client():
     import stripe
 
@@ -153,6 +170,75 @@ async def charge_off_session(*, customer: str, payment_method: str, amount_cents
         err = exc.error
         return {"id": getattr(err, "payment_intent", {}).get("id") if getattr(err, "payment_intent", None) else None,
                 "status": "failed", "error": err.message if err else str(exc)}
+
+
+# ── Saved cards and in-app payments ───────────────────────────────────────────
+
+
+def _card_out(pm: dict, default_id: str | None) -> dict:
+    card = pm.get("card") or {}
+    return {"id": pm["id"], "brand": card.get("brand"), "last4": card.get("last4"), "exp_month": card.get("exp_month"),
+            "exp_year": card.get("exp_year"), "wallet": (card.get("wallet") or {}).get("type"),
+            "default": pm["id"] == default_id}
+
+
+async def list_cards(customer: str) -> list[dict]:
+    s = _client()
+    cust = _plain(await _run(s.Customer.retrieve, customer))
+    default_id = (cust.get("invoice_settings") or {}).get("default_payment_method")
+    pms = await _run(s.PaymentMethod.list, customer=customer, type="card", limit=20)
+    cards = [_card_out(_plain(pm), default_id) for pm in pms["data"]]
+    if cards and not any(c["default"] for c in cards):
+        cards[0]["default"] = True  # what auto-recharge falls back to
+    return cards
+
+
+async def create_setup_intent(customer: str) -> str:
+    """A client secret for the in-app card form to save a card for later charges."""
+    s = _client()
+    si = await _run(s.SetupIntent.create, customer=customer, usage="off_session", payment_method_types=["card"],
+                    metadata={"source": "in_app"})
+    return si["client_secret"]
+
+
+async def _own_card(s, customer: str, payment_method: str) -> dict:
+    pm = _plain(await _run(s.PaymentMethod.retrieve, payment_method))
+    if pm.get("customer") != customer:
+        raise ValueError("That card isn't on this account.")
+    return pm
+
+
+async def set_default_card(customer: str, payment_method: str) -> None:
+    s = _client()
+    await _own_card(s, customer, payment_method)
+    await _run(s.Customer.modify, customer, invoice_settings={"default_payment_method": payment_method})
+
+
+async def remove_card(customer: str, payment_method: str) -> None:
+    s = _client()
+    await _own_card(s, customer, payment_method)
+    await _run(s.PaymentMethod.detach, payment_method)
+
+
+async def charge_on_session(*, customer: str, payment_method: str, amount_cents: int, idempotency_key: str,
+                            metadata: dict, description: str) -> dict:
+    """Charge a saved card with the customer in the app. A bank check (3-D Secure) comes back as
+    requires_action with a client_secret the browser finishes; a decline comes back as status failed."""
+    s = _client()
+    try:
+        pi = await _run(s.PaymentIntent.create, amount=amount_cents, currency="usd", customer=customer,
+                        payment_method=payment_method, payment_method_types=["card"], confirm=True,
+                        metadata=metadata, description=description, idempotency_key=idempotency_key)
+        return _plain(pi)
+    except s.error.CardError as exc:
+        err = exc.error
+        pi = getattr(err, "payment_intent", None)
+        return {"id": pi.get("id") if pi else None, "status": "failed", "error": err.message if err else str(exc)}
+
+
+async def retrieve_payment_intent(pi_id: str) -> dict:
+    s = _client()
+    return _plain(await _run(s.PaymentIntent.retrieve, pi_id))
 
 
 # ── Subscriptions & invoices ──────────────────────────────────────────────────

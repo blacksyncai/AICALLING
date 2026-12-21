@@ -11,6 +11,7 @@ import { PillBadge, PricingButton, PricingCard, PricingHeading } from "@/compone
 import { fetcher, post } from "@/lib/api";
 import { type CheckoutResult, startCheckout } from "@/lib/helcim";
 import { CountryPopup } from "./CountryPopup";
+import { useInAppPay } from "./InAppPay";
 import { cn } from "@/lib/utils";
 import { type Catalog, type LookupStatus, fmtDateTime, usd } from "./types";
 
@@ -25,6 +26,7 @@ export function LookupsTab({ canManage }: { canManage: boolean }) {
   const [busy, setBusy] = useState<string | null>(null);
   const { data: countryData } = useSWR<{ country: string }>("/api/billing/country", fetcher);
   const [askCountry, setAskCountry] = useState<string | null>(null);
+  const inApp = useInAppPay(() => { mutate("/api/billing/lookups"); });
 
   if (!data || !cat)
     return (
@@ -34,6 +36,10 @@ export function LookupsTab({ canManage }: { canManage: boolean }) {
     );
 
   async function add(key: string, countryOverride?: string) {
+    const f = cat?.lookup_funds.find((x) => x.key === key);
+    if (f && countryData?.country === "US" && inApp.start({
+      kind: "lookup_funds", key, amountCents: f.amount_cents, label: `${usd(f.amount_cents, 0)} lead lookup balance`,
+    })) return;
     if (!countryOverride) {
       setAskCountry(key);
       return;
@@ -56,6 +62,7 @@ export function LookupsTab({ canManage }: { canManage: boolean }) {
   const price = data.price_cents;
   return (
     <div className="flex flex-col gap-6">
+      {inApp.modal}
       <div className="grid gap-4 md:grid-cols-3">
         <Card className="rounded-2xl p-6 md:col-span-2">
           <div className="flex items-center gap-2 text-xs font-medium text-zinc-500">

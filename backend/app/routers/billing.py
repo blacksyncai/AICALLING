@@ -514,6 +514,79 @@ async def invoices(ctx: CtxDep, db: DbDep):
     return out
 
 
+# ── In-app payments: saved cards, pay without leaving BlackSync ──────────────
+
+
+async def _in_app_on(db, org) -> bool:
+    return stripe_api.in_app_ready() and not purchases.uses_helcim(org)
+
+
+@router.get("/payment-methods")
+async def payment_methods(ctx: CtxDep, db: DbDep):
+    """Whether cards can be added and charged in the app, the public key the card form needs, and the saved cards."""
+    on = await _in_app_on(db, ctx.org)
+    out = {"enabled": on, "publishable_key": stripe_api.publishable_key() if on else None, "cards": []}
+    cid = await purchases.customer_id(db, ctx.org.id)
+    if on and cid:
+        try:
+            out["cards"] = await stripe_api.list_cards(cid)
+        except Exception as exc:
+            log.warning("cards_fetch_failed", org_id=str(ctx.org.id), error=str(exc)[:200])
+            out["error"] = "Couldn't load saved cards right now."
+    return out
+
+
+@router.post("/payment-methods/setup")
+async def payment_method_setup(ctx: ManagerDep, db: DbDep):
+    if not await _in_app_on(db, ctx.org):
+        raise HTTPException(status_code=409, detail="In-app payments aren't switched on yet.")
+    cid = await _guard(purchases.ensure_customer(db, ctx.org))
+    return {"client_secret": await _guard(stripe_api.create_setup_intent(cid))}
+
+
+async def _card_action(ctx, db, fn, payment_method_id: str):
+    cid = await purchases.customer_id(db, ctx.org.id)
+    if not cid or not stripe_api.ready():
+        raise HTTPException(status_code=404, detail="No saved cards.")
+    try:
+        await fn(cid, payment_method_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        log.warning("card_action_failed", org_id=str(ctx.org.id), error=str(exc)[:200])
+        raise HTTPException(status_code=502, detail="The payment provider didn't answer. Try again.")
+    return await payment_methods(ctx, db)
+
+
+@router.post("/payment-methods/{payment_method_id}/default")
+async def payment_method_default(payment_method_id: str, ctx: ManagerDep, db: DbDep):
+    return await _card_action(ctx, db, stripe_api.set_default_card, payment_method_id)
+
+
+@router.delete("/payment-methods/{payment_method_id}")
+async def payment_method_remove(payment_method_id: str, ctx: ManagerDep, db: DbDep):
+    return await _card_action(ctx, db, stripe_api.remove_card, payment_method_id)
+
+
+class PayIn(BaseModel):
+    kind: str = Field(pattern="^(credit_pack|lookup_funds)$")
+    key: str = Field(min_length=1, max_length=64)
+    payment_method_id: str | None = Field(default=None, max_length=64)
+    code: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/pay")
+async def pay(body: PayIn, ctx: ManagerDep, db: DbDep):
+    """Buy a credit pack or lead balance with a saved card, right in the app."""
+    return await _guard(purchases.pay_in_app(db, ctx.org, ctx.user.id, kind=body.kind, key=body.key,
+                                             payment_method=body.payment_method_id, code=body.code))
+
+
+@router.post("/pay/{purchase_id}/confirm")
+async def pay_confirm(purchase_id: uuid.UUID, ctx: ManagerDep, db: DbDep):
+    return await _guard(purchases.confirm_in_app(db, ctx.org, purchase_id))
+
+
 @router.post("/portal")
 async def portal(ctx: ManagerDep, db: DbDep):
     return {"url": await _guard(subscriptions.portal_url(db, ctx.org.id))}
@@ -1020,7 +1093,36 @@ async def stripe_connection(_: AdminDep):
         "webhook_ready": bool(stripe_api.webhook_secret()),
         "webhook_url": purchases.app_url("/api/billing/webhook"),
         "can_store": secret_store.available(),
+        "publishable_hint": _mask(stripe_api.publishable_key()),
+        "in_app_ready": stripe_api.in_app_ready(),
     }
+
+
+class PublishableKeyIn(BaseModel):
+    publishable_key: str = Field(min_length=20, max_length=300)
+
+
+@admin_router.post("/billing/stripe/publishable")
+async def set_stripe_publishable(body: PublishableKeyIn, admin: AdminDep, db: DbDep):
+    """The public key for the in-app card form. It must be from the same Stripe mode as the secret key."""
+    from app.services import secret_store
+
+    key = body.publishable_key.strip()
+    if not key.startswith(("pk_live_", "pk_test_")):
+        raise HTTPException(status_code=400, detail="That isn't a publishable key (it starts with pk_live_ or pk_test_).")
+    if settings.stripe_publishable_key:
+        raise HTTPException(status_code=409, detail="Set by the STRIPE_PUBLISHABLE_KEY environment variable — change it there.")
+    secret = stripe_api.secret_key()
+    if secret and stripe_api.key_mode(secret) != stripe_api.key_mode(key):
+        raise HTTPException(status_code=400, detail=f"Stripe is connected in {stripe_api.key_mode(secret)} mode: "
+                                                    f"use the pk_{stripe_api.key_mode(secret)}_ key.")
+    if not secret_store.available():
+        raise HTTPException(status_code=503, detail="Secure storage isn't set up on the server (SECRETS_ENCRYPTION_KEY).")
+    await secret_store.put(db, "stripe_publishable_key", key)
+    db.add(BillingAudit(admin_id=admin.id, target="pricing", previous="", adjustment="stripe_publishable_set",
+                        new=_mask(key)[:64], reason="In-app payments key saved"))
+    await db.commit()
+    return await stripe_connection(admin)
 
 
 @admin_router.get("/billing/treg")

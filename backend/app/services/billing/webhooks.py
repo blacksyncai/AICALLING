@@ -179,11 +179,19 @@ async def _checkout(db: AsyncSession, etype: str, session: dict) -> uuid.UUID | 
 
 async def _payment_intent(db: AsyncSession, etype: str, pi: dict) -> uuid.UUID | None:
     meta = pi.get("metadata") or {}
-    if meta.get("purchase_type") != "auto_recharge":
+    if meta.get("purchase_type") not in ("auto_recharge", "in_app"):
         return None  # Checkout purchases are handled by checkout.session.* events
     p = await db.get(Purchase, _uuid(meta.get("purchase_id"))) if _uuid(meta.get("purchase_id")) else None
     if p is None or await purchases.org_for_customer(db, pi.get("customer")) != p.org_id:
         return None
+    if meta.get("purchase_type") == "in_app":
+        # Paid with a saved card in the app: usually granted already from the charge's own answer (idempotent).
+        if etype == "payment_intent.succeeded":
+            await purchases.fulfill(db, p.id, payment_intent=pi["id"], org_id=p.org_id)
+        else:
+            await purchases.mark_failed(db, p.id, ((pi.get("last_payment_error") or {}).get("message")) or "Payment failed")
+        await db.commit()
+        return p.org_id
     from app.services.billing import recharge
 
     if etype == "payment_intent.succeeded":
