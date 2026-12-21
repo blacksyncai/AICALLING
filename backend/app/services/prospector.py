@@ -40,6 +40,10 @@ BASE = "https://treg.to"
 SEARCH_TOOL = "crustdata.people.search"
 EMAIL_TOOL = "treg.people.email.find"
 PHONE_TOOL = "treg.people.phone.find"
+# Most a single lookup may cost us. Treg tries cheap providers first and climbs to pricier ones while they miss;
+# without a low cap one hard-to-find person can cost 20¢+ (seen: Limadata at $0.20 when no LinkedIn URL was known).
+PHONE_MAX_USD = 0.06
+EMAIL_MAX_USD = 0.03
 SCHEDULES = ("once", "daily", "weekly")
 PREVIEW_MAX = 5
 PREVIEWS_PER_DAY = 40          # free sample searches per account per day (they cost us ~1¢ a row)
@@ -158,7 +162,7 @@ async def find_email(row: dict) -> tuple[str, int]:
     body = _identity(row)
     if not (body.get("linkedin_url") or (body.get("domain") and body.get("full_name"))):
         return "", 0
-    data, cost = await _call(EMAIL_TOOL, body, max_cost_usd=0.10)
+    data, cost = await _call(EMAIL_TOOL, body, max_cost_usd=EMAIL_MAX_USD)
     out = data.get("output") or {}
     email = _clean(out.get("email"))
     verdict = ((data.get("_treg") or {}).get("verification") or {}).get("verdict")
@@ -173,7 +177,7 @@ async def find_phone(row: dict) -> tuple[str, int]:
     body = _identity(row)
     if not (body.get("linkedin_url") or (body.get("domain") and body.get("full_name"))):
         return "", 0
-    data, cost = await _call(PHONE_TOOL, body, max_cost_usd=0.20)
+    data, cost = await _call(PHONE_TOOL, body, max_cost_usd=PHONE_MAX_USD)
     raw = _clean((data.get("output") or {}).get("phone"))
     verdict = ((data.get("_treg") or {}).get("verification") or {}).get("verdict")
     if not raw or verdict in ("mismatch", "dead", "no_match"):
