@@ -1,38 +1,65 @@
 "use client";
 
-import { Clock, Megaphone, PhoneIncoming, PhoneOutgoing, Plus } from "lucide-react";
+import { Check, Clock, Infinity as InfinityIcon, Megaphone, PhoneIncoming, PhoneOutgoing, Plus, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import useSWR from "swr";
 import { describeWindow } from "@/components/campaigns/CallingRules";
 import { useToast } from "@/components/toast";
-import { Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner } from "@/components/ui";
+import { Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, Textarea } from "@/components/ui";
 import { fetcher, post } from "@/lib/api";
 import type { Agent, Campaign, MyPhoneNumbers } from "@/lib/types";
 import { CAMPAIGN_TONE, timeAgo } from "@/lib/utils";
 
 
 
+type Kind = "outbound" | "always_on" | "inbound";
+interface Plan { retry_schedule: number[]; call_window_start: string; call_window_end: string; call_days: number[]; retry_caller_policy: string; summary: string[]; understood: boolean }
+
+const PLAN_EXAMPLE = "Call new leads right away. If no answer, try again 4 hours later, then twice a day for 3 days, then once a day for a week. Weekdays and Saturday, 9am to 7pm. Use a different number each time.";
+
 function NewCampaignModal({ open, onClose, agents }: { open: boolean; onClose: () => void; agents: Agent[] }) {
   const router = useRouter();
   const toast = useToast();
-  const [kind, setKind] = useState<"outbound" | "inbound">("outbound");
+  const [kind, setKind] = useState<Kind>("outbound");
   const [name, setName] = useState("");
   const [agentId, setAgentId] = useState("");
   const [numberId, setNumberId] = useState("");
   const [busy, setBusy] = useState(false);
+  const [wish, setWish] = useState("");
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const [planning, setPlanning] = useState(false);
   const { data: phones } = useSWR<MyPhoneNumbers>(open ? "/api/phone-numbers" : null, fetcher);
   const numbers = phones?.numbers ?? [];
   const noNumber = kind === "inbound" && !!phones && numbers.length === 0;
+
+  async function buildPlan() {
+    setPlanning(true);
+    try {
+      setPlan(await post<Plan>("/api/campaigns/plan", { text: wish }));
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setPlanning(false);
+    }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     try {
+      let rules = {};
+      if (kind === "always_on") {
+        const p = plan ?? await post<Plan>("/api/campaigns/plan", { text: wish });
+        const { summary: _s, understood: _u, ...settings } = p;
+        void _s; void _u;
+        rules = { ...settings, always_on: true };
+      }
       const c = await post<Campaign>("/api/campaigns/", {
-        name, agent_id: agentId || agents[0]?.id || null, direction: kind,
+        name, agent_id: agentId || agents[0]?.id || null, direction: kind === "inbound" ? "inbound" : "outbound",
         ...(kind === "inbound" ? { phone_number_id: numberId || numbers[0]?.id } : {}),
+        ...rules,
       });
       router.push(`/campaigns/${c.id}`);
     } catch (err) {
@@ -42,17 +69,24 @@ function NewCampaignModal({ open, onClose, agents }: { open: boolean; onClose: (
   }
 
   const tile = (on: boolean) =>
-    `flex flex-1 items-start gap-3 rounded-xl border p-3 text-left transition-colors ${on ? "border-brand-500 bg-brand-50/60 ring-1 ring-brand-500" : "border-zinc-200 hover:border-zinc-300"}`;
+    `relative flex flex-1 items-start gap-3 rounded-xl border p-3 text-left transition-colors ${on ? "border-brand-500 bg-brand-50/60 ring-1 ring-brand-500" : "border-zinc-200 hover:border-zinc-300"}`;
 
   return (
-    <Modal open={open} onClose={onClose} title="New campaign">
+    <Modal open={open} onClose={onClose} title="New campaign" wide>
       <form onSubmit={submit} className="space-y-4">
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <div className="grid gap-2 sm:grid-cols-3">
           <button type="button" className={tile(kind === "outbound")} onClick={() => setKind("outbound")}>
             <PhoneOutgoing className="mt-0.5 h-4 w-4 shrink-0 text-brand-600" />
             <span>
-              <span className="block text-sm font-medium text-zinc-900">Outbound</span>
-              <span className="block text-xs text-zinc-500">Your agent calls through a list of contacts.</span>
+              <span className="block text-sm font-medium text-zinc-900">Standard</span>
+              <span className="block text-xs text-zinc-500">Call through one list with retries, then it finishes.</span>
+            </span>
+          </button>
+          <button type="button" className={tile(kind === "always_on")} onClick={() => setKind("always_on")}>
+            <InfinityIcon className="mt-0.5 h-4 w-4 shrink-0 text-brand-600" />
+            <span>
+              <span className="flex items-center gap-1.5 text-sm font-medium text-zinc-900">Always-on <span className="rounded-full bg-brand-600 px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-white">New</span></span>
+              <span className="block text-xs text-zinc-500">One campaign that never ends. Keep adding leads.</span>
             </span>
           </button>
           <button type="button" className={tile(kind === "inbound")} onClick={() => setKind("inbound")}>
@@ -63,8 +97,47 @@ function NewCampaignModal({ open, onClose, agents }: { open: boolean; onClose: (
             </span>
           </button>
         </div>
+
+        {kind === "always_on" && (
+          <div className="rounded-xl border border-brand-100 bg-brand-50/40 p-4">
+            <div className="text-sm font-semibold text-zinc-900">How always-on works</div>
+            <ol className="mt-2 space-y-1.5 text-sm text-zinc-700">
+              {[
+                ["Make it once.", "One campaign for one kind of lead, e.g. all your expireds. No more new campaign for every 20 leads."],
+                ["Add leads whenever you get them.", "Upload a list, add contacts, or send them from your CRM. New leads get their first call within a minute (inside calling hours)."],
+                ["Every lead gets the same follow-up.", "Older leads keep getting redialed on your plan below, side by side with the new ones. It never runs out and stops."],
+              ].map(([b, t], i) => (
+                <li key={i} className="flex gap-2.5">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand-600 text-[11px] font-semibold text-white">{i + 1}</span>
+                  <span><strong className="font-medium text-zinc-900">{b}</strong> {t}</span>
+                </li>
+              ))}
+            </ol>
+            <div className="mt-4">
+              <Field label="Describe your follow-up in your own words" hint="How often to call each lead, for how long, and when. Leave it empty for a proven default.">
+                <Textarea rows={3} value={wish} onChange={(e) => { setWish(e.target.value); setPlan(null); }} placeholder={PLAN_EXAMPLE} />
+              </Field>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Button type="button" size="sm" loading={planning} onClick={() => void buildPlan()}>
+                  <Sparkles className="h-3.5 w-3.5" /> {plan ? "Rebuild my plan" : "Build my plan"}
+                </Button>
+                {!wish.trim() && <button type="button" className="text-xs text-zinc-500 underline" onClick={() => setWish(PLAN_EXAMPLE)}>Use the example</button>}
+              </div>
+              {plan && (
+                <div className="mt-3 rounded-lg border border-zinc-200 bg-white p-3">
+                  {!plan.understood && <p className="mb-2 text-xs text-amber-700">Couldn&apos;t read that just now, so this is the default plan. You can change it on the campaign page.</p>}
+                  <ul className="space-y-1 text-sm text-zinc-700">
+                    {plan.summary.map((l) => <li key={l} className="flex gap-2"><Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />{l}</li>)}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         <Field label="Campaign name">
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "inbound" ? "Front desk — after hours" : "Q4 outbound — expired listings"} required autoFocus />
+          <Input value={name} onChange={(e) => setName(e.target.value)}
+                 placeholder={kind === "inbound" ? "Front desk — after hours" : kind === "always_on" ? "Expireds — always on" : "Q4 outbound — expired listings"} required autoFocus />
         </Field>
         <Field label="Agent" hint={kind === "inbound" ? "The agent that answers every call." : "The agent that will place every call in this campaign."}>
           <Select value={agentId || agents[0]?.id || ""} onChange={(e) => setAgentId(e.target.value)} required>
@@ -109,7 +182,7 @@ function NewCampaignModal({ open, onClose, agents }: { open: boolean; onClose: (
             Cancel
           </Button>
           <Button variant="primary" loading={busy} disabled={!name.trim() || agents.length === 0 || noNumber || (kind === "inbound" && !phones)}>
-            {kind === "inbound" ? "Create inbound campaign" : "Create & add leads"}
+            {kind === "inbound" ? "Create inbound campaign" : kind === "always_on" ? "Create & add first leads" : "Create & add leads"}
           </Button>
         </div>
       </form>
@@ -131,6 +204,7 @@ export default function CampaignsPage() {
         action={
           <Button variant="primary" onClick={() => setOpen(true)}>
             <Plus className="h-4 w-4" /> New campaign
+            <span className="rounded-full bg-white/25 px-1.5 py-px text-[10px] font-semibold uppercase">New: always-on</span>
           </Button>
         }
       />
@@ -175,6 +249,11 @@ export default function CampaignsPage() {
                         <Link href={`/campaigns/${c.id}`} className="font-medium hover:text-brand-700">
                           {c.name}
                         </Link>
+                        {c.always_on && (
+                          <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-violet-50 px-1.5 py-0.5 align-middle text-[10px] font-medium text-violet-700">
+                            <InfinityIcon className="h-3 w-3" /> Always-on
+                          </span>
+                        )}
                         {c.direction === "inbound" && (
                           <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-blue-50 px-1.5 py-0.5 align-middle text-[10px] font-medium text-blue-700">
                             <PhoneIncoming className="h-3 w-3" /> Inbound

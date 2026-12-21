@@ -26,8 +26,8 @@ def test_every_crm_has_shared_contact_tools(provider):
     actions={t['action'] for t in assistant.capabilities(provider)}
     assert {'list_contacts','find_contact','create_contact'} <= actions
     assert 'delete_contact' not in actions
-    assert ('create_pipeline' in actions) == (provider in {'close','hubspot','pipedrive','followupboss'})
-    assert ('mark_dnc' in actions) == (provider in {'followupboss','highlevel','salesforce','totalexpert','lofty','cloze','hubspot'})
+    assert ('create_pipeline' in actions) == (provider in {'close','hubspot','pipedrive','followupboss','blacksync_crm'})
+    assert ('mark_dnc' in actions) == (provider in {'followupboss','highlevel','salesforce','totalexpert','lofty','cloze','hubspot','blacksync_crm'})
 
 
 @pytest.mark.parametrize('provider',[key for key,p in PROVIDERS.items() if p.category=='crm'])

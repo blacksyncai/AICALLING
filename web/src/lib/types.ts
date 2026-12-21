@@ -135,6 +135,8 @@ export interface Campaign {
   name: string;
   description: string;
   status: "draft" | "running" | "paused" | "completed" | "cancelled";
+  /** Never finishes: new contacts are called as they're added, older ones keep their follow-ups. */
+  always_on?: boolean;
   /** Why the system paused it ("credits"); null when a person paused it. */
   pause_reason?: string | null;
   /** "outbound" dials a contact list; "inbound" answers calls to one of your numbers. */

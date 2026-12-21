@@ -272,6 +272,10 @@ async def create_contact(body: ContactIn, ctx: CtxDep, db: DbDep):
     if campaign:
         campaign.total_targets = (campaign.total_targets or 0) + 1
     await db.commit()
+    if campaign:
+        from app.routers.campaigns import wake_for_new_leads
+
+        await wake_for_new_leads([campaign.id])
     data = contact_to_dict(lead, campaign.name if campaign else None)
     await emit_event(ctx.org.id, "contact.created", data)
     return data
@@ -332,6 +336,10 @@ async def import_contacts(body: ContactImport, ctx: CtxDep, db: DbDep):
     if campaign:
         campaign.total_targets = (campaign.total_targets or 0) + len(created)
     await db.commit()
+    if campaign and created:
+        from app.routers.campaigns import wake_for_new_leads
+
+        await wake_for_new_leads([campaign.id])
     log.info("contacts_imported", org_id=str(ctx.org.id), created=len(created), skipped=skipped, dupes=duplicates,
              updated=updated)
     for lead in created[:500]:
@@ -380,6 +388,10 @@ async def bulk_action(body: BulkAction, ctx: CtxDep, db: DbDep):
     await db.flush()
     await _recount_targets(db, touched_campaigns)
     await db.commit()
+    if body.action == "add_to_campaign" and leads:
+        from app.routers.campaigns import wake_for_new_leads
+
+        await wake_for_new_leads([body.campaign_id])
     return {"updated": len(leads)}
 
 

@@ -62,6 +62,9 @@ class Campaign(Base):
     # Custom retry schedule: minutes to wait before each retry, in order (e.g. [15, 20, 1440, 2880]).
     # When set, it decides the number of tries (len + 1) and each wait; NULL = the single delay above.
     retry_schedule: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Always-on: the campaign never finishes. New contacts added any time are called, older ones keep getting
+    # their follow-up calls on the retry schedule; with nothing due it just waits for more.
+    always_on: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
 
     # Optional outbound caller-ID pool. NULL preserves the existing single-number behavior.
     number_rotation_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)

@@ -251,9 +251,13 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
         <div>
           <div className="flex items-center gap-3">
             <h1 className="text-2xl font-semibold tracking-tight">{campaign.name}</h1>
-            <Badge tone={CAMPAIGN_TONE[campaign.status]}>{campaign.status}</Badge>
+            <Badge tone={CAMPAIGN_TONE[campaign.status]}>{campaign.always_on && campaign.status === "running" ? "always on" : campaign.status}</Badge>
+            {campaign.always_on && <Badge tone="violet">Always-on</Badge>}
           </div>
-          <p className="mt-1 text-sm text-zinc-500">Created {timeAgo(campaign.created_at)}</p>
+          <p className="mt-1 text-sm text-zinc-500">
+            Created {timeAgo(campaign.created_at)}
+            {campaign.always_on && " · Add leads any time: new ones get called within a minute, older ones keep their follow-ups."}
+          </p>
           {["draft", "running", "paused"].includes(campaign.status) && (
             <div className="mt-1">
               <CallingStatus campaign={campaign} />

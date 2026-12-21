@@ -61,6 +61,8 @@ class CallingRules(BaseModel):
     try_other_numbers: bool | None = None
     rounds_per_number: int | None = Field(default=None, ge=1, le=10)
     number_gap_minutes: int | None = Field(default=None, ge=1, le=1440)
+    # Never finishes: new contacts are called as they're added, older ones keep their follow-ups.
+    always_on: bool | None = None
 
 
 class CampaignCreate(CallingRules):
@@ -331,6 +333,7 @@ def _campaign_to_dict(c: Campaign, pending_retries: int = 0, now: datetime | Non
         "name": c.name,
         "description": c.description,
         "status": c.status,
+        "always_on": bool(getattr(c, "always_on", False)),
         "direction": c.direction or "outbound",
         "phone_number_id": str(c.phone_number_id) if c.phone_number_id else None,
         "pause_reason": c.pause_reason if c.status == "paused" else None,
@@ -457,6 +460,100 @@ async def campaign_forecast(campaign_id: uuid.UUID, ctx: CtxDep, db: DbDep):
     return await forecast(db, campaign, ctx.org)
 
 
+# ── Always-on follow-up plan from plain words ────────────────────────────────
+
+DEFAULT_PLAN = {"retry_schedule": [240, 1200, 1440, 2880, 2880, 4320], "call_window_start": "09:00",
+                "call_window_end": "19:00", "call_days": [0, 1, 2, 3, 4, 5], "retry_caller_policy": "different"}
+
+_PLAN_PROMPT = """Turn a user's description of how an AI phone agent should follow up with each lead into settings.
+Return JSON only: {"retry_schedule": [minutes], "call_window_start": "HH:MM", "call_window_end": "HH:MM",
+"call_days": [0-6, 0=Mon], "retry_caller_policy": "same" or "different"}.
+retry_schedule = the wait in minutes before EACH follow-up call after the first one (the first call happens as soon as
+the lead is added). Example: "call right away, again 4 hours later, then once a day for 3 days" -> [240, 1200, 1440, 1440].
+"Twice a day" means roughly 6-8 hours apart within calling hours. Leave out anything not mentioned (defaults apply).
+Use "different" when they mention different/rotating numbers, else leave it out. At most 30 follow-ups."""
+
+
+class PlanIn(BaseModel):
+    text: str = Field(default="", max_length=2000)
+
+
+def _hhmm_ok(v) -> bool:
+    try:
+        _parse_hhmm(str(v))
+        return True
+    except ValueError:
+        return False
+
+
+def _clean_plan(raw: dict) -> dict:
+    plan = dict(DEFAULT_PLAN)
+    sched = raw.get("retry_schedule")
+    if isinstance(sched, list):
+        mins = [int(m) for m in sched if isinstance(m, (int, float)) and m > 0][:30]
+        if mins:
+            plan["retry_schedule"] = [max(5, min(43200, m)) for m in mins]
+    a, b = raw.get("call_window_start"), raw.get("call_window_end")
+    if _hhmm_ok(a) and _hhmm_ok(b) and _parse_hhmm(str(a)) < _parse_hhmm(str(b)):
+        plan["call_window_start"], plan["call_window_end"] = str(a), str(b)
+    days = raw.get("call_days")
+    if isinstance(days, list):
+        days = sorted({int(d) for d in days if isinstance(d, (int, float)) and 0 <= d <= 6})
+        if days:
+            plan["call_days"] = days
+    if raw.get("retry_caller_policy") in ("same", "different"):
+        plan["retry_caller_policy"] = raw["retry_caller_policy"]
+    return plan
+
+
+def _gap(m: int) -> str:
+    if m < 60:
+        return f"{m} min"
+    if m < 1440:
+        h = round(m / 60, 1)
+        return f"{h:g} hour{'s' if h != 1 else ''}"
+    d = round(m / 1440, 1)
+    return f"{d:g} day{'s' if d != 1 else ''}"
+
+
+def describe_plan(plan: dict) -> list[str]:
+    names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    cd = plan["call_days"]
+    when = ("Every day" if len(cd) == 7 else "Mon–Fri" if cd == [0, 1, 2, 3, 4] else
+            "Mon–Sat" if cd == [0, 1, 2, 3, 4, 5] else ", ".join(names[d] for d in cd))
+    lines = ["Call 1: as soon as the lead is added"]
+    lines += [f"Call {i + 2}: {_gap(m)} after the last try" for i, m in enumerate(plan["retry_schedule"])]
+    lines.append(f"Calling hours: {when}, {plan['call_window_start']}–{plan['call_window_end']}")
+    if plan.get("retry_caller_policy") == "different":
+        lines.append("Follow-ups come from a different one of your numbers when you have several")
+    lines.append("Stops early for anyone who answers, books, or asks not to be called")
+    return lines
+
+
+@router.post("/plan")
+async def plan_follow_ups(body: PlanIn, ctx: CtxDep):
+    """Plain words ("call new leads right away, then twice a day for 3 days…") → an always-on follow-up plan."""
+    from app.services.llm import _chat
+
+    text = body.text.strip()
+    raw, understood = {}, False
+    if text:
+        for model in ("gpt-4.1", "gpt-4.1-mini"):
+            try:
+                data = await _chat({"model": model, "temperature": 0, "response_format": {"type": "json_object"},
+                                    "messages": [{"role": "system", "content": _PLAN_PROMPT},
+                                                 {"role": "user", "content": text}]}, timeout=20.0)
+                import json as _json
+
+                raw = _json.loads(data["choices"][0]["message"]["content"] or "{}")
+                understood = isinstance(raw, dict)
+                break
+            except Exception as exc:  # no key / provider down: the default plan still works
+                log.warning("campaign_plan_failed", model=model, error=str(exc)[:200])
+    plan = _clean_plan(raw if isinstance(raw, dict) else {})
+    return {**plan, "summary": describe_plan(plan), "understood": understood or not text}
+
+
 @router.post("/", status_code=201)
 async def create_campaign(
     body: CampaignCreate,
@@ -577,6 +674,8 @@ async def import_leads(
     campaign.total_targets = (campaign.total_targets or 0) + len(rows)
     campaign.updated_at = datetime.now(timezone.utc)
     await db.commit()
+    if rows:
+        await wake_for_new_leads([campaign_id])
     log.info("leads_imported", campaign_id=str(campaign_id), created=len(rows), skipped=skipped)
     return {"created": len(rows), "skipped": skipped}
 
@@ -1123,6 +1222,23 @@ def quiesce_dialers() -> int:
     return len(tasks)
 
 
+async def wake_for_new_leads(campaign_ids) -> None:
+    """Contacts were just added: a finished outbound campaign picks back up and calls them, and a running one
+    (always-on included) has its dialer making sure it's going. Paused/draft campaigns are left alone."""
+    for cid in {c for c in campaign_ids if c}:
+        async with AsyncSessionLocal() as db:
+            campaign = await db.get(Campaign, uuid.UUID(str(cid)))
+            if not campaign or (campaign.direction or "outbound") == "inbound":
+                continue
+            if campaign.status == "completed":
+                campaign.status = "running"
+                campaign.updated_at = datetime.now(timezone.utc)
+                await db.commit()
+                log.info("campaign_reopened_for_new_leads", campaign_id=str(cid))
+            if campaign.status == "running":
+                ensure_queue(str(cid))
+
+
 def ensure_queue(campaign_id: str) -> bool:
     """Start the campaign's dialer unless one is already running. Returns True if it started one."""
     if _QUIESCED["on"]:
@@ -1219,13 +1335,18 @@ async def _process_call_queue(campaign_id: str) -> None:
                 lead, waiting, earliest = await _next_lead(db, campaign, now)
 
                 if lead is None:
-                    if not waiting:
+                    if not waiting and campaign.always_on:
+                        wait = 60  # always-on: nothing due right now; look again for new contacts in a minute
+                    elif not waiting:
                         campaign.status = "completed"
                         campaign.updated_at = now
                         await db.commit()
                         log.info("call_queue_completed", campaign_id=campaign_id)
                         return
-                    wait = (earliest - now).total_seconds() if earliest else 60
+                    else:
+                        wait = (earliest - now).total_seconds() if earliest else 60
+                        if campaign.always_on:
+                            wait = min(wait, 60)  # new contacts don't wait behind a far-off redial
                 else:
                     wait = 0
                     lead_id, prev_attempts = lead.id, lead.attempts or 0
