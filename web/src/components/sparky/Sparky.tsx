@@ -367,6 +367,20 @@ export function Sparky() {
 
       {/* Conversation */}
       <section className="relative flex min-w-0 flex-1 flex-col overflow-x-hidden">
+        <div className="sticky top-0 z-20 border-b border-amber-200 bg-amber-50/95 px-4 py-3 backdrop-blur sm:px-8">
+          <div className="mx-auto flex max-w-3xl items-start gap-3">
+            <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700 ring-1 ring-amber-200">
+              <Wrench className="h-3.5 w-3.5" />
+            </span>
+            <div className="min-w-0 text-sm">
+              <p className="font-semibold text-amber-900">Sparky is in early access: about 30% built</p>
+              <p className="mt-0.5 text-amber-800">
+                A lot of features don&apos;t work yet, and it can get things wrong. Check anything important before you rely
+                on it. We&apos;re adding more every week.
+              </p>
+            </div>
+          </div>
+        </div>
         <div className="flex items-center gap-2 px-4 pt-4 sm:px-8 lg:hidden">
           <button onClick={() => setPanel(true)} className="rounded-lg p-1.5 text-zinc-600 hover:bg-white" aria-label="Show chats"><PanelLeft className="h-5 w-5" /></button>
         </div>

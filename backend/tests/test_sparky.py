@@ -167,3 +167,22 @@ def test_saved_chats_are_private_but_admins_can_read_them_in_the_account(client,
     # Another account never sees it.
     _, other = _account(client, make_client, name="Other Sparky Co", credits=0)
     assert other.get("/api/sparky/chats").json()["chats"] == []
+
+
+def test_sparky_does_what_it_says_instead_of_one_sec(client, script):
+    replies, seen = script
+    replies += [{"content": "I’ll run a quick free sample. One sec."}, _call("prospector_status"),
+                {"content": "Prospector isn't switched on yet."}]
+    out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "find HVAC owners"}]}).json()
+    assert "Do it now" in seen[1][-1]["content"] or "do it now" in seen[1][-1]["content"]
+    assert [s["tool"] for s in out["steps"]] == ["prospector_status"]
+    assert not any("One sec" in (m.get("content") or "") for m in out["messages"])
+    assert not any("do it now" in (m.get("content") or "") for m in out["messages"])  # the nudge isn't kept
+    assert out["messages"][-1]["content"] == "Prospector isn't switched on yet."
+
+
+def test_sparky_uses_the_strongest_model_it_has(monkeypatch):
+    monkeypatch.setattr(sparky.settings, "sparky_model", "")
+    monkeypatch.setattr(sparky.settings, "anthropic_api_key", "x")
+    monkeypatch.setattr(sparky.settings, "openai_api_key", "x")
+    assert sparky.models()[:2] == ["claude-sonnet-5-5", "gpt-4.1"]

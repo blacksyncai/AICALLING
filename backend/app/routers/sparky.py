@@ -12,6 +12,7 @@ on every turn.
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from collections import defaultdict, deque
@@ -82,15 +83,27 @@ How to work:
   between tries), number_rotation_enabled=true, caller_number_pool = the account's numbers, and
   retry_caller_policy="different". Explain the schedule back in one line.
 - Campaigns are created paused; start_campaign starts dialing.
+- Act, don't announce: never end a reply with "one sec" / "let me check" / "I'll run it". Call the tool in the
+  same reply and answer with what it returned.
+- When a tool returns an error, tell the user what it actually says in plain words (e.g. "Prospector isn't
+  switched on for BlackSync yet; an admin has to add its data key"), not "a temporary hiccup". Then offer the
+  best next step.
 
 Finding new leads:
-- B2B (companies, job titles: "CFOs at logistics companies in Texas"): use Prospector. 1) Pin down who: titles,
-  industry, company size, place, any exclusions. 2) find_prospects for a free sample of 5 and show them as a short
-  list (name, title, company, city). Reword and sample again if they're off. 3) prospector_status for prices and
-  free contacts left, then say plainly what a run costs at most (people × full price; email and phone are only
-  charged when found) and the schedule. 4) create_lead_agent (once, daily or weekly), with campaign_id and
-  push_to_crm if they want the people called or in their CRM. A first run of 1 person uses the free contact so
-  they can check quality. Bigger runs work in the background: say so, and use list_prospects to show who landed.
+- B2B (companies, job titles: "CFOs at logistics companies in Texas"): use Prospector.
+  1) As soon as you know the kind of person and the industry, run find_prospects RIGHT AWAY for a free sample of 5,
+     filling gaps with sensible defaults (e.g. owners/CEOs/founders, US, 2-50 employees) and saying which defaults
+     you used. Ask at most ONE short round of questions, and only if role AND industry are both unknown. Never ask
+     again for something the user already said. Show the sample as a short list (name, title, company, city).
+     If rows are off, reword and sample again yourself before asking.
+  2) Things a database can't know (who "wants to sell", who is "growing", revenue when no figure is listed): say so
+     in one line and use proxies instead, e.g. owners/founders of established companies (10+ years old), owner-
+     operated firms, the revenue/size band. Don't stall on it.
+  3) prospector_status for prices and free contacts left, then say plainly what a run costs at most (people × full
+     price; email and phone are only charged when found) and the schedule. 4) create_lead_agent (once, daily or
+     weekly), with campaign_id and push_to_crm if they want the people called or in their CRM. A first run of 1
+     person uses the free contact so they can check quality. Bigger runs work in the background: say so, and use
+     list_prospects to show who landed.
 - Lead agents keep finding NEW people on their schedule; list_lead_agents / update_lead_agent manage them
   (pause, change the search, size or schedule).
 - Homeowners / property owners (real estate): lookup_property by address, then save_lookup_to_contacts.
@@ -261,10 +274,17 @@ def _rate_limit(user_id) -> None:
 
 
 def models() -> list[str]:
-    primary = settings.sparky_model or ("mistral-medium-latest" if settings.mistral_api_key else "gpt-4.1-mini")
-    backup = "gpt-4.1-mini" if primary.startswith(("mistral", "ministral")) else (
-        "mistral-small-latest" if settings.mistral_api_key else "gpt-4.1-mini")
-    return [primary] if backup == primary else [primary, backup]
+    """Strongest first: Sparky plans multi-step work and calls tools, so it gets a top model; the rest are
+    fallbacks when a provider has no key or is down (each is skipped quickly)."""
+    chain = [settings.sparky_model] if settings.sparky_model else []
+    if settings.anthropic_api_key:
+        chain.append("claude-sonnet-5-5")
+    if settings.openai_api_key:
+        chain.append("gpt-4.1")
+    if settings.mistral_api_key:
+        chain.append("mistral-medium-latest")
+    chain.append("gpt-4.1-mini")
+    return list(dict.fromkeys(chain))
 
 
 def tool_specs() -> list[dict]:
@@ -365,7 +385,9 @@ async def _complete(messages: list[dict], tools: bool = True) -> dict:
         sendable = [{k: v for k, v in m.items() if not (m["role"] == "tool" and k == "name")} for m in messages]
         # tool_choice "none" when wrapping up: the tools stay declared (the history has tool calls) but can't be used.
         payload = {"model": model, "messages": sendable, "temperature": 0.3, "max_tokens": 1200,
-                   "tools": tool_specs(), "tool_choice": "auto" if tools else "none", "parallel_tool_calls": False}
+                   "tools": tool_specs(), "tool_choice": "auto" if tools else "none"}
+        if not model.startswith("claude-"):
+            payload["parallel_tool_calls"] = False  # Anthropic's OpenAI-compatible endpoint doesn't take it
         try:
             data = await _chat(payload, timeout=40.0)
             return data["choices"][0]["message"]
@@ -427,6 +449,16 @@ def _args(call: dict) -> dict:
     return args if isinstance(args, dict) else {}
 
 
+_PROMISE = re.compile(r"\b(one (sec|second|moment)|just a (sec|moment)|give me a (sec|moment)|hang tight|"
+                      r"let me (check|look|pull|run|grab|find|search|see)|i['’]?ll (run|pull|check|look|grab|search|find|"
+                      r"get|start)|i['’]?m (running|pulling|checking|looking|searching)|running (it|that|a)|pulling (it|that|a))\b",
+                      re.I)
+
+
+def _promises_action(text: str) -> bool:
+    return bool(_PROMISE.search(text or ""))
+
+
 async def _loop(db, ctx, history: list[dict], files: list[FileIn]) -> dict:
     from datetime import date
 
@@ -434,6 +466,7 @@ async def _loop(db, ctx, history: list[dict], files: list[FileIn]) -> dict:
     system = {"role": "system", "content": SYSTEM.format(today=date.today().isoformat(), org=ctx.org.name,
                                                          first_name=first)}
     steps: list[dict] = []  # what the UI shows: tool activity
+    nudged, hint_at = False, None
     for _ in range(MAX_STEPS):
         msg = await _complete([system, *history])
         calls = [{"id": uuid.uuid4().hex[:9], "type": "function",  # 9 letters/digits: every provider accepts it
@@ -443,7 +476,20 @@ async def _loop(db, ctx, history: list[dict], files: list[FileIn]) -> dict:
         history.append({"role": "assistant", "content": msg.get("content") or "",
                         **({"tool_calls": calls} if calls else {})})
         if not calls:
+            if not nudged and _promises_action(msg.get("content") or ""):
+                # It said it would do something ("one sec", "let me check") but didn't: have it do it now.
+                nudged = True
+                history.pop()
+                history.append({"role": "user", "content": "(Don't say you'll do it: do it now with the tool, in "
+                                                           "this reply, then answer with the result.)"})
+                hint_at = len(history) - 1
+                continue
+            if hint_at is not None:
+                del history[hint_at]
             return {"messages": history, "steps": steps, "pending": None}
+        if hint_at is not None:
+            del history[hint_at]
+            hint_at = None
         pending = None
         for call in calls:
             name = (call.get("function") or {}).get("name") or ""
