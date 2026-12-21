@@ -484,3 +484,23 @@ async def admin_move_connections(s: Session, args: dict) -> dict:
     await s.db.commit()
     return {**plan, "done": True,
             "next_step": "The old account still has its CRM copy: disconnect it there if it should stop syncing."}
+
+
+@admin_tool("admin_set_prospector_key", "Turn on Prospector (Treg data key)",
+            """Saves the Treg data key that powers Prospector (B2B lead finder) for every account, the same as
+Admin → Billing → Prospector. The key is checked with Treg first, stored encrypted and never shown again. Audited.""",
+            {"api_key": {"type": "string", "description": "The Treg API key."}}, ["api_key"], read_only=False)
+async def admin_set_prospector_key(s: Session, args: dict) -> dict:
+    from fastapi import HTTPException
+
+    from app.routers.billing import TregKeyIn, connect_treg
+
+    key = str(args.get("api_key") or "").strip()
+    if len(key) < 10:
+        raise ToolError("That doesn't look like a Treg key.")
+    try:
+        out = await connect_treg(TregKeyIn(api_key=key), s.user, s.db)
+    except HTTPException as e:
+        raise ToolError(str(e.detail))
+    return {"connected": out["connected"], "key_hint": out["key_hint"], "treg_balance_usd": out.get("balance_usd"),
+            "note": "Prospector is on for every account."}
