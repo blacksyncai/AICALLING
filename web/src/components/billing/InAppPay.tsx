@@ -243,10 +243,12 @@ function PayModal({ req, onClose, onPaid, onHosted }: {
                     </label>
                   ))}
                 </div>
+                {!onHosted && (
                 <button type="button" onClick={() => setNewCard(true)}
                         className="flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-300 py-2.5 text-sm font-medium text-zinc-600 hover:border-zinc-400 hover:text-zinc-900">
                   <Plus className="h-4 w-4" /> Pay with a new card
                 </button>
+                )}
                 <Button variant="primary" className="h-11 w-full text-[15px]" loading={busy} disabled={!cardId} onClick={() => void pay(cardId)}>
                   {payLabel}
                 </Button>
@@ -261,7 +263,7 @@ function PayModal({ req, onClose, onPaid, onHosted }: {
                 <span className="h-px flex-1 bg-zinc-200" /> or <span className="h-px flex-1 bg-zinc-200" />
               </div>
               <Button className="h-10 w-full" disabled={busy} onClick={() => { const r = req; onClose(); onHosted(r); }}>
-                <ExternalLink className="h-4 w-4" /> Pay on Stripe&apos;s secure page
+                <ExternalLink className="h-4 w-4" /> Pay with a new card on Stripe&apos;s secure page
               </Button>
             </>
           )}
@@ -278,16 +280,20 @@ function PayModal({ req, onClose, onPaid, onHosted }: {
 
 /**
  * One-click buying. `start(req)` returns false when in-app payments are off (use the regular checkout instead).
- * `onHosted` sends the same purchase to Stripe's hosted payment page, offered as the second option in the pop-up.
+ * `onHosted` sends the same purchase to Stripe's hosted payment page: used for anyone without a saved card,
+ * for "Pay with a new card", and offered as the second option in the pop-up.
  */
 export function useInAppPay(onPaid: (req: PayRequest) => void, onHosted?: (req: PayRequest) => void) {
   const { data } = usePaymentMethods();
   const [req, setReq] = useState<PayRequest | null>(null);
+  const hasCard = !!data?.cards.length;
   const start = useCallback((r: PayRequest) => {
     if (!data?.enabled) return false;
+    // First-time buyers (no saved card) pay on Stripe's full checkout page; the card is saved there for next time.
+    if (!hasCard && onHosted) { onHosted(r); return true; }
     setReq(r);
     return true;
-  }, [data?.enabled]);
+  }, [data?.enabled, hasCard, onHosted]);
   const modal = <PayModal req={req} onClose={() => setReq(null)} onPaid={onPaid} onHosted={onHosted} />;
   return { enabled: !!data?.enabled, start, modal };
 }
