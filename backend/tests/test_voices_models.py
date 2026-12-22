@@ -3,6 +3,7 @@
 import pytest
 
 from app.agent import models as model_mod
+from app.agent import openai_tts
 from app.agent.runtime import agent_to_runtime
 from app.agent.voices import FEATURED_VOICES
 from app.config import settings
@@ -109,7 +110,8 @@ def test_voice_metadata_fields(client, cartesia, monkeypatch):
         assert v["provider"] == {"lkcartesia": "cartesia"}.get(prefix, prefix)
         assert v["models"] == {"elevenlabs": ["eleven_flash_v2_5"], "mistral": ["voxtral-mini-tts-latest"],
                                "fishaudio": ["fishaudio/s2.1-pro"], "inworld": ["inworld/inworld-tts-2"],
-                               "lkcartesia": ["cartesia/sonic-3.5"]}.get(prefix, ["sonic-3.5"])
+                               "lkcartesia": ["cartesia/sonic-3.5"],
+                               "openai": [openai_tts.MODEL]}.get(prefix, ["sonic-3.5"])
         assert v["status"] == "available"
         inference = prefix in ("fishaudio", "inworld", "lkcartesia")
         assert v["preview"] is (bool(settings.elevenlabs_api_key) if v["provider"] == "elevenlabs"
@@ -138,7 +140,8 @@ def test_fallback_without_key(client, monkeypatch):
     assert body["source"] == "fallback"
     assert body["message"]
     assert body["voices"]
-    assert all(v["preview"] is False for v in body["voices"])
+    # OpenAI voices preview on the OpenAI key, so only the Cartesia-backed ones go quiet.
+    assert all(v["preview"] is False for v in body["voices"] if v["provider"] != "openai")
     cats = {c["key"]: c["count"] for c in body["categories"]}
     assert cats["premium"] == len(HOUSE_PREMIUM)
     assert cats["standard"] == len(HOUSE_STOCK)
