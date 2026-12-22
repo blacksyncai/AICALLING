@@ -532,6 +532,10 @@ async def create_agent(s: Session, args: dict) -> dict:
 read it with get_agent first and keep everything that isn't meant to change. Voice expressions are in voice_tuning;
 pass only keys to change (they merge with saved tuning). list_voices lists delivery styles and emotions.""",
       {"agent_id": ID, "name": STR, "first_message": {"type": "string", "description": "What it says first."},
+       "opener_variants": {"type": "array", "items": {"type": "string"}, "maxItems": 3,
+                           "description": "Opener A/B test: up to 3 other first lines. Each outbound call opens with "
+                                          "the first message or one of these at random; results show in the agent "
+                                          "editor. [] stops the test."},
        "sections": {**SECTIONS_SCHEMA, "description": "Sections to replace (only the ones that change); the rest "
                                                       "stay. Works on agents built in sections."},
        "system_prompt": {"type": "string", "description": "The full call script/instructions."},
