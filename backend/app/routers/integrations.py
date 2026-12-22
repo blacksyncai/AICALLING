@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from app.models.account import WEBHOOK_EVENTS, ApiKey, WebhookEndpoint
+from app.models.account import WEBHOOK_EVENTS, ApiKey, WebhookDelivery, WebhookEndpoint
 from app.services.accounts import deliver, new_webhook_secret
 from app.services.auth import DbDep, ManagerDep, generate_api_key, sha256
 
@@ -142,6 +142,49 @@ async def delete_webhook(hook_id: uuid.UUID, ctx: ManagerDep, db: DbDep):
     hook = await _hook(db, ctx, hook_id)
     await db.delete(hook)
     await db.commit()
+
+
+def _delivery_dict(d: WebhookDelivery) -> dict:
+    import json as _json
+
+    try:
+        data = _json.loads(d.body).get("data") or {}
+    except ValueError:
+        data = {}
+    contact = data.get("contact") if isinstance(data.get("contact"), dict) else {}
+    return {"id": str(d.id), "event": d.event, "event_id": d.event_id, "status": d.status, "attempts": d.attempts,
+            "last_status": d.last_status, "last_error": d.last_error, "created_at": d.created_at,
+            "next_attempt_at": d.next_attempt_at if d.status == "pending" else None,
+            "about": contact.get("name") or data.get("name") or data.get("outcome") or None}
+
+
+@router.get("/webhooks/{hook_id}/deliveries")
+async def list_deliveries(hook_id: uuid.UUID, ctx: ManagerDep, db: DbDep, limit: int = 20):
+    """The webhook's recent events (last 7 days): delivered, retrying or failed."""
+    hook = await _hook(db, ctx, hook_id)
+    rows = (await db.execute(select(WebhookDelivery).where(WebhookDelivery.endpoint_id == hook.id)
+                             .order_by(WebhookDelivery.created_at.desc()).limit(max(1, min(limit, 50))))).scalars().all()
+    return {"deliveries": [_delivery_dict(d) for d in rows]}
+
+
+@router.post("/webhooks/{hook_id}/deliveries/{delivery_id}/resend")
+async def resend_delivery(hook_id: uuid.UUID, delivery_id: uuid.UUID, ctx: ManagerDep, db: DbDep):
+    """Send a stored event again, as it was (same event id), with a fresh set of retries. Only to this webhook."""
+    from datetime import datetime, timezone
+
+    from app.services.accounts import attempt_delivery
+
+    hook = await _hook(db, ctx, hook_id)
+    d = await db.get(WebhookDelivery, delivery_id)
+    if not d or d.endpoint_id != hook.id:
+        raise HTTPException(status_code=404, detail="Delivery not found")
+    if not hook.active:
+        raise HTTPException(status_code=400, detail="Turn this webhook on before resending.")
+    d.status, d.attempts, d.next_attempt_at = "pending", 0, datetime.now(timezone.utc)
+    await db.commit()
+    await attempt_delivery(d.id)
+    await db.refresh(d)
+    return _delivery_dict(d)
 
 
 @router.post("/webhooks/{hook_id}/test")

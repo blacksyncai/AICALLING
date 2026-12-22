@@ -151,7 +151,7 @@ Headers:
 | `X-BlackSync-Attempt` | The attempt number |
 | `X-BlackSync-Signature` | `sha256=` + the HMAC-SHA256 of the raw body, keyed with the webhook secret (`whsec_…`) |
 
-**Retries:** a timeout, network error, `429` or `5xx` is retried after about 10 seconds, 1 minute and 5 minutes. Other `4xx` responses are not retried. The receiver should answer 2xx within 10 seconds.
+**Retries:** a timeout, network error, `429` or `5xx` is retried after about 10 seconds, 1 minute and 5 minutes. Pending deliveries are stored, so a restart or deploy doesn't drop them. Each webhook's **Recent deliveries** list (last 7 days) shows delivered, retrying and failed events, with **Resend** for failed ones (same event id). Other `4xx` responses are not retried. The receiver should answer 2xx within 10 seconds.
 
 ## n8n and Zapier
 

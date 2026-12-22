@@ -136,3 +136,26 @@ def test_test_send_goes_once_to_own_url(client, make_client, monkeypatch):
     assert json.loads(seen[0].content)["data"]["test"] is True
     # Only events the webhook is subscribed to.
     assert c.post(f"/api/integrations/webhooks/{hook['id']}/test?event=meeting.booked").status_code == 400
+
+
+def test_delivery_log_and_resend(client, make_client, monkeypatch):
+    org_id, c, hook, seen = _setup(client, make_client, monkeypatch, [400, 200])
+
+    async def run():
+        [did] = await accounts.queue_event(org_id, "call.completed", {"contact": {"name": "Dana Lee"}, "outcome": "interested"})
+        assert await accounts.attempt_delivery(did) == "failed"
+        return did
+
+    did = asyncio.run(run())
+    log = c.get(f"/api/integrations/webhooks/{hook['id']}/deliveries").json()["deliveries"]
+    assert len(log) == 1 and log[0]["status"] == "failed" and log[0]["last_status"] == 400 and log[0]["about"] == "Dana Lee"
+
+    again = c.post(f"/api/integrations/webhooks/{hook['id']}/deliveries/{did}/resend").json()
+    assert again["status"] == "delivered" and again["attempts"] == 1
+    assert seen[0].headers["X-BlackSync-Delivery"] == seen[1].headers["X-BlackSync-Delivery"]  # same event
+
+    # Another account can't read or resend it.
+    _, other_email = _new_account(client, name="Nosy Co")
+    other = _login(make_client, other_email)
+    assert other.get(f"/api/integrations/webhooks/{hook['id']}/deliveries").status_code == 404
+    assert other.post(f"/api/integrations/webhooks/{hook['id']}/deliveries/{did}/resend").status_code == 404

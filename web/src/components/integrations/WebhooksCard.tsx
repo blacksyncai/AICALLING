@@ -8,6 +8,7 @@ import { Badge, Button, Card, CardHeader, EmptyState, Field, Input, Modal, Notic
 import { del, patch, post } from "@/lib/api";
 import type { Webhook, WebhookEvent } from "@/lib/types";
 import { cn, formatDateTime, timeAgo } from "@/lib/utils";
+import { WebhookDeliveries } from "./WebhookDeliveries";
 import { ALL_EVENTS, ConfirmModal, CopyButton, EVENT_INFO, EVENT_LABEL, Switch } from "./shared";
 
 type TestResult = { ok: boolean; status: number | null; error: string | null; event: string };
@@ -199,6 +200,8 @@ function WebhookRow({ webhook: w, onEdit, onDelete, onChange }: { webhook: Webho
           </div>
         </div>
       </div>
+
+      <WebhookDeliveries webhookId={w.id} active={active} />
 
       <div className="mt-3 flex flex-wrap gap-2">
         <Button size="sm" onClick={test} loading={testing}>
