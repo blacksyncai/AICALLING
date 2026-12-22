@@ -208,6 +208,7 @@ async def rates(ctx: CtxDep, db: DbDep):
     cfg = await settings_store.get_all(db)
     return {"model_rates": cfg["model_credit_rates"], "premium_voice_surcharge": cfg["premium_voice_surcharge"],
             "phone_minute_fee": cfg["phone_minute_fee"], "free_test_minutes": cfg["free_test_minutes"],
+            "min_ai_billable_seconds": cfg["min_ai_billable_seconds"],
             "cents_per_credit": round(await credits.cents_per_credit(db, ctx.org.id), 4)}
 
 

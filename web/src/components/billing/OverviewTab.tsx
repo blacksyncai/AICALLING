@@ -7,6 +7,7 @@ import { Card, CardHeader, PillAction, emptyCls, listCls, rowCls } from "./surfa
 import { cn, humanize } from "@/lib/utils";
 import { type Overview, fmtDate, fmtDateTime, usd } from "./types";
 import { amount } from "./units";
+import { CallCost } from "./CallCost";
 
 type Go = (tab: "overview" | "plans" | "credits" | "lookups" | "invoices") => void;
 
@@ -83,6 +84,8 @@ export function OverviewTab({ overview: o, go }: { overview: Overview; go: Go })
           action={{ label: "Add funds", onClick: () => go("lookups") }}
         />
       </div>
+
+      {!c.unlimited && <CallCost />}
 
       <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <Card className="min-w-0">

@@ -8,6 +8,7 @@ import { bestHours, describeHours, toLocalHours } from "@/components/analytics/h
 import { BestTimeCard, CallsHero, FunnelCard, KpiTiles, MoodCard, OutcomesCard, ReachGauge } from "@/components/analytics/Bento";
 import { AgentTable, CampaignTable } from "@/components/analytics/Panels";
 import type { Analytics } from "@/components/analytics/types";
+import { OpenerResults, Verdict } from "@/components/analytics/Verdict";
 import { Button, Card, CardHeader, EmptyState, Spinner } from "@/components/ui";
 import { fetcher } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -76,6 +77,7 @@ export default function AnalyticsPage() {
         </Card>
       ) : (
         <>
+          <Verdict data={data} />
           <div className="relative overflow-hidden rounded-[32px] bg-[#0a0a0b] p-3 shadow-[0_40px_80px_-40px_rgba(0,0,0,.6)] sm:p-4">
             {/* soft light behind the frosted cards */}
             <div className="pointer-events-none absolute -left-32 top-[30%] h-[420px] w-[520px] rounded-full bg-[#e2541f] opacity-[.32] blur-[110px]" />
@@ -91,6 +93,7 @@ export default function AnalyticsPage() {
               <MoodCard sentiment={data.sentiment} className="col-span-12" />
             </div>
           </div>
+          <OpenerResults />
           {boards.length > 0 && (
             <div className="grid grid-cols-12 gap-4">
               {boards.map((b) => (

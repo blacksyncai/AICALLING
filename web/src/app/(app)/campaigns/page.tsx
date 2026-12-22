@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Clock, Infinity as InfinityIcon, Megaphone, PhoneIncoming, PhoneOutgoing, Plus, Sparkles } from "lucide-react";
+import { Check, Clock, Infinity as InfinityIcon, Megaphone, Pause, PhoneIncoming, PhoneOutgoing, Play, Plus, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -190,8 +190,40 @@ function NewCampaignModal({ open, onClose, agents }: { open: boolean; onClose: (
   );
 }
 
+/** Plain status words for the campaign list. */
+const STATUS_LABEL: Record<string, string> = { draft: "Draft", running: "Running", paused: "Paused", completed: "Finished", cancelled: "Stopped" };
+
 export default function CampaignsPage() {
-  const { data, error } = useSWR<{ campaigns: Campaign[] }>("/api/campaigns/", fetcher, { refreshInterval: 10000 });
+  const { data, error, mutate } = useSWR<{ campaigns: Campaign[] }>("/api/campaigns/", fetcher, { refreshInterval: 10000 });
+  const listToast = useToast();
+  const [pausing, setPausing] = useState<string | null>(null);
+  // Pausing is safe from the list; resuming opens the campaign so its checks (credits, hours, number) run there.
+  const pause = async (c: Campaign) => {
+    setPausing(c.id);
+    try {
+      await post(`/api/campaigns/${c.id}/pause`);
+      await mutate();
+      listToast("Campaign paused");
+    } catch (e) {
+      listToast((e as Error).message, "error");
+    } finally {
+      setPausing(null);
+    }
+  };
+  const progress = (c: Campaign) => {
+    const done = c.leads_dialed ?? c.total_dialed;
+    return { done, pct: c.total_targets ? Math.min(100, Math.round((done / c.total_targets) * 100)) : 0 };
+  };
+  const action = (c: Campaign) =>
+    c.status === "running" ? (
+      <Button size="sm" onClick={() => void pause(c)} loading={pausing === c.id}>
+        {pausing !== c.id && <Pause className="h-3.5 w-3.5" />} Pause
+      </Button>
+    ) : c.status === "paused" || c.status === "draft" ? (
+      <Link href={`/campaigns/${c.id}`} className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-800 hover:bg-zinc-50">
+        <Play className="h-3.5 w-3.5" /> {c.status === "paused" ? "Resume" : "Start"}
+      </Link>
+    ) : null;
   const { data: agents } = useSWR<Agent[]>("/api/agents/", fetcher);
   const [open, setOpen] = useState(false);
   const agentName = (id: string | null) => agents?.find((a) => a.id === id)?.name ?? "—";
@@ -227,7 +259,39 @@ export default function CampaignsPage() {
             }
           />
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          {/* Phones: one card per campaign with status, progress and pause/resume. */}
+          <ul className="divide-y divide-zinc-100 sm:hidden">
+            {data.campaigns.map((c) => {
+              const { done, pct } = progress(c);
+              return (
+                <li key={c.id} className="px-4 py-3.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <Link href={`/campaigns/${c.id}`} className="min-w-0 font-medium text-zinc-900">
+                      <span className="line-clamp-2">{c.name}</span>
+                      <span className="mt-0.5 block text-xs font-normal text-zinc-500">{agentName(c.agent_id)}</span>
+                    </Link>
+                    <Badge tone={CAMPAIGN_TONE[c.status]}>{STATUS_LABEL[c.status] ?? c.status}</Badge>
+                  </div>
+                  {c.direction !== "inbound" && (
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <div className="h-1.5 flex-1 rounded-full bg-zinc-100">
+                        <div className="h-1.5 rounded-full bg-brand-500" style={{ width: `${pct}%` }} />
+                      </div>
+                      <span className="shrink-0 text-xs tabular-nums text-zinc-500">{done}/{c.total_targets} called</span>
+                    </div>
+                  )}
+                  <div className="mt-2.5 flex items-center justify-between gap-3">
+                    <span className="text-xs text-zinc-500">
+                      <span className="font-semibold text-zinc-800">{c.total_booked}</span> booked · {c.total_qualified} qualified
+                    </span>
+                    {action(c)}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="hidden overflow-x-auto sm:block">
             <table className="w-full text-sm">
               <thead className="border-b border-zinc-100 text-left text-xs text-zinc-500">
                 <tr>
@@ -238,11 +302,12 @@ export default function CampaignsPage() {
                   <th className="px-5 py-3 text-right font-medium">Qualified</th>
                   <th className="px-5 py-3 text-right font-medium">Booked</th>
                   <th className="px-5 py-3 text-right font-medium">Created</th>
+                  <th className="px-5 py-3"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100">
                 {data.campaigns.map((c) => {
-                  const pct = c.total_targets ? Math.min(100, Math.round(((c.leads_dialed ?? c.total_dialed) / c.total_targets) * 100)) : 0;
+                  const { pct } = progress(c);
                   return (
                     <tr key={c.id} className="hover:bg-zinc-50">
                       <td className="px-5 py-3">
@@ -271,7 +336,7 @@ export default function CampaignsPage() {
                       </td>
                       <td className="px-5 py-3 text-zinc-600">{agentName(c.agent_id)}</td>
                       <td className="px-5 py-3">
-                        <Badge tone={CAMPAIGN_TONE[c.status]}>{c.status}</Badge>
+                        <Badge tone={CAMPAIGN_TONE[c.status]}>{STATUS_LABEL[c.status] ?? c.status}</Badge>
                       </td>
                       <td className="px-5 py-3">
                         <div className="flex items-center gap-2">
@@ -285,13 +350,15 @@ export default function CampaignsPage() {
                       </td>
                       <td className="px-5 py-3 text-right">{c.total_qualified}</td>
                       <td className="px-5 py-3 text-right">{c.total_booked}</td>
-                      <td className="px-5 py-3 text-right text-xs text-zinc-500">{timeAgo(c.created_at)}</td>
+                      <td className="whitespace-nowrap px-5 py-3 text-right text-xs text-zinc-500">{timeAgo(c.created_at)}</td>
+                      <td className="px-5 py-3 text-right">{action(c)}</td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
+          </>
         )}
       </Card>
       <NewCampaignModal open={open} onClose={() => setOpen(false)} agents={agents ?? []} />
