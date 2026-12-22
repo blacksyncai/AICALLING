@@ -189,13 +189,13 @@ export default function ContactsPage() {
             {summary.map((s) => (
               <Card key={s.label} className="rounded-2xl p-4 transition-shadow hover:shadow-md sm:p-5">
                 <div className="flex items-center gap-2.5">
-                  <span className={cn("flex h-8 w-8 items-center justify-center rounded-full", s.tone)}>
+                  <span className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-full", s.tone)}>
                     <s.icon className="h-4 w-4" />
                   </span>
-                  <span className="truncate text-sm font-medium text-zinc-600">{s.label}</span>
+                  <span className="min-w-0 text-sm font-medium leading-tight text-zinc-600 sm:truncate">{s.label}</span>
                 </div>
                 <div className="mt-3 font-display text-3xl font-semibold tabular-nums tracking-tight text-zinc-900">{s.value.toLocaleString()}</div>
-                <div className="mt-0.5 truncate text-xs text-zinc-400">{s.sub}</div>
+                <div className="mt-0.5 text-xs leading-snug text-zinc-400 sm:truncate">{s.sub}</div>
               </Card>
             ))}
           </div>

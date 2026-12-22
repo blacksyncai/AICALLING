@@ -346,7 +346,13 @@ export default function AgentEditorPage({ params }: { params: Promise<{ id: stri
             </button>
           </>
         )}
-        <Button variant="primary" onClick={() => save().then((ok) => ok && toast("Agent saved"))} loading={saving} disabled={!dirty}>
+        <Button
+          variant="primary"
+          onClick={() => save().then((ok) => ok && toast(saved?.status === "active" ? "Saved. Live calls use it from the next call." : "Agent saved"))}
+          loading={saving}
+          disabled={!dirty}
+          title={saved?.status === "active" && dirty ? "This agent is live: the next call uses your changes. History can undo them." : undefined}
+        >
           {!saving && <Check className="h-4 w-4" />}
           {dirty ? "Save changes" : "Saved"}
         </Button>
@@ -518,6 +524,9 @@ export default function AgentEditorPage({ params }: { params: Promise<{ id: stri
                 <p className="mt-1 text-xs text-zinc-500">
                   Variables are filled from each lead (any extra CSV column works too, e.g. <code>{"{{city}}"}</code>). {draft.system_prompt.length.toLocaleString()} chars
                 </p>
+                {!draft.system_prompt.trim() && saved?.status === "active" && (
+                  <Notice tone="amber">This agent is live and its script is empty, so it can&apos;t be saved like this. Write a script, or restore one from History.</Notice>
+                )}
               </div>
               )}
             </div>

@@ -375,8 +375,9 @@ export function VoicePicker({
 
   return (
     <div ref={rootRef} className={cn("relative", styles.picker)}>
-      <div className="flex items-stretch gap-2">
-      <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-stretch gap-2">
+      {/* Wide enough to read the chosen voice's name; the language / clone / settings buttons wrap below if needed. */}
+      <div className="min-w-0 flex-1 basis-60">
       <button
         ref={triggerRef}
         type="button"

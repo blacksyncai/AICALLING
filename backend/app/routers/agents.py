@@ -309,6 +309,13 @@ async def update_agent(agent_id: uuid.UUID, body: AgentUpdate, ctx: CtxDep, db: 
         if len(lines) > MAX_OPENER_VARIANTS:
             raise HTTPException(status_code=422, detail=f"Test up to {MAX_OPENER_VARIANTS} other openers at a time.")
         changes["opener_variants"] = lines or None
+    # Guardrails: a live agent can't be saved into a state where it can't hold a call.
+    will_be_live = changes.get("status", agent.status) == "active"
+    if will_be_live and "system_prompt" in changes and not (changes["system_prompt"] or "").strip():
+        raise HTTPException(status_code=422, detail="A live agent needs a script. Write the system prompt, "
+                                                    "restore an earlier version from History, or pause the agent first.")
+    if "voice_id" in changes and not (changes["voice_id"] or "").strip():
+        raise HTTPException(status_code=422, detail="Pick a voice for the agent.")
     if {"system_prompt", "first_message", "builder"} & changes.keys():
         await ensure_baseline(db, agent)
     if "builder" in changes and isinstance(agent.builder, dict):

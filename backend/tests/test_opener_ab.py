@@ -60,3 +60,14 @@ def test_results_per_opener(client, agent_id):
     assert (a["line"], a["placed"], a["reached"], a["hung_up_early"], a["conversations"], a["meetings"]) == ("A", 3, 2, 1, 1, 1)
     assert (b["line"], b["placed"], b["reached"], b["conversations"]) == ("B", 2, 1, 1)
     assert a["conversation_rate"] == 0.5 and r["leader"] is None
+
+
+def test_live_agent_cant_be_saved_without_a_script_or_voice(client, agent_id):
+    client.patch(f"/api/agents/{agent_id}", json={"system_prompt": "You are Sam.", "status": "active"})
+    r = client.patch(f"/api/agents/{agent_id}", json={"system_prompt": "   "})
+    assert client.get(f"/api/agents/{agent_id}").json()["status"] == "active"
+    assert r.status_code == 422 and "script" in r.json()["detail"]
+    assert client.patch(f"/api/agents/{agent_id}", json={"voice_id": ""}).status_code == 422
+    # Paused agents can be cleared while they're rewritten.
+    client.patch(f"/api/agents/{agent_id}", json={"status": "paused"})
+    assert client.patch(f"/api/agents/{agent_id}", json={"system_prompt": ""}).status_code == 200
