@@ -1,6 +1,8 @@
 "use client";
 
 import { OpenerTest } from "@/components/agents/OpenerTest";
+import type { Entitlements } from "@/components/billing/types";
+import { canManage, useSession } from "@/lib/session";
 import { ArrowLeft, ArrowUpRight, BookOpen, Brain, Check, Eye, FlaskConical, MessageSquare, Mic, Pause, Phone, Plus, Power, Sparkles, Trash2, Upload, Wrench, Zap } from "lucide-react";
 import MatteAlertFeedback from "@/components/ui/matte-alert-feedback";
 import { AnimatedTabList, AnimatedTabPanel } from "@/components/ui/animated-tabs";
@@ -79,6 +81,10 @@ export default function AgentEditorPage({ params }: { params: Promise<{ id: stri
   const { id } = use(params);
   const toast = useToast();
   const { data: saved, mutate, error } = useSWR<Agent>(`/api/agents/${id}`, fetcher, { revalidateOnFocus: false });
+  const { session } = useSession();
+  // The Radar shortcut only shows to managers on a plan with Radar (same check as the sidebar).
+  const { data: ent } = useSWR<Entitlements>(canManage(session) && session?.org ? `/api/billing/entitlements?org=${session.org.id}` : null, fetcher);
+  const hasRadar = !!ent?.limits.radar;
   const { data: status } = useSWR<SettingsStatus>("/api/settings/status", fetcher);
   const { data: voices } = useSWR<{ source: string; voices: Voice[]; featured?: Voice[] }>("/api/settings/voices", fetcher, { revalidateOnFocus: false });
 
@@ -346,7 +352,7 @@ export default function AgentEditorPage({ params }: { params: Promise<{ id: stri
         </Button>
       </div>
 
-      <div className="grid gap-6 px-4 py-6 sm:px-8 xl:grid-cols-[minmax(0,1fr)_400px]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 px-4 py-6 sm:px-8 xl:grid-cols-[minmax(0,1fr)_400px]">
         {/* Editor */}
         <div className="min-w-0 space-y-4">
           {justCreated && (
@@ -570,11 +576,13 @@ export default function AgentEditorPage({ params }: { params: Promise<{ id: stri
 
           {section === "actions" && (
             <div className="space-y-5">
-              <Link href="/radar#assistant" className="flex items-center justify-between gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4 hover:border-brand-400">
-                <div><div className="text-sm font-semibold">Tell your agent what to do after a call</div>
-                  <p className="mt-1 text-xs text-zinc-600">Open Radar’s CRM Assistant to set up notes, follow-ups and CRM updates.</p></div>
-                <ArrowUpRight className="h-4 w-4 shrink-0" />
-              </Link>
+              {hasRadar && (
+                <Link href="/radar#assistant" className="flex items-center justify-between gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4 hover:border-brand-400">
+                  <div><div className="text-sm font-semibold">Tell your agent what to do after a call</div>
+                    <p className="mt-1 text-xs text-zinc-600">Open Radar’s CRM Assistant to set up notes, follow-ups and CRM updates.</p></div>
+                  <ArrowUpRight className="h-4 w-4 shrink-0" />
+                </Link>
+              )}
               <Toggle
                 checked={draft.ai_disclosure ?? false}
                 onChange={(v) => set("ai_disclosure", v)}
