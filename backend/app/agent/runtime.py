@@ -364,16 +364,12 @@ def _tools_block(cfg: dict, channel: str) -> str:
                      "you couldn't make it out or they correct you. Never guess an email.")
     transfer = bool(cfg.get("transfer_number")) and channel == "phone"
     if transfer:
-        if cfg.get("transfer_mode") == "warm":
-            lines.append("- transfer_call(): puts them on a short hold while you call a person on the team and brief them, "
-                         "then connects them. Use it when they ask for a person or your instructions say to transfer — "
-                         "don't ask again if they already asked. In the same reply, say one short line like \"Sure, let me "
-                         "grab someone for you — one sec.\" If the tool says nobody took the call, follow what it says: "
-                         "stay on the line with them and set up the next step. Never end the call because a transfer didn't connect.")
-        else:
-            lines.append("- transfer_call(): connects them to a person on the team. Use it when they ask for a person or "
-                         "your instructions say to transfer — don't ask again if they already asked. In the same reply, say one "
-                         "short line like \"Sure, connecting you now.\" If it fails, say so and offer a callback.")
+        # Every transfer introduces the caller to the teammate first.
+        lines.append("- transfer_call(): puts them on a short hold while you call a person on the team and brief them, "
+                     "then connects them. Use it when they ask for a person or your instructions say to transfer — "
+                     "don't ask again if they already asked. In the same reply, say one short line like \"Sure, let me "
+                     "grab someone for you — one sec.\" If the tool says nobody took the call, follow what it says: "
+                     "stay on the line with them and set up the next step. Never end the call because a transfer didn't connect.")
     cant = ["send texts or emails", "take payments"]
     if not cfg.get("enable_booking"):
         cant.append("book appointments")

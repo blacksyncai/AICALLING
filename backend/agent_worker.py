@@ -1232,13 +1232,11 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
             """Transfer the caller to a human teammate. Tell them you're connecting them first."""
             from livekit import api as _lkapi
             from app.agent import call_transfer
-            if cfg.get("transfer_mode") == "warm" and (session_ref.get("dial") or {}).get("trunk_id"):
-                return await _warm_transfer(context)
             if (session_ref.get("dial") or {}).get("trunk_id"):
-                # Dial the teammate ourselves on the line that placed this call and join the two legs. A carrier
-                # handoff (SIP REFER) can be "accepted" and never ring anyone (Dec 22: Starlink's transfer to
-                # Steve never rang), and Plivo only takes REFERs to its own trunk domain.
-                return await _bridge_transfer(context)
+                # Every transfer introduces the caller first: hold, brief the teammate, then connect (Dec 22).
+                # A carrier REFER can be "accepted" and never ring anyone, so we dial the teammate ourselves on the
+                # line that placed this call (SignalWire or Plivo). If the briefing can't start, it rings straight through.
+                return await _warm_transfer(context)
             sip_identity = call_transfer.caller_identity(ctx.room.remote_participants.values())
             if not sip_identity:
                 log.warning("call_transfer_no_sip_caller", call_log_id=run.call_log_id,
@@ -1428,11 +1426,15 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
             session = session_ref["session"]
             dial = session_ref["dial"]
             ring = int(cfg.get("transfer_ring_seconds") or handoff.DEFAULT_RING_SECONDS)
-            task = WarmTransferTask(
-                sip_call_to=number, sip_trunk_id=dial["trunk_id"], sip_number=dial.get("from") or "",
-                ringing_timeout=ring,
-                instructions=handoff.briefing_instructions(cfg, cfg_vars, handoff.history_text(session.history)),
-            )
+            try:
+                task = WarmTransferTask(
+                    sip_call_to=number, sip_trunk_id=dial["trunk_id"], sip_number=dial.get("from") or "",
+                    ringing_timeout=ring,
+                    instructions=handoff.briefing_instructions(cfg, cfg_vars, handoff.history_text(session.history)),
+                )
+            except Exception as exc:  # the briefing can't start: still get them to a person, straight through
+                log.warning("warm_transfer_setup_failed", call_log_id=run.call_log_id, error=str(exc)[:160])
+                return await _bridge_transfer(context)
 
             def _fail(reason: str) -> None:
                 if not task.done():

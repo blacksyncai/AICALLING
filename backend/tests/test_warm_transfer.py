@@ -41,9 +41,9 @@ def test_not_connected_keeps_the_caller_and_offers_next_step():
     assert "callback" in vm and "don't mention voicemail" in vm
 
 
-def test_rules_describe_warm_vs_cold_transfer():
+def test_every_transfer_introduces_the_caller():
     base = {"transfer_number": "+14155550123", "business_name": "Summit Realty"}
     warm = _tools_block({**base, "transfer_mode": "warm"}, "phone")
     cold = _tools_block({**base, "transfer_mode": "cold"}, "phone")
     assert "short hold" in warm and "Never end the call because a transfer didn't connect" in warm
-    assert "connecting you now" in cold and "short hold" not in cold
+    assert "short hold" in cold  # old "send it straight through" agents brief the teammate too

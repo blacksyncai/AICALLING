@@ -599,7 +599,7 @@ export default function AgentEditorPage({ params }: { params: Promise<{ id: stri
                   )}
                   {draft.transfer_number && (
                     <li>
-                      {draft.transfer_mode === "warm" ? "Brief a teammate at" : "Transfer the call to"} {draft.transfer_number}
+                      Brief a teammate at {draft.transfer_number}
                     </li>
                   )}
                 </ul>
@@ -1008,7 +1008,6 @@ const DEFAULT_HANDOFF =
 
 /** Handing a phone call to a person on the team. */
 function TransferSettings({ draft, set }: { draft: Agent; set: <K extends keyof Agent>(key: K, value: Agent[K]) => void }) {
-  const mode = draft.transfer_mode ?? "warm";
   return (
     <Card className="space-y-4 p-4">
       <Field label="Transfer to a person (phone calls)" hint="Phone calls only; browser tests can’t transfer. Enter a full number, e.g. +14155550123.">
@@ -1016,24 +1015,8 @@ function TransferSettings({ draft, set }: { draft: Agent; set: <K extends keyof 
       </Field>
       {draft.transfer_number && (
         <>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {TRANSFER_OPTIONS.map((o) => (
-              <button
-                key={o.value}
-                type="button"
-                onClick={() => set("transfer_mode", o.value)}
-                aria-pressed={mode === o.value}
-                className={cn(
-                  "rounded-xl border p-3 text-left transition-colors",
-                  mode === o.value ? "border-brand-500 bg-brand-50/60 ring-1 ring-brand-500" : "border-zinc-200 hover:border-zinc-300",
-                )}
-              >
-                <div className="text-sm font-medium text-zinc-900">{o.label}</div>
-                <div className="mt-0.5 text-xs text-zinc-500">{o.hint}</div>
-              </button>
-            ))}
-          </div>
-          {mode === "warm" && (
+          <p className="text-xs text-zinc-500">{TRANSFER_OPTIONS[0].hint}</p>
+          {(
             <>
               <Field
                 label="What the agent tells you before connecting"
