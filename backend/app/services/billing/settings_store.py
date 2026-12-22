@@ -7,10 +7,13 @@ from sqlalchemy import select
 from app.models.billing import BillingAudit, PlatformSetting
 
 # Credits per connected minute, by LLM model (0.8–1.3). Admin-editable; these are the starting values.
-DEFAULT_MODEL_RATES = {"ministral-3b-latest": 0.8, "ministral-8b-latest": 0.9, "gpt-4.1-mini": 0.9, "claude-haiku-5-5": 0.9, "gemini-2.5-flash": 0.9, "gemini-2.5-flash-lite": 0.8,
+DEFAULT_MODEL_RATES = {"ministral-3b-latest": 0.8, "ministral-8b-latest": 0.9, "gpt-4.1-mini": 0.8, "claude-haiku-5-5": 0.9, "gemini-2.5-flash": 0.9, "gemini-2.5-flash-lite": 0.8,
                        "gpt-4.1-nano": 1.0, "gpt-4o-mini": 1.0, "ministral-14b-latest": 1.0, "mistral-small-latest": 1.0,
                        "mistral-medium-latest": 1.3,
                        "qwen-3.8-27b": 1.1, "qwen/qwen3.8-27b": 1.1, "gpt-4.1": 1.1, "gpt-4o": 1.2, "gpt-oss-120b": 1.2, "claude-sonnet-5-5": 1.3}
+# Agents with no model set, or one missing from the table, pay this (was GPT-4.1 mini's rate before mini
+# dropped to 0.8; kept at 0.9 so only mini's price changed).
+FALLBACK_RATE = 0.9
 # Earlier defaults; a saved copy of one of them follows the current defaults instead.
 _LEGACY_MODEL_RATES = [
     {"gpt-4.1-nano": 1.0, "gpt-4.1-mini": 1.0, "gpt-4o-mini": 1.0, "gpt-4.1": 1.4, "gpt-4o": 1.5},
@@ -18,7 +21,7 @@ _LEGACY_MODEL_RATES = [
     {"gpt-4.1-nano": 1.0, "gpt-4.1-mini": 1.0, "gpt-4o-mini": 1.0, "gpt-4.1": 1.2, "gpt-4o": 1.2},
 ]
 # Per-model rates that were once the default; a saved copy follows the current default instead.
-_SUPERSEDED_RATES = {"mistral-medium-latest": [1.1], "gpt-oss-120b": [1.6, 1.45], "qwen-3.8-27b": [1.2], "gpt-4.1": [1.2, 1.4], "gpt-4.1-mini": [1.0],
+_SUPERSEDED_RATES = {"mistral-medium-latest": [1.1], "gpt-oss-120b": [1.6, 1.45], "qwen-3.8-27b": [1.2], "gpt-4.1": [1.2, 1.4], "gpt-4.1-mini": [1.0, 0.9],
                      "claude-haiku-5-5": [1.0], "ministral-8b-latest": [1.0], "ministral-3b-latest": [1.0]}
 
 DEFAULTS: dict = {
@@ -122,5 +125,5 @@ async def set_value(db, key: str, value, admin_id, reason: str) -> None:
 
 
 def rate_for(rates: dict, surcharge: float, model: str | None, premium_voice: bool) -> float:
-    base = float(rates.get(model or "", rates.get("gpt-4.1-mini", 1.0)))
+    base = float(rates.get(model or "", FALLBACK_RATE))
     return round(base + (surcharge if premium_voice else 0.0), 3)

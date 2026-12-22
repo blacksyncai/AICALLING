@@ -340,7 +340,7 @@ function CallCost({ model, voiceId, voices }: { model: string; voiceId: string; 
   if (!data) return null;
   const standard = new Set((voices?.voices ?? []).filter((v) => v.category === "standard").map((v) => v.id));
   const premium = !!voices && !!voiceId && !standard.has(voiceId);
-  const base = data.model_rates[model] ?? data.model_rates["gpt-4.1-mini"] ?? 1;
+  const base = data.model_rates[model] ?? 0.9;
   const rate = Math.round((base + (premium ? data.premium_voice_surcharge : 0)) * 1000) / 1000;
   return (
     <p className="mt-1.5 text-xs text-zinc-500">

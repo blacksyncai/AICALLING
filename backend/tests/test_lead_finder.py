@@ -65,6 +65,16 @@ def provider(monkeypatch):
     return p
 
 
+@pytest.fixture
+def lookup_price_12(client):
+    """Paid lookups at the 12c default, whatever earlier tests left the setting at; restored afterwards."""
+    before = client.get("/api/admin/billing/settings").json().get("property_lookup_price_cents")
+    client.patch("/api/admin/billing/settings", json={"property_lookup_price_cents": 12})
+    yield
+    client.patch("/api/admin/billing/settings", json={"property_lookup_price_cents": before} if before
+                 else {"clear_lookup_price": True})
+
+
 def _account(client, make_client, name="Finder Co", credits=10):
     org, email = _new_account(client, name=name)
     if credits:
@@ -120,7 +130,7 @@ def test_dnc_is_only_what_dataskip_explicitly_says(client, make_client, provider
     assert [p["dnc"] for p in phones] == [False, None, True, False]
 
 
-def test_credits_pay_for_matches_only_and_block_at_zero(client, make_client, provider):
+def test_credits_pay_for_matches_only_and_block_at_zero(client, make_client, provider, lookup_price_12):
     _, c = _account(client, make_client, credits=2)
     provider.reply = MISS  # no match costs nothing
     for n in range(3):
@@ -291,7 +301,7 @@ def test_bulk_csv_preview_run_and_credits(client, make_client, provider):
     assert other.get(f"/api/lead-finder/batches/{b['id']}/export").status_code == 404
 
 
-def test_bulk_needs_enough_credits_and_refunds_failures(client, make_client, provider):
+def test_bulk_needs_enough_credits_and_refunds_failures(client, make_client, provider, lookup_price_12):
     _, c = _account(client, make_client, name="Short Co", credits=1)
     b = c.post("/api/lead-finder/batches", json={"text": CSV}).json()
     r = c.post(f"/api/lead-finder/batches/{b['id']}/start")
