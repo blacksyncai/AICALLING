@@ -1254,7 +1254,7 @@ def held_short_answer(text: str, heard_at: float, agent_stopped: float, min_word
 # them time first ("No rush, take your time").
 
 STILL_THERE_LINES = {
-    "en": "Are you still there?",
+    "en": "Hey, are you still there?",
     "zh": "您还在吗？",
     "es": "¿Sigue ahí?",
     "pt": "Ainda está aí?",
@@ -1337,6 +1337,6 @@ def in_booking(transcript: list[dict]) -> bool:
 def quiet_plan(patient: bool) -> tuple[list[tuple[float, str]], float]:
     """Mid-call quiet line: [(seconds of quiet before this nudge, line kind)], then seconds after the last nudge
     before hanging up. Patient = they asked to hold or it's mid-booking (checking a calendar takes a while)."""
-    if patient:
-        return [(15.0, "take_your_time"), (15.0, "still_there")], 20.0
+    if patient:  # booking or checking a calendar: ~13 s before "Hey, are you still there?", then room to answer
+        return [(13.0, "still_there"), (15.0, "take_your_time")], 15.0
     return [(10.0, "still_there")], 12.0

@@ -48,7 +48,7 @@ def test_mid_call_quiet_line_waits_and_asks_gently():
     assert in_booking([{"role": "tool", "tool": "check_availability"}, {"role": "user", "text": "ok"}])
     assert not in_booking([{"role": "assistant", "text": "Got it. And how long have you owned the home?"}])
     nudges, hang_up = quiet_plan(True)
-    assert nudges[0] == (15.0, "take_your_time") and sum(s for s, _ in nudges) + hang_up >= 45
+    assert nudges[0] == (13.0, "still_there") and sum(s for s, _ in nudges) + hang_up >= 40
     nudges, hang_up = quiet_plan(False)
     assert nudges[0][0] >= 10 and nudges[0][1] == "still_there"
     assert "hear me" not in still_there_line("en").lower() and still_there_line("es") == "¿Sigue ahí?"

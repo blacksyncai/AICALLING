@@ -2319,7 +2319,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     # restarted the quiet clock above and left silent pickups on for 47-49 s with no check-in (PorchLight, Dec 8).
     # Judged on words instead, and counted from when the AGENT stopped talking, not from pickup: a 9 s opening
     # used to hit the 8 s check-in the instant it ended and hang up ~5 s later (Dec 22, Marissa test call).
-    SILENT_PICKUP_CHECK_IN, SILENT_PICKUP_HANG_UP = 6.0, 7.0  # quiet seconds after the opening / after the check-in
+    SILENT_PICKUP_CHECK_IN, SILENT_PICKUP_HANG_UP = 9.0, 8.0  # quiet seconds after the opening / after the check-in
     OWED_REPLY_AFTER = 3.5  # the contact spoke and the agent has said nothing back for this long
     OWED_GIVE_UP = 15.0  # still no reply after two retries: fall back to the normal check-in and hang-up
     from app.agent.runtime import (asked_to_hold, check_in_line, in_booking, quiet_plan, still_there_line,
