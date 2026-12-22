@@ -202,6 +202,14 @@ async def my_entitlements(ctx: CtxDep, db: DbDep):
     return {**out, "managed_onboarding": ctx.org.managed_onboarding, "links": await _booking_links(db)}
 
 
+def _lowest_rate(rates: dict) -> float | None:
+    """The cheapest per-minute AI rate among models customers can pick (what pricing leads with)."""
+    from app.agent.models import model_catalog
+
+    offered = [float(rates[m["id"]]) for m in model_catalog() if m.get("id") in rates]
+    return min(offered) if offered else None
+
+
 @router.get("/rates")
 async def rates(ctx: CtxDep, db: DbDep):
     """Credit rate per model (for the agent editor) and what a credit is worth to this account."""
@@ -209,6 +217,7 @@ async def rates(ctx: CtxDep, db: DbDep):
     return {"model_rates": cfg["model_credit_rates"], "premium_voice_surcharge": cfg["premium_voice_surcharge"],
             "phone_minute_fee": cfg["phone_minute_fee"], "free_test_minutes": cfg["free_test_minutes"],
             "min_ai_billable_seconds": cfg["min_ai_billable_seconds"],
+            "lowest_credits_per_minute": _lowest_rate(cfg["model_credit_rates"]),
             "cents_per_credit": round(await credits.cents_per_credit(db, ctx.org.id), 4)}
 
 
