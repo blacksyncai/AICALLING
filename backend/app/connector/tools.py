@@ -352,7 +352,7 @@ async def get_agent(s: Session, args: dict) -> dict:
 
     a = await ga(_uuid(args, "agent_id"), s.need_account(), s.db)
     keep = ("id", "name", "description", "status", "first_message", "system_prompt", "language", "voice_id",
-            "voice_speed", "voice_tuning", "transfer_number", "enable_booking", "voicemail_action", "voicemail_message",
+            "voice_speed", "voice_tuning", "transfer_number", "transfer_mode", "transfer_ring_seconds", "enable_booking", "voicemail_action", "voicemail_message",
             "max_duration_seconds", "success_criteria", "ai_disclosure", "caller_number", "record_calls", "specialty",
             "llm_model")
     from app.agent.expressions import enabled_for
@@ -656,8 +656,15 @@ async def get_call(s: Session, args: dict) -> dict:
     from app.routers.calls import get_call as gc
 
     c = await gc(_uuid(args, "call_id"), s.need_account(), s.db)
-    transcript = [{"role": t.get("role"), "text": t.get("text") or t.get("content")}
-                  for t in (c.get("transcript") or []) if isinstance(t, dict)]
+    def _line(t: dict) -> dict:
+        if t.get("role") == "tool":  # which action ran and what came back (e.g. a transfer's status / SIP code)
+            res = t.get("result") if isinstance(t.get("result"), dict) else {}
+            out = res.get("output")
+            return {"role": "tool", "tool": t.get("tool"), "success": res.get("success"),
+                    "result": out if isinstance(out, (dict, list)) else (str(out)[:300] if out is not None else None)}
+        return {"role": t.get("role"), "text": t.get("text") or t.get("content")}
+
+    transcript = [_line(t) for t in (c.get("transcript") or []) if isinstance(t, dict)]
     return {**_call_brief(c), "extracted": c.get("extracted_data") or c.get("extracted"),
             "response_analysis": c.get("response_analysis"),
             "transcript": transcript[:400]}
