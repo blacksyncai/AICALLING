@@ -38,6 +38,9 @@ UTC = dt.timezone.utc
 EVENTS = ("new_lead", "callback_request", "appointment_confirmation", "appointment_reminder", "no_show",
           "reactivation", "tag_added", "stage_changed")
 CONSENT_REQUIRED = {"reactivation"}
+# Our own after-call updates (tags, pipeline moves) can fire GHL workflows. A tag / stage trigger for someone we
+# called in the last LOOP_MINUTES is that echo, not a new reason to call: it's refused, so nothing loops.
+LOOP_EVENTS, LOOP_MINUTES = {"tag_added", "stage_changed"}, 30
 ORG_PER_MINUTE = 60          # triggers accepted per account per minute
 MAX_ATTEMPTS = 4             # tries to start a call that couldn't start yet
 RETRY_MINUTES = 10
@@ -205,6 +208,14 @@ async def submit(db: AsyncSession, org: Organization, raw: dict, source: str = "
                                                     "and consent.source or consent.timestamp.")
     if t["dnd"] or await suppression.suppressed(db, org.id, [phone]):
         raise TriggerError(422, "suppressed", "This contact is on do-not-call / DND. No call was scheduled.")
+    if t["event"] in LOOP_EVENTS:
+        from app.models.call_log import CallLog
+
+        since = dt.datetime.now(UTC) - dt.timedelta(minutes=LOOP_MINUTES)
+        if await db.scalar(select(func.count()).select_from(CallLog).where(
+                CallLog.org_id == org.id, CallLog.to_phone == phone, CallLog.started_at >= since)):
+            raise TriggerError(409, "loop_guard", f"This contact had a BlackSync call in the last {LOOP_MINUTES} "
+                                                  "minutes; a tag or stage change right after it is ignored.")
     lead = await _lead(db, org, t, phone)
     if lead.do_not_call:
         raise TriggerError(422, "suppressed", "This contact is marked do-not-call. No call was scheduled.")

@@ -112,7 +112,7 @@ def call_info(data: dict) -> CallInfo:
     )
 
 
-async def push_call_to(db, conn: CrmConnection, data: dict, *, raise_errors: bool = False) -> None:
+async def push_call_to(db, conn: CrmConnection, data: dict, *, raise_errors: bool = False, retry: bool = False) -> None:
     if not getattr(PROVIDERS.get(conn.provider), "can_log_calls", True):
         return
     cfg = conn_settings(conn)
@@ -154,6 +154,10 @@ async def push_call_to(db, conn: CrmConnection, data: dict, *, raise_errors: boo
                           call_id=uuid.UUID(call.call_id) if call.call_id else None)
             return
         await p.log_call(http, conn.config or {}, ref, call)
+        extras: list[str] = []
+        if conn.provider == "highlevel":
+            from app.services.crm.ghl_sync import after_log
+            extras = await after_log(db, conn, http, str(ref), call, data)
         if call.outcome == "do_not_call":
             try:
                 await p.mark_dnc(http, conn.config or {}, ref)
@@ -164,7 +168,8 @@ async def push_call_to(db, conn: CrmConnection, data: dict, *, raise_errors: boo
         if lead and (lead.crm_refs or {}).get(conn.provider) != ref:
             lead.crm_refs = {**(lead.crm_refs or {}), conn.provider: ref}
         await add_log(db, conn, "call", "ok", f"Logged {call.outcome_label.lower()} call with {c.name or c.phone}."
-                      + (f" {moved}." if moved else ""),
+                      + (f" {moved}." if moved else "")
+                      + (f" Not synced: {'; '.join(extras)}." if extras else ""),
                       call_id=uuid.UUID(call.call_id) if call.call_id else None, external_id=ref)
         if conn.provider == "followupboss" and call.call_id:
             from app.models.call_log import CallLog
@@ -177,10 +182,74 @@ async def push_call_to(db, conn: CrmConnection, data: dict, *, raise_errors: boo
                                   call_id=stored.id, external_id=str(ref))
     except (CrmError, KeyError, ValueError, TypeError) as exc:
         log.warning("crm_push_failed", provider=conn.provider, error=str(exc))
-        await add_log(db, conn, "call", "error", f"Couldn't log the call with {c.name or c.phone}: {exc}",
+        retrying = not raise_errors and not retry and await _queue_retry(db, conn, data, str(exc))
+        await add_log(db, conn, "call", "error", f"Couldn't log the call with {c.name or c.phone}: {exc}"
+                      + (" Will retry automatically." if retrying else ""),
                       call_id=uuid.UUID(call.call_id) if call.call_id else None)
-        if raise_errors:
+        if raise_errors or retry:
             raise
+
+
+RETRY_DELAYS = (5, 30, 120, 720)  # minutes between tries; then give up (and say so in the activity log)
+
+
+def _jsonable(data: dict) -> dict:
+    import json as _json
+
+    return _json.loads(_json.dumps(data, default=lambda v: v.isoformat() if hasattr(v, "isoformat") else str(v)))
+
+
+async def _queue_retry(db, conn: CrmConnection, data: dict, error: str) -> bool:
+    from app.models.crm import CrmSyncRetry
+
+    call_id = None
+    try:
+        call_id = uuid.UUID(str(data.get("call_id"))) if data.get("call_id") else None
+    except ValueError:
+        pass
+    if call_id and await db.scalar(select(func.count()).select_from(CrmSyncRetry).where(
+            CrmSyncRetry.connection_id == conn.id, CrmSyncRetry.call_id == call_id, CrmSyncRetry.status == "pending")):
+        return True
+    db.add(CrmSyncRetry(connection_id=conn.id, call_id=call_id, data=_jsonable(data), last_error=error[:1000],
+                        next_attempt_at=dt.datetime.now(UTC) + dt.timedelta(minutes=RETRY_DELAYS[0])))
+    await db.flush()
+    return True
+
+
+async def run_retries(now: dt.datetime | None = None) -> int:
+    """Try due failed CRM updates again. Returns how many were tried."""
+    from app.database import AsyncSessionLocal
+    from app.models.crm import CrmSyncRetry
+
+    now = now or dt.datetime.now(UTC)
+    async with AsyncSessionLocal() as db:
+        ids = (await db.execute(select(CrmSyncRetry.id).where(CrmSyncRetry.status == "pending",
+                                                               CrmSyncRetry.next_attempt_at <= now)
+                                .order_by(CrmSyncRetry.next_attempt_at).limit(50))).scalars().all()
+    for rid in ids:
+        async with AsyncSessionLocal() as db:
+            row = await db.get(CrmSyncRetry, rid)
+            conn = await db.get(CrmConnection, row.connection_id) if row else None
+            if not row or row.status != "pending":
+                continue
+            if conn is None:
+                row.status = "gave_up"
+                await db.commit()
+                continue
+            row.attempts = (row.attempts or 0) + 1
+            try:
+                await push_call_to(db, conn, dict(row.data), retry=True)
+                row.status, row.last_error = "done", None
+            except Exception as exc:
+                row.last_error = str(exc)[:1000]
+                if row.attempts >= len(RETRY_DELAYS):
+                    row.status = "gave_up"
+                    await add_log(db, conn, "call", "error", f"Gave up syncing a call after {row.attempts} retries: {exc}",
+                                  call_id=row.call_id)
+                else:
+                    row.next_attempt_at = now + dt.timedelta(minutes=RETRY_DELAYS[row.attempts])
+            await db.commit()
+    return len(ids)
 
 
 async def _full_record(db, conn: CrmConnection, call: CallInfo, lead: Lead | None, contact: dict, data: dict) -> None:
@@ -843,6 +912,10 @@ async def check_activity(db, conn: CrmConnection, now: dt.datetime | None = None
 async def poll_once() -> None:
     from app.services.crm.blacksync_delivery import poll_deliveries
     await poll_deliveries()
+    try:
+        await run_retries()
+    except Exception as exc:
+        log.warning("crm_retry_sweep_failed", error=str(exc)[:300])
     from app.database import AsyncSessionLocal
 
     async with AsyncSessionLocal() as db:

@@ -775,3 +775,85 @@ async def retry_blacksync_deliveries(ctx: ManagerDep, db: DbDep):
         CrmCallDelivery.connection_id == conn.id, CrmCallDelivery.status.in_(("pending", "blocked")),
     ).values(status="pending", next_attempt_at=dt.datetime.now(dt.timezone.utc)))
     return {"queued": result.rowcount}
+
+
+# ── GoHighLevel: calendar, users, trigger agents and after-call sync options ──
+
+
+class GhlSettingsIn(BaseModel):
+    assigned_user_id: str | None = None
+    timezone: str | None = None
+    triggers: dict[str, str] | None = None        # event → agent id
+    tags: dict[str, list[str]] | None = None      # outcome → extra tags
+    create_tasks: bool | None = None
+    task_assignee: str | None = None
+    field_map: dict[str, str] | None = None       # extracted key → GHL custom field key
+    transcript_note: bool | None = None
+
+
+@router.get("/highlevel/ghl")
+async def ghl_overview(ctx: ManagerDep, db: DbDep):
+    """The connected sub-account's calendars and users, and the saved GHL options."""
+    from app.services import ghl_calendar as ghl
+    from app.services.calendar import CalendarUnavailable
+    from app.services.call_triggers import EVENTS
+
+    conn = await _require_conn(db, ctx.org.id, "highlevel")
+    out: dict = {"settings": ghl.settings_of(conn), "events": list(EVENTS), "location_id": (conn.config or {}).get("location_id"),
+                 "trigger_url": "/api/v1/triggers", "calendars": [], "users": [], "problem": None}
+    try:
+        out["calendars"] = await ghl.list_calendars(conn)
+        out["users"] = await ghl.list_users(conn)
+    except CalendarUnavailable as exc:
+        out["problem"] = str(exc)
+    return out
+
+
+@router.put("/highlevel/ghl")
+async def ghl_save(body: GhlSettingsIn, ctx: ManagerDep, db: DbDep):
+    from app.models.agent import Agent
+    from app.services.calendar import valid_timezone
+    from app.services.call_triggers import EVENTS
+
+    conn = await _require_conn(db, ctx.org.id, "highlevel")
+    changes = body.model_dump(exclude_none=True)
+    if changes.get("timezone") and not valid_timezone(changes["timezone"]):
+        raise HTTPException(status_code=400, detail="Unknown time zone.")
+    for event, agent_id in (changes.get("triggers") or {}).items():
+        if event not in EVENTS:
+            raise HTTPException(status_code=400, detail=f"Unknown event {event}.")
+        if agent_id:
+            try:
+                agent = await db.get(Agent, uuid.UUID(agent_id))
+            except ValueError:
+                agent = None
+            if not agent or agent.org_id != ctx.org.id:
+                raise HTTPException(status_code=400, detail=f"No agent {agent_id} in this account.")
+    if "triggers" in changes:
+        changes["triggers"] = {k: v for k, v in changes["triggers"].items() if v}
+    conn.settings = {**(conn.settings or {}), "ghl": {**((conn.settings or {}).get("ghl") or {}), **changes}}
+    await db.commit()
+    return {"settings": conn.settings["ghl"]}
+
+
+@router.post("/highlevel/ghl/test")
+async def ghl_test(ctx: ManagerDep, db: DbDep, calendar_id: str = ""):
+    """Connection test: reads the location, its calendars and (if given) one calendar's open times. Writes nothing."""
+    import datetime as _dt
+
+    from app.services import ghl_calendar as ghl
+    from app.services.calendar import CalendarUnavailable
+
+    conn = await _require_conn(db, ctx.org.id, "highlevel")
+    checks = []
+    try:
+        cals = await ghl.list_calendars(conn)
+        checks.append({"check": "calendars", "ok": True, "detail": f"{len(cals)} calendars"})
+        if calendar_id:
+            info = await ghl.calendar_info(conn, calendar_id)
+            starts = await ghl.free_slot_starts(conn, calendar_id, _dt.date.today(), ghl.settings_of(conn).get("timezone"), days=7)
+            checks.append({"check": "availability", "ok": True,
+                           "detail": f"{info['name']}: {info['duration']} min, {len(starts)} open times in the next 7 days"})
+    except CalendarUnavailable as exc:
+        checks.append({"check": "calendar", "ok": False, "detail": str(exc)})
+    return {"ok": all(c["ok"] for c in checks), "checks": checks}

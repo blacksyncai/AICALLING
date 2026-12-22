@@ -24,6 +24,8 @@ class FakeGhl:
         self.appts: dict[str, dict] = {}
         self.calls: list[tuple[str, str, dict]] = []
         self.fail_booking: int | None = None
+        self.fail_writes = False
+        self.writes: list[tuple[str, str, dict]] = []
         self.calendars = {"cal1": {"id": "cal1", "name": "Policy Review", "locationId": location, "slotDuration": 30,
                                    "slotDurationUnit": "mins", "isActive": True},
                           "calX": {"id": "calX", "name": "Other sub-account", "locationId": "someone-else",
@@ -54,6 +56,14 @@ class FakeGhl:
         if path == "/contacts/" and m == "GET":
             q = request.url.params.get("query")
             return httpx.Response(200, json={"contacts": [c for c in self.contacts.values() if q in (c.get("phone"), c.get("email"))]})
+        if path.startswith("/contacts/") and path.rsplit("/", 1)[-1] in ("notes", "tags", "tasks") and m == "POST":
+            if self.fail_writes:
+                return httpx.Response(503, json={"message": "GHL is down"})
+            self.writes.append((path.rsplit("/", 1)[-1], path.split("/")[2], body))
+            return httpx.Response(201, json={"id": f"w{len(self.writes)}"})
+        if path.startswith("/contacts/ct") and m == "PUT":
+            self.writes.append(("update", path.split("/")[2], body))
+            return httpx.Response(200, json={"contact": {"id": path.split("/")[2]}})
         if path.startswith("/contacts/") and path.endswith("/appointments"):
             cid = path.split("/")[2]
             return httpx.Response(200, json={"events": [a for a in self.appts.values() if a["contactId"] == cid]})
@@ -292,3 +302,91 @@ def test_public_api_availability_and_appointments(client, make_client, ghl):
     assert [a["uid"] for a in found["appointments"]] == [appt_id]
     r = api.patch(f"/api/v1/appointments/{appt_id}", headers=h, json={"agent_id": agent["id"], "status": "cancelled"})
     assert r.status_code == 200 and ghl.appts[appt_id]["appointmentStatus"] == "cancelled"
+
+
+def test_after_call_sync_transcript_tags_task_fields_and_retry(client, make_client, ghl):
+    from app.database import AsyncSessionLocal
+    from app.models.call_log import CallLog
+    from app.models.crm import CrmConnection, CrmSyncRetry
+    from app.services.crm import sync
+    from sqlalchemy import select
+
+    c, agent = _setup(client, make_client, ghl, name="Sync Co")
+    c.patch("/api/integrations/crm/highlevel", json={"create_contacts": True})
+    r = c.put("/api/integrations/crm/highlevel/ghl", json={
+        "tags": {"callback": ["sophia-callback"]}, "task_assignee": "u1",
+        "field_map": {"coverage_interest": "contact.coverage_interest", "summary": "contact.ai_summary"}})
+    assert r.status_code == 200, r.text
+    lead = c.post("/api/contacts", json={"name": "Robin Hale", "phone": "+14155550160"}).json()
+    org_id = c.get("/api/auth/me").json()["org"]["id"]
+
+    async def make_call():
+        async with AsyncSessionLocal() as db:
+            call = CallLog(org_id=uuid.UUID(org_id), lead_id=uuid.UUID(lead["id"]), to_phone="+14155550160", livekit_room_name="r1",
+                           status="completed", outcome="callback", call_type="outbound",
+                           transcript=[{"role": "assistant", "text": "Hi Robin, it's Sophia."},
+                                       {"role": "user", "text": "Call me back Friday."},
+                                       {"role": "tool", "tool": "transfer_call", "result": {"success": False}}])
+            db.add(call)
+            await db.commit()
+            return str(call.id)
+
+    call_id = asyncio.run(make_call())
+    data = {"call_id": call_id, "outcome": "callback", "summary": "Wants a callback Friday.", "duration_seconds": 75,
+            "to_phone": "+14155550160", "extracted_data": {"coverage_interest": "Final expense"},
+            "contact": {"id": lead["id"], "name": "Robin Hale", "phone": "+14155550160"}}
+    asyncio.run(sync.push_call(uuid.UUID(org_id), data))
+    kinds = [w[0] for w in ghl.writes]
+    assert kinds.count("notes") == 2  # the call note and the transcript
+    transcript = [w[2]["body"] for w in ghl.writes if w[0] == "notes"][1]
+    assert "Contact: Call me back Friday." in transcript
+    tags = [w[2]["tags"] for w in ghl.writes if w[0] == "tags"]
+    assert ["ai-callback"] in tags and any("sophia-callback" in t and "ai-transfer-failed" in t for t in tags)
+    task = next(w[2] for w in ghl.writes if w[0] == "tasks")
+    assert task["assignedTo"] == "u1" and "Robin Hale" in task["title"]
+    fields = next(w[2] for w in ghl.writes if w[0] == "update")["customFields"]
+    assert {"key": "contact.coverage_interest", "field_value": "Final expense"} in fields
+
+    # GHL down: the update is queued and retried, then lands; the activity log says so.
+    ghl.writes.clear()
+    ghl.fail_writes = True
+    asyncio.run(sync.push_call(uuid.UUID(org_id), {**data, "call_id": str(uuid.uuid4())}))
+    log = c.get("/api/integrations/crm/highlevel/activity").json()
+    assert "Will retry automatically" in str(log)
+    ghl.fail_writes = False
+    later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=10)
+    assert asyncio.run(sync.run_retries(later)) == 1
+    assert [w[0] for w in ghl.writes].count("notes") >= 1
+
+    async def retries():
+        async with AsyncSessionLocal() as db:
+            return [r.status for r in (await db.execute(select(CrmSyncRetry))).scalars().all()]
+    assert "done" in asyncio.run(retries())
+
+
+def test_tag_trigger_right_after_our_call_is_ignored(client, make_client, ghl, monkeypatch):
+    from app.database import AsyncSessionLocal
+    from app.models.call_log import CallLog
+
+    c, agent = _setup(client, make_client, ghl, name="Loop Co")
+    api, h = _api(c, make_client)
+    org_id = c.get("/api/auth/me").json()["org"]["id"]
+
+    async def recent_call():
+        async with AsyncSessionLocal() as db:
+            db.add(CallLog(org_id=uuid.UUID(org_id), to_phone="+14155550170", livekit_room_name="r2", status="completed", call_type="outbound"))
+            await db.commit()
+    asyncio.run(recent_call())
+    r = api.post("/api/v1/triggers", headers=h, json={"event": "tag_added", "agent_id": agent["id"], "phone": "+14155550170"})
+    assert r.status_code == 409 and r.json()["error"] == "loop_guard"
+
+
+def test_ghl_settings_page_lists_calendars_and_tests_connection(client, make_client, ghl):
+    c, agent = _setup(client, make_client, ghl, name="Settings Co")
+    got = c.get("/api/integrations/crm/highlevel/ghl").json()
+    assert [x["id"] for x in got["calendars"]] == ["cal1", "calX"] and got["users"][0]["name"] == "Chris B"
+    r = c.put("/api/integrations/crm/highlevel/ghl", json={"triggers": {"new_lead": agent["id"]}, "timezone": "America/Chicago"})
+    assert r.json()["settings"]["triggers"]["new_lead"] == agent["id"]
+    assert c.put("/api/integrations/crm/highlevel/ghl", json={"triggers": {"new_lead": str(uuid.uuid4())}}).status_code == 400
+    t = c.post("/api/integrations/crm/highlevel/ghl/test?calendar_id=cal1").json()
+    assert t["ok"] and "30 min" in t["checks"][1]["detail"]
