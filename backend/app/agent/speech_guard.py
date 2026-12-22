@@ -24,8 +24,13 @@ BOOKING_CLAIM = re.compile(
     r"|booked you|(?:it['’]s|that['’]s|you['’]re) (?:all )?booked"
     r"|(?:i['’]ll|i will|we['’]ll) send (?:you |over )?(?:the|an|a|your)(?: calendar)? invite"
     r"|invite is on (?:its|the) way|(?:i['’]ve |just )sent (?:you )?(?:the|an|a)(?: calendar)? invite)\b", re.IGNORECASE)
-_MARKERS = re.compile(r"[{}\[\]→]|\((?:Note|wait|waiting|pause|stop)|\bNote:|<\||\b(?:assistant|user|system)\s*:|\bThe (?:assistant|user) (?:should|is|wants|said)",
+_MARKERS = re.compile(r"[{}\[\]→]|\((?:Note|wait|waiting|pause|stop)|\bNote:|"
+r"<\||\b(?:assistant|user|system)\s*:|\bThe (?:assistant|user) (?:should|is|wants|said)",
                       re.IGNORECASE)
+# Call notes read out loud as a labelled line at the start of a sentence: "Summary:", "Call summary -",
+# "Outcome:", "Disposition:" (Dec 22). Case-sensitive, so "here's the outcome:" in conversation is fine.
+_NOTES = re.compile(r"(?:^|(?<=[.!?]\s)|(?<=\n))(?:Call )?(?:[Ss]ummary|Outcome|Disposition|Call notes|Internal notes|"
+                    r"Next action|Lead intent|Booking status)\s*[:\-–—]\s")
 # Internal names that must never be read out (tool calls / outcome codes written as text).
 _INTERNAL_NAMES = re.compile(r"\b(?:end_call|check_availability|book_appointment|transfer_call|meeting_booked|"
                              r"not_interested|not_qualified|no_answer|do_not_call|wrong_number)\b|\bfunctions\.")
@@ -51,7 +56,7 @@ class SpeechGuard:
     def _find_cut(self) -> int | None:
         markers = self.buffer.replace("[laughter]", " " * 10) if self.expressions else self.buffer
         hits = [m.start() for m in (_SEAM.search(self.buffer), _MARKERS.search(markers),
-                                    _INTERNAL_NAMES.search(self.buffer)) if m]
+                                    _INTERNAL_NAMES.search(self.buffer), _NOTES.search(self.buffer)) if m]
         claim = BOOKING_CLAIM.search(self.buffer) if self.no_booking_yet else None
         if claim:
             # Drop the whole sentence that makes the claim (and everything after it).

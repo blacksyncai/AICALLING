@@ -341,7 +341,10 @@ def guardrails(cfg: dict) -> str:
         "say \"Gotcha, I'll have the team confirm it and get back to you\" and move on "
         "with the call (book with the address you have). While they spell something, let them finish; don't cut in "
         "after each letter.\n"
-        "- Once you say goodbye, end the call in that same reply. Never say goodbye and keep talking."
+        "- Once you say goodbye, end the call in that same reply. Never say goodbye and keep talking.\n"
+        "- Never say your call notes, summary, outcome or disposition out loud: what you record is silent. After a "
+        "booking is confirmed once, don't recap it again. When they say thanks or bye, just say a short goodbye "
+        "(\"Thanks, talk soon!\") and end the call."
     )
 
 

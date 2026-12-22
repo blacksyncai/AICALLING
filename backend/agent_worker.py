@@ -988,6 +988,7 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
 
         async def book_appointment(slot: str, email: str, context: RunContext, address: str = "") -> str:
             """Book one of the slots from check_availability, as soon as they've confirmed the email once.
+            Say nothing before calling this: the system tells them "Gotcha, give me about five seconds" for you.
 
             Args:
                 slot: The exact label of the slot they chose, as returned by check_availability.
@@ -1017,6 +1018,17 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                             "say \"Gotcha, I'll have the team confirm it and get back to you\" and call this again "
                             "with your best guess.")
             from app.agent.committed_actions import ActionUncertain, NoAction
+            # The calendar takes a few seconds: say so instead of going quiet (Dec 22).
+            try:
+                await asyncio.wait_for(context.wait_for_playout(), timeout=8)
+            except Exception:
+                pass
+            if not context.speech_handle.interrupted:
+                try:
+                    session_ref["session"].say("Gotcha, give me about five seconds.", allow_interruptions=False,
+                                               add_to_chat_ctx=True)
+                except Exception as exc:
+                    log.debug("booking_hold_line_failed", error=str(exc)[:120])
             async def _book():
                 if run.trace:
                     run.trace.mark("tool_request", speech=context.speech_handle, tool="book_appointment")
@@ -1074,7 +1086,9 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 _record("book_appointment", {"slot": slot, "email": email}, {"booked": chosen["label"], "link": link})
                 if run.trace:
                     run.trace.mark("tool_result", speech=context.speech_handle, tool="book_appointment", status="confirmed")
-                return f"Booked for {chosen['label']}. Confirm exactly this time with them, then wrap up."
+                return (f"Booked for {chosen['label']}. Say one short line, e.g. \"Yep, you're all set for "
+                        f"{chosen['label'].split(' at ')[0].split(',')[0]} at {chosen['label'].split(' at ')[-1]}.\" "
+                        "No recap of anything else. If they're done, a short goodbye and end the call.")
             try:
                 return await run.actions.run(("booking",), _book, context=context)
             except NoAction as exc:

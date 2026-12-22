@@ -55,6 +55,9 @@ BUILT_IN_PRONUNCIATIONS: list[tuple[str, str]] = [
     ("BlackSync AI (blacksync.ai)", "BlackSync dot A I"),
     ("BlackSync AI (blacksync dot ai)", "BlackSync dot A I"),
     ("blacksync.ai", "BlackSync dot A I"),
+    # Sales "leads" (rhymes with "needs"), never the metal: voices sometimes said "leds" (Dec 22).
+    ("leads", "leeds"),
+    ("lead", "leed"),
 ]
 
 
