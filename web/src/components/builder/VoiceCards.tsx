@@ -29,11 +29,12 @@ import type { VoicesResponse } from "./StepPersonality";
 const PREVIEW_LINE =
   "Hey there, this is a quick preview of how I'll sound on your calls. Does this work for you?";
 
-/** House suggestions in display order; Tyler is the third option. */
+/** House suggestions in display order (the first four show as cards): Tyler third, Maddy fourth. */
 export const HOUSE_VOICES = [
   "97f03c16-fab2-4747-b655-9caefbd68fcf",
   "67076421-33a2-4dc5-b8b3-49dfdea3ae69",
   "a825d201-a75b-4b03-8edb-3bf4471008cf", // Tyler
+  "b6818e33-e03d-4cc1-84fa-5774709ee8ab", // Maddy
   "37f2ad99-0bb7-421c-aaaa-5a57f2f6699c", // Vivian · Version 1
   "26def8d4-b397-4d79-b5f1-d554d16ba4fe",
   "91e4713f-2150-4be6-8564-2d121bbd8c10",
