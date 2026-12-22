@@ -6,9 +6,10 @@ account API key: `Authorization: Bearer bsk_…` (create one under Integrations)
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
 import structlog
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
@@ -18,7 +19,7 @@ from app.models.call_log import CallLog
 from app.models.campaign import Campaign
 from app.models.lead import Lead
 from app.routers.calls import call_to_dict
-from app.routers.contacts import contact_to_dict
+from app.routers.contacts import ContactPatch, _clean_tags, _merge_variables, apply_patch, contact_to_dict, remove_contact
 from app.services.accounts import InsufficientCredits, emit_event
 from app.services.auth import ApiOrgDep, DbDep
 from app.services.contacts import normalize_phone
@@ -36,8 +37,34 @@ class ContactCreate(BaseModel):
     notes: str = ""
     tags: list[str] = []
     campaign_id: uuid.UUID | None = None
+    # Custom call variables, usable as {{name}} in the agent's script. "custom_fields" is accepted too.
+    variables: dict[str, str | int | float | bool | None] | None = None
+    custom_fields: dict[str, str | int | float | bool | None] | None = None
+    # A contact with this phone number already in the account is updated instead of duplicated.
+    # Send false to always create a new contact (the old behaviour).
+    upsert: bool = True
     # Optional: have this agent call the contact right away.
     call_with_agent_id: uuid.UUID | None = None
+
+
+class ContactUpdate(ContactPatch):
+    """PATCH body: send only what changes. `variables` merge into the current ones; an empty value removes one."""
+    variables: dict[str, str | int | float | bool | None] | None = None
+
+
+def _vars(*maps) -> dict | None:
+    merged: dict = {}
+    for m in maps:
+        for k, v in (m or {}).items():
+            merged[k] = "" if v is None else str(v)
+    return merged or None
+
+
+async def _api_contact(db, org, contact_id: uuid.UUID) -> Lead:
+    lead = await db.get(Lead, contact_id)
+    if not lead or lead.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Contact not found")
+    return lead
 
 
 class CallCreate(BaseModel):
@@ -95,8 +122,12 @@ async def list_contacts(org: ApiOrgDep, db: DbDep, phone: str | None = None,
 
 
 @router.post("/contacts", status_code=201)
-async def create_contact(body: ContactCreate, org: ApiOrgDep, db: DbDep):
-    """Add a contact (e.g. a new form fill), optionally to a campaign, optionally calling them now."""
+async def create_contact(body: ContactCreate, org: ApiOrgDep, db: DbDep, response: Response):
+    """Add a contact (e.g. a new form fill), optionally to a campaign, optionally calling them now.
+
+    Upserts by phone within the account: if the number is already a contact, that contact is updated
+    (non-empty fields replace, tags and variables merge) and the response is 200 with "created": false.
+    """
     phone = normalize_phone(body.phone)
     if len(phone) < 11:
         raise HTTPException(status_code=400, detail="Enter a valid phone number, e.g. +14155550123.")
@@ -106,22 +137,66 @@ async def create_contact(body: ContactCreate, org: ApiOrgDep, db: DbDep):
         if not campaign or campaign.org_id != org.id:
             raise HTTPException(status_code=404, detail="Campaign not found")
     agent = await _agent(db, org, body.call_with_agent_id) if body.call_with_agent_id else None
-    lead = Lead(
-        id=uuid.uuid4(), org_id=org.id, name=body.name.strip() or phone, phone=phone, email=body.email.strip(),
-        company=body.company.strip(), role=body.role.strip(), notes=body.notes.strip() or None,
-        tags=[t.strip() for t in body.tags if t.strip()][:20] or None,
-        campaign_id=campaign.id if campaign else None, intent_source="api", status="new",
-    )
-    db.add(lead)
-    if campaign:
-        campaign.total_targets = (campaign.total_targets or 0) + 1
-    await db.commit()
-    data = contact_to_dict(lead, campaign.name if campaign else None)
-    await emit_event(org.id, "contact.created", data)
+    variables = _vars(body.custom_fields, body.variables)
+    existing = None
+    if body.upsert:
+        existing = (await db.execute(select(Lead).where(Lead.org_id == org.id, Lead.phone == phone)
+                                     .order_by(Lead.created_at).limit(1))).scalars().first()
+    if existing:
+        changes: dict = {k: v.strip() for k, v in {"name": body.name, "email": body.email, "company": body.company,
+                                                      "role": body.role, "notes": body.notes}.items() if v and v.strip()}
+        if body.tags:
+            changes["tags"] = _clean_tags([*(existing.tags or []), *body.tags])
+        if variables:
+            changes["custom_fields"] = variables
+        if campaign:
+            changes["campaign_id"] = campaign.id
+        lead = existing
+        data = await apply_patch(db, SimpleNamespace(org=org), lead, changes)
+        data["created"] = False
+        response.status_code = 200
+    else:
+        lead = Lead(
+            id=uuid.uuid4(), org_id=org.id, name=body.name.strip() or phone, phone=phone, email=body.email.strip(),
+            company=body.company.strip(), role=body.role.strip(), notes=body.notes.strip() or None,
+            tags=_clean_tags(body.tags) or None, custom_fields=_merge_variables(None, variables),
+            campaign_id=campaign.id if campaign else None, intent_source="api", status="new",
+        )
+        db.add(lead)
+        if campaign:
+            campaign.total_targets = (campaign.total_targets or 0) + 1
+        await db.commit()
+        data = contact_to_dict(lead, campaign.name if campaign else None)
+        data["created"] = True
+        await emit_event(org.id, "contact.created", data)
     if agent:
         call = await _place_call(db, org, agent, lead, None)
         data["call_id"] = str(call.id)
     return data
+
+
+@router.get("/contacts/{contact_id}")
+async def get_contact(contact_id: uuid.UUID, org: ApiOrgDep, db: DbDep):
+    lead = await _api_contact(db, org, contact_id)
+    campaign = await db.get(Campaign, lead.campaign_id) if lead.campaign_id else None
+    return contact_to_dict(lead, campaign.name if campaign else None)
+
+
+@router.patch("/contacts/{contact_id}")
+async def update_contact(contact_id: uuid.UUID, body: ContactUpdate, org: ApiOrgDep, db: DbDep):
+    """Change a contact: send only the fields that change. Variables merge; an empty value removes one."""
+    lead = await _api_contact(db, org, contact_id)
+    data = body.model_dump(exclude_unset=True)
+    extra = data.pop("variables", None)
+    if extra is not None or "custom_fields" in data:
+        data["custom_fields"] = _vars(data.get("custom_fields"), extra) or {}
+    return await apply_patch(db, SimpleNamespace(org=org), lead, data)
+
+
+@router.delete("/contacts/{contact_id}", status_code=204)
+async def delete_contact(contact_id: uuid.UUID, org: ApiOrgDep, db: DbDep):
+    """Remove a contact. Its past calls stay in call history."""
+    await remove_contact(db, await _api_contact(db, org, contact_id))
 
 
 @router.post("/calls", status_code=201)

@@ -446,7 +446,11 @@ async def call_contact(contact_id: uuid.UUID, body: CallContact, ctx: CtxDep, db
 @router.patch("/{contact_id}")
 async def update_contact(contact_id: uuid.UUID, body: ContactPatch, ctx: CtxDep, db: DbDep):
     lead = await _contact(db, ctx, contact_id)
-    data = body.model_dump(exclude_unset=True)
+    return await apply_patch(db, ctx, lead, body.model_dump(exclude_unset=True))
+
+
+async def apply_patch(db, ctx, lead: Lead, data: dict) -> dict:
+    """Applies a partial update (ContactPatch fields) to a contact and commits. Shared with the public API."""
     old_campaign = lead.campaign_id
     if "phone" in data and data["phone"] is not None:
         phone = normalize_phone(data.pop("phone"))
@@ -482,7 +486,11 @@ async def update_contact(contact_id: uuid.UUID, body: ContactPatch, ctx: CtxDep,
 
 @router.delete("/{contact_id}", status_code=204)
 async def delete_contact(contact_id: uuid.UUID, ctx: CtxDep, db: DbDep):
-    lead = await _contact(db, ctx, contact_id)
+    await remove_contact(db, await _contact(db, ctx, contact_id))
+
+
+async def remove_contact(db, lead: Lead) -> None:
+    """Deletes a contact, keeping its call history; shared with the public API."""
     cid = lead.campaign_id
     await _detach_calls(db, [lead.id])
     await db.execute(delete(Lead).where(Lead.id == lead.id))
