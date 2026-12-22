@@ -1871,3 +1871,99 @@ async def list_prospects(s: Session, args: dict) -> dict:
         q = q.where(Prospect.agent_id == agent_id)
     rows = (await s.db.execute(q.order_by(Prospect.created_at.desc()).limit(_int(args, "limit", 20, 1, 100)))).scalars().all()
     return {"people": [pz.prospect_out(p) for p in rows], "contacts_url": link("/contacts")}
+
+
+# ── Calendar and call triggers (GoHighLevel, Cal.com, Calendly) ───────────────
+
+
+def _http_detail(exc: HTTPException) -> str:
+    d = exc.detail
+    return d.get("message") or str(d) if isinstance(d, dict) else str(d)
+
+
+@tool("check_availability", "Open times on an agent's calendar",
+      "Open appointment times on the agent's own calendar (GoHighLevel, Cal.com or Calendly), from a date (YYYY-MM-DD).",
+      {"agent_id": ID, "date": STR, "time_of_day": {"type": "string", "enum": ["", "morning", "afternoon", "evening"]},
+       "count": {"type": "integer", "minimum": 1, "maximum": 20}}, ["agent_id"])
+async def check_availability_tool(s: Session, args: dict) -> dict:
+    from app.routers.public_api import availability
+
+    ctx = s.need_account()
+    try:
+        return await availability(_uuid(args, "agent_id"), ctx.org, s.db, date=str(args.get("date") or ""),
+                                  time_of_day=str(args.get("time_of_day") or ""), count=_int(args, "count", 5, 1, 20))
+    except HTTPException as exc:
+        raise ToolError(_http_detail(exc)) from exc
+
+
+@tool("list_appointments", "A person's upcoming appointments",
+      "Upcoming appointments for a person on the agent's calendar (GoHighLevel: by phone, email or GHL contact id; "
+      "Cal.com: by email).", {"agent_id": ID, "phone": STR, "email": STR, "ghl_contact_id": STR}, ["agent_id"])
+async def list_appointments_tool(s: Session, args: dict) -> dict:
+    from app.routers.public_api import find_appointments
+
+    ctx = s.need_account()
+    try:
+        return await find_appointments(ctx.org, s.db, _uuid(args, "agent_id"), phone=str(args.get("phone") or ""),
+                                       email=str(args.get("email") or ""), ghl_contact_id=str(args.get("ghl_contact_id") or ""))
+    except HTTPException as exc:
+        raise ToolError(_http_detail(exc)) from exc
+
+
+@tool("book_appointment", "Book an appointment",
+      "Books an open time (from check_availability) on the agent's calendar for a person. The time is re-checked "
+      "first; booking the same person at the same time twice returns the existing appointment. Confirm with the user first.",
+      {"agent_id": ID, "start": STR, "name": STR, "phone": STR, "email": STR}, ["agent_id", "start"],
+      read_only=False, open_world=True)
+async def book_appointment_tool(s: Session, args: dict) -> dict:
+    from app.routers.public_api import AppointmentIn, book_appointment
+
+    ctx = s.need_account()
+    try:
+        return await book_appointment(AppointmentIn(agent_id=_uuid(args, "agent_id"), start=str(args.get("start") or ""),
+                                                    name=str(args.get("name") or ""), phone=str(args.get("phone") or ""),
+                                                    email=str(args.get("email") or "")), ctx.org, s.db)
+    except HTTPException as exc:
+        raise ToolError(_http_detail(exc)) from exc
+
+
+@tool("change_appointment", "Reschedule, confirm or cancel an appointment",
+      "Moves an appointment to a new open time (start), or sets its status to confirmed or cancelled. Confirm with "
+      "the user first.", {"agent_id": ID, "appointment_id": STR, "start": STR,
+                          "status": {"type": "string", "enum": ["confirmed", "cancelled"]}},
+      ["agent_id", "appointment_id"], read_only=False, destructive=True, open_world=True)
+async def change_appointment_tool(s: Session, args: dict) -> dict:
+    from app.routers.public_api import AppointmentChange, change_appointment
+
+    ctx = s.need_account()
+    try:
+        return await change_appointment(str(args.get("appointment_id") or ""), AppointmentChange(
+            agent_id=_uuid(args, "agent_id"), start=args.get("start") or None, status=args.get("status") or None),
+            ctx.org, s.db)
+    except HTTPException as exc:
+        raise ToolError(_http_detail(exc)) from exc
+
+
+@tool("trigger_call", "Have an agent call someone for an event",
+      """Queues a call for an event: new_lead, callback_request, appointment_confirmation, appointment_reminder, no_show,
+reactivation (needs consent: {granted: true, source or timestamp}), tag_added, stage_changed. scheduled_for (ISO time)
+schedules a callback; calls only start inside the contact's local calling hours, never to do-not-call numbers, and the
+same idempotency_key never calls twice. variables become the agent's {{placeholders}}. Places real calls: confirm first.""",
+      {"event": STR, "agent_id": ID, "phone": STR, "name": STR, "email": STR, "ghl_contact_id": STR,
+       "scheduled_for": STR, "idempotency_key": STR, "notes": STR,
+       "appointment": {"type": "object", "properties": {"id": STR, "start": STR, "title": STR}},
+       "consent": {"type": "object", "properties": {"granted": {"type": "boolean"}, "source": STR, "timestamp": STR}},
+       "variables": {"type": "object"}},
+      ["event", "agent_id", "phone"], read_only=False, destructive=True, open_world=True)
+async def trigger_call_tool(s: Session, args: dict) -> dict:
+    from app.services import call_triggers
+
+    ctx = s.need_account()
+    payload = {**args, "contact_id": args.get("ghl_contact_id") or ""}
+    payload.pop("ghl_contact_id", None)
+    try:
+        _, body = await call_triggers.submit(s.db, ctx.org, payload, source="mcp")
+    except call_triggers.TriggerError as exc:
+        await s.db.rollback()
+        raise ToolError(f"{exc.code}: {exc.message}") from exc
+    return body

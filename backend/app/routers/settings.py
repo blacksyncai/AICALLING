@@ -622,3 +622,54 @@ async def delete_my_voice(voice_id: str, ctx: ManagerDep, db: DbDep):
     await db.delete(row)
     await db.commit()
     return Response(status_code=204)
+
+
+# ── The account's own model key (Mistral) ─────────────────────────────────────
+
+
+class LlmKeyIn(BaseModel):
+    mistral_api_key: str | None = Field(default=None, max_length=300)
+    fallback_model: str | None = None
+
+
+@router.get("/llm")
+async def get_llm(ctx: ManagerDep):
+    from app.services.llm_keys import public
+
+    return public(ctx.org.llm_settings)
+
+
+@router.put("/llm")
+async def save_llm(body: LlmKeyIn, ctx: ManagerDep, db: DbDep):
+    """Save (after checking it with Mistral) the account's own Mistral key and/or the fallback model."""
+    from app.services import llm_keys, secret_store
+
+    if body.mistral_api_key and not secret_store.available():
+        raise HTTPException(status_code=503, detail="Keys can't be saved right now. Try again in a moment.")
+    try:
+        out = await llm_keys.save(ctx.org, (body.mistral_api_key or "").strip() or None, body.fallback_model)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
+    return out
+
+
+@router.post("/llm/test")
+async def test_llm(ctx: ManagerDep):
+    from app.services import llm_keys, secret_store
+
+    s = ctx.org.llm_settings or {}
+    if not s.get("mistral_key_enc"):
+        raise HTTPException(status_code=400, detail="No Mistral key saved.")
+    ok, message = await llm_keys.check_mistral_key(secret_store.decrypt_value(s["mistral_key_enc"]))
+    return {"ok": ok, "message": message}
+
+
+@router.delete("/llm")
+async def delete_llm(ctx: ManagerDep, db: DbDep):
+    from app.services.llm_keys import public
+
+    s = {k: v for k, v in (ctx.org.llm_settings or {}).items() if k not in ("mistral_key_enc", "key_hint", "checked_at")}
+    ctx.org.llm_settings = s or None
+    await db.commit()
+    return public(s)

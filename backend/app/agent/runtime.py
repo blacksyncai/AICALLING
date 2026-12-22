@@ -191,6 +191,10 @@ async def runtime_for(db, agent, *, secrets: bool = False) -> dict:
     """agent_to_runtime plus the account-wide pronunciations (applied after the agent's own)."""
     cfg = with_pronunciations(agent_to_runtime(agent, secrets=secrets),
                               await account_pronunciations(db, getattr(agent, "org_id", None)))
+    if secrets and getattr(agent, "org_id", None):
+        from app.services.llm_keys import runtime_llm
+
+        cfg.update(await runtime_llm(db, agent.org_id, cfg.get("llm_model") or ""))
     try:
         from app.services.texting import tools_for
         tools = await tools_for(db, agent)

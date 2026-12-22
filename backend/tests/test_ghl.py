@@ -422,3 +422,25 @@ def test_radar_sees_no_shows_callbacks_overdue_tasks_interest_and_consent(ghl):
     plays = {k: (classify(s, now) or ("none",))[0] for k, s in sigs.items()}
     assert plays == {"a": "missed_appointment", "b": "none", "c": "callback_due", "d": "followup_overdue",
                      "e": "interested_no_appt", "f": "none", "g": "revive"}  # f: old but no recorded consent
+
+
+def test_account_mistral_key_is_checked_encrypted_and_only_reaches_the_worker(client, make_client, ghl, monkeypatch):
+    from app.services import llm_keys
+
+    async def fake_check(key):
+        return (key == "mk-good-1234", "Key works." if key == "mk-good-1234" else "Mistral didn't accept that key.")
+
+    monkeypatch.setattr(llm_keys, "check_mistral_key", fake_check)
+    c, agent = _setup(client, make_client, ghl, name="BYO Model Co")
+    assert c.put("/api/settings/llm", json={"mistral_api_key": "mk-bad"}).status_code == 400
+    r = c.put("/api/settings/llm", json={"mistral_api_key": "mk-good-1234", "fallback_model": "gpt-4.1-mini"})
+    assert r.status_code == 200 and r.json()["mistral_key_set"] and "mk-good" not in r.text
+    assert c.put("/api/settings/llm", json={"fallback_model": "gpt-9"}).status_code == 400
+    c.patch(f"/api/agents/{agent['id']}", json={"llm_model": "mistral-small-latest"})
+    runtime = client.get(f"/internal/agents/{agent['id']}/runtime").json()
+    assert runtime["llm_api_key"] == "mk-good-1234" and runtime["llm_fallback_model"] == "gpt-4.1-mini"
+    assert runtime["calcom_api_key"] == f"ghl-agent:{agent['id']}"
+    # A non-Mistral agent never gets it.
+    c.patch(f"/api/agents/{agent['id']}", json={"llm_model": "gpt-4.1-mini"})
+    assert "llm_api_key" not in client.get(f"/internal/agents/{agent['id']}/runtime").json()
+    assert c.delete("/api/settings/llm").json()["mistral_key_set"] is False

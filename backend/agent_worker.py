@@ -1458,7 +1458,10 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     cfg = metadata.get("agent") or {}
     # Fetch over the private API when the config was too big to inline, or when booking needs
     # the agent's Cal.com key (it never rides in room metadata, which callers can read).
-    needs_key = cfg.get("enable_booking") and cfg.get("calcom_key_set")
+    from app.agent.models import MISTRAL_MODELS as _MISTRAL
+
+    # Also fetched for Mistral-model agents: the account may use its own Mistral key (never in room metadata).
+    needs_key = (cfg.get("enable_booking") and cfg.get("calcom_key_set")) or cfg.get("llm_model") in _MISTRAL
     if (metadata.get("fetch_config") or needs_key) and metadata.get("agent_id"):
         fetched = await _fetch_agent_config(metadata["agent_id"])
         if fetched:
@@ -1513,6 +1516,8 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     model = cfg.get("llm_model") or "gpt-4.1-nano"
     voice_id = cfg.get("voice_id") or DEFAULT_VOICE_ID
     api_key, base_url, sends_temperature = llm_endpoint(model)
+    if cfg.get("llm_api_key"):
+        api_key = cfg["llm_api_key"]  # the account's own key (Mistral), from the private runtime fetch
     llm_kwargs = dict(model=model, api_key=api_key, base_url=base_url)
     from app.agent.models import reasoning_effort_for
 
@@ -1545,7 +1550,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             model="nova-3", language=stt_language(language),
             api_key=settings.deepgram_api_key,
         ),
-        llm=_live_llm(model, llm_kwargs),
+        llm=_live_llm(model, llm_kwargs, cfg.get("llm_fallback_model") if cfg.get("llm_api_key") else None),
         tts=expression_tts(tuning.get("emotion")),
         vad=_job_vad(ctx),
         turn_handling={
@@ -2496,7 +2501,7 @@ async def _run_inbound(ctx: JobContext) -> None:
     await _run_configurable(ctx, routed)
 
 
-def _live_llm(model: str, llm_kwargs: dict):
+def _live_llm(model: str, llm_kwargs: dict, fallback: str | None = None):
     """The conversation model, with a backup on another provider. With no backup, a provider outage or quota error
     left the agent mute after its opening line: people said "Yes." and heard "Hello? Can you hear me okay?" over
     and over (Dec 18, every Cerebras agent)."""
@@ -2505,11 +2510,13 @@ def _live_llm(model: str, llm_kwargs: dict):
     from app.agent.models import llm_endpoint
 
     primary = openai.LLM(**llm_kwargs)
-    for backup_model in ("gpt-4.1-mini", "mistral-small-latest"):
-        if backup_model == model:
+    # With the account's own key, its chosen fallback (on BlackSync's key) comes first, even on the same provider.
+    order = ([fallback] if fallback else []) + ["gpt-4.1-mini", "mistral-small-latest"]
+    for backup_model in dict.fromkeys(order):
+        if backup_model == model and not fallback:
             continue
         key, base_url, _ = llm_endpoint(backup_model)
-        if key and base_url != llm_kwargs.get("base_url"):
+        if key and (backup_model == fallback or base_url != llm_kwargs.get("base_url")):
             backup = openai.LLM(model=backup_model, api_key=key, base_url=base_url,
                                 temperature=llm_kwargs.get("temperature", 0.5))
             return FallbackAdapter([primary, backup], attempt_timeout=4.0, max_retry_per_llm=0)
