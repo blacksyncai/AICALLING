@@ -99,7 +99,7 @@ class AgentUpdate(BaseModel):
     voice_tuning: VoiceTuning | None = None
     background_audio: bool | None = None
     enable_booking: bool | None = None
-    calendar_provider: str | None = Field(default=None, pattern="^(calcom|calendly)$")
+    calendar_provider: str | None = Field(default=None, pattern="^(calcom|calendly|ghl)$")
     calcom_event_type_id: str | None = Field(default=None, max_length=64)
     # Write-only: "" removes the saved key.
     calcom_api_key: str | None = Field(default=None, max_length=200)

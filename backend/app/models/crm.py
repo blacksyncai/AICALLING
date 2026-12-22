@@ -108,3 +108,27 @@ class CrmCallDelivery(Base):
     attempts: Mapped[int] = mapped_column(default=0)
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class CallTrigger(Base):
+    """A request from a GoHighLevel workflow or an external AI agent to have an agent call someone
+    (POST /api/v1/triggers). One row per idempotency key per account, so a repeated webhook never calls twice."""
+
+    __tablename__ = "call_triggers"
+    __table_args__ = (UniqueConstraint("org_id", "idem_key", name="uq_call_trigger_key"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    idem_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    event: Mapped[str] = mapped_column(String(32), nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="api")  # ghl | api | mcp
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    lead_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    call_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # scheduled (waiting for its time / calling hours) | calling | failed | skipped | cancelled
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="scheduled", index=True)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, index=True)
+    attempts: Mapped[int] = mapped_column(default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)

@@ -158,3 +158,51 @@ async def send_text_during_call(call_log_id: uuid.UUID, body: TextIn, db: Annota
     if call is None or call.org_id is None:
         return {"message": "Texting isn't available on this call. Don't promise a text."}
     return {"message": await texting.send_during_call(db, call, body.automation_id)}
+
+
+# ── GoHighLevel calendar, for agents whose calendar is GHL (the voice worker never holds GHL credentials) ─────
+
+
+@router.post("/ghl-calendar/{agent_id}/{op}")
+async def ghl_calendar(agent_id: uuid.UUID, op: str, payload: dict, db: Annotated[AsyncSession, Depends(get_db)]):
+    """slots | book | find | reschedule | cancel | confirm, on the agent's own account's GoHighLevel calendar.
+    Answers {error: "rejected"|"unavailable", message} instead of raising, so the worker can tell "GHL said no"
+    (nothing changed) from "no answer" (don't retry, don't claim success)."""
+    from app.services import ghl_calendar as ghl
+    from app.services.calendar import BookingRejected, CalendarUnavailable
+
+    agent = await db.get(Agent, agent_id)
+    if not agent:
+        return {"error": "unavailable", "message": "Agent not found"}
+    try:
+        conn, cal_id, tz, user_id = await ghl.for_agent(db, agent)
+        if op == "slots":
+            slots = await ghl.fetch_slots(conn, cal_id, str(payload.get("preferred_date") or ""), tz,
+                                          time_of_day=str(payload.get("time_of_day") or ""),
+                                          time_=str(payload.get("time") or ""),
+                                          exclude=set(payload.get("exclude") or []),
+                                          count=int(payload.get("count") or 3), user_id=user_id)
+            return {"slots": slots}
+        if op == "book":
+            out = await ghl.book(conn, cal_id, str(payload.get("start") or ""), name=str(payload.get("name") or ""),
+                                 phone=str(payload.get("phone") or ""), email=str(payload.get("email") or ""),
+                                 contact_id=str(payload.get("contact_id") or ""), tz=tz, user_id=user_id)
+            log.info("ghl_booked", agent=str(agent.id), duplicate=out["duplicate"])
+            return out
+        if op == "find":
+            cid = await ghl.find_contact(conn, contact_id=str(payload.get("contact_id") or ""),
+                                         phone=str(payload.get("phone") or ""), email=str(payload.get("email") or ""))
+            return {"bookings": await ghl.contact_appointments(conn, cid, tz) if cid else [], "contact_id": cid}
+        uid = ghl.event_id_from(str(payload.get("uid") or ""))
+        if not uid:
+            return {"error": "rejected", "message": "Which appointment?"}
+        if op == "reschedule":
+            return await ghl.reschedule(conn, uid, str(payload.get("start") or ""), tz=tz)
+        if op in ("cancel", "confirm"):
+            await ghl.set_status(conn, uid, "cancelled" if op == "cancel" else "confirmed")
+            return {"id": uid, "status": "cancelled" if op == "cancel" else "confirmed"}
+        return {"error": "rejected", "message": f"Unknown operation {op}"}
+    except BookingRejected as exc:
+        return {"error": "rejected", "message": exc.reason, "slot_taken": exc.slot_taken, "status": exc.status}
+    except CalendarUnavailable as exc:
+        return {"error": "unavailable", "message": str(exc)}

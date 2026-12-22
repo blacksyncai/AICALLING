@@ -866,7 +866,13 @@ def readiness(agent, org) -> dict:
 
     if agent.enable_booking:
         calendly = getattr(agent, "calendar_provider", None) == "calendly"
-        if calendly and getattr(agent, "calcom_api_key_enc", None) and agent.calcom_event_type_id:
+        if getattr(agent, "calendar_provider", None) == "ghl":
+            if agent.calcom_event_type_id:
+                add("calendar", "Calendar booking", "ok", "Booking is on and books into your GoHighLevel calendar.")
+            else:
+                add("calendar", "Calendar booking", "warning",
+                    "Booking is on, but no GoHighLevel calendar is picked yet. Pick one under Actions.")
+        elif calendly and getattr(agent, "calcom_api_key_enc", None) and agent.calcom_event_type_id:
             add("calendar", "Calendar booking", "ok", "Booking is on and Calendly is connected.")
         elif not calendly and (getattr(agent, "calcom_api_key_enc", None) or settings.calcom_api_key) and (agent.calcom_event_type_id or settings.calcom_event_type_id):
             add("calendar", "Calendar booking", "ok", "Booking is on and a calendar is connected.")

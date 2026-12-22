@@ -31,6 +31,53 @@ class BookingRejected(CalendarUnavailable):
         self.reason, self.slot_taken, self.status = reason, slot_taken, status
 
 
+
+# ── GoHighLevel (through the API server, which holds the account's GHL connection) ─────────────────────────────
+
+GHL_KEY_PREFIX = "ghl-agent:"
+
+
+def ghl_key(agent_id) -> str:
+    """The "key" a GHL-calendar agent's runtime carries: which agent's calendar to use. The GHL credentials never
+    leave the API server; it looks up that agent's own account's GoHighLevel connection."""
+    return f"{GHL_KEY_PREFIX}{agent_id}"
+
+
+def _ghl_agent(key: str | None) -> str:
+    k = (key or "").strip()
+    if not k.startswith(GHL_KEY_PREFIX):
+        raise CalendarUnavailable("Calendar is not connected")
+    return k[len(GHL_KEY_PREFIX):]
+
+
+async def _ghl_transport(agent_id: str, op: str, payload: dict) -> dict:
+    from app.config import settings as _s
+
+    async with asyncio.timeout(20.0), httpx.AsyncClient(timeout=20.0) as client:
+        resp = await client.post(f"{_s.api_base_url}/internal/ghl-calendar/{agent_id}/{op}",
+                                 headers=_s.internal_headers, json=payload)
+    try:
+        return resp.json() or {}
+    except Exception:
+        return {"error": "unavailable", "message": f"HTTP {resp.status_code}"}
+
+
+async def _ghl(op: str, key: str | None, payload: dict) -> dict:
+    agent_id = _ghl_agent(key)
+    try:
+        out = await _ghl_transport(agent_id, op, payload)
+    except Exception as exc:
+        log.warning("ghl_calendar_unreachable", op=op, error=type(exc).__name__)
+        raise CalendarUnavailable(f"{op} result unavailable; do not retry automatically") from exc
+    err = out.get("error")
+    if err == "rejected":
+        raise BookingRejected(out.get("message") or "Refused", slot_taken=bool(out.get("slot_taken")),
+                              status=out.get("status"))
+    if err:
+        raise CalendarUnavailable(out.get("message") or "Calendar unavailable")
+    return out
+
+
 def _event_type(event_type_id: str | None) -> str:
     return (event_type_id or "").strip()
 
@@ -345,6 +392,14 @@ async def fetch_slots(preferred_date: str = "", event_type_id: str | None = None
                       allow_mock: bool = False, provider: str | None = None) -> list[dict]:
     """Open slots ({start, label}) to offer, from the calendar's full availability (see choose_slots)."""
     etype, key = _event_type(event_type_id), _key(api_key)
+    if provider == "ghl":
+        if not etype or not (key or "").startswith(GHL_KEY_PREFIX):
+            if not allow_mock:
+                raise CalendarUnavailable("Calendar is not connected")
+        else:
+            out = await _ghl("slots", key, {"preferred_date": preferred_date, "time_of_day": time_of_day,
+                                            "time": time, "exclude": sorted(exclude or []), "count": count})
+            return out.get("slots") or []
     if provider == "calendly":  # never falls back to the server's Cal.com account
         etype, key = (event_type_id or "").strip(), (api_key or "").strip()
     today = dt.datetime.now(dt.timezone.utc).date()
@@ -426,6 +481,11 @@ async def create_booking(start: str, email: str, name: str, event_type_id: str |
     failure results. Production voice never opts into that behavior.
     """
     etype, key = _event_type(event_type_id), _key(api_key)
+    if provider == "ghl" and etype and key.startswith(GHL_KEY_PREFIX):
+        out = await _ghl("book", key, {"start": start, "email": email, "name": name, "phone": phone})
+        if not out.get("receipt"):
+            raise CalendarUnavailable("Booking result unavailable; do not retry automatically")
+        return out["receipt"]
     if provider == "calendly":
         etype, key = (event_type_id or "").strip(), (api_key or "").strip()
     if not key or not etype:
@@ -654,9 +714,13 @@ def _booking_summary(b: dict, tz: str | None) -> dict:
             "event_type_id": str((b.get("eventType") or {}).get("id") or b.get("eventTypeId") or "")}
 
 
-async def find_bookings(api_key: str | None, *, email: str = "", name: str = "", tz: str | None = None) -> list[dict]:
-    """The contact's upcoming Cal.com bookings (matched by attendee email, else name). Read only."""
+async def find_bookings(api_key: str | None, *, email: str = "", name: str = "", tz: str | None = None,
+                        phone: str = "", contact_id: str = "") -> list[dict]:
+    """The contact's upcoming bookings (Cal.com: matched by attendee email, else name; GoHighLevel: the contact
+    found by their GHL id, phone or email). Read only."""
     key = _key(api_key)
+    if key.startswith(GHL_KEY_PREFIX):
+        return (await _ghl("find", key, {"email": email, "phone": phone, "contact_id": contact_id})).get("bookings") or []
     if not key or not (email or name):
         return []
     params = {"status": "upcoming", "take": 10}
@@ -681,6 +745,8 @@ async def find_bookings(api_key: str | None, *, email: str = "", name: str = "",
 async def reschedule_booking(api_key: str | None, uid: str, start: str, reason: str = "") -> str:
     """Move a booking to a new start. Returns the new booking's link; raises BookingRejected if Cal.com refuses."""
     key = _key(api_key)
+    if key.startswith(GHL_KEY_PREFIX):
+        return (await _ghl("reschedule", key, {"uid": uid, "start": start})).get("receipt") or ""
     if not key or not uid:
         raise CalendarUnavailable("Calendar is not connected")
     body = {"start": _utc_start(start), "reschedulingReason": (reason or "Rescheduled on a call")[:200]}
@@ -700,6 +766,9 @@ async def reschedule_booking(api_key: str | None, uid: str, start: str, reason: 
 
 async def cancel_booking(api_key: str | None, uid: str, reason: str = "") -> None:
     key = _key(api_key)
+    if key.startswith(GHL_KEY_PREFIX):
+        await _ghl("cancel", key, {"uid": uid, "reason": reason})
+        return
     if not key or not uid:
         raise CalendarUnavailable("Calendar is not connected")
     try:
@@ -712,3 +781,11 @@ async def cancel_booking(api_key: str | None, uid: str, reason: str = "") -> Non
         raise _rejection(resp)
     if resp.status_code >= 300:
         raise CalendarUnavailable("Cancel result unavailable; do not retry automatically")
+
+
+async def confirm_booking(api_key: str | None, uid: str) -> None:
+    """Mark an existing appointment confirmed (GoHighLevel only; Cal.com bookings are confirmed when made)."""
+    key = _key(api_key)
+    if not key.startswith(GHL_KEY_PREFIX):
+        raise CalendarUnavailable("Confirming is only available for GoHighLevel calendars")
+    await _ghl("confirm", key, {"uid": uid})

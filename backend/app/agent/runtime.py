@@ -141,7 +141,8 @@ def agent_to_runtime(agent, *, secrets: bool = False) -> dict:
         "calcom_event_type_id": agent.calcom_event_type_id or "",
         "calendar_provider": getattr(agent, "calendar_provider", None) or "calcom",
         "calendar_timezone": getattr(agent, "calendar_timezone", None) or "",
-        "calcom_key_set": bool(getattr(agent, "calcom_api_key_enc", None)),
+        "calcom_key_set": bool(getattr(agent, "calcom_api_key_enc", None))
+        or getattr(agent, "calendar_provider", None) == "ghl",
         "transfer_number": agent.transfer_number or "",
         "transfer_mode": getattr(agent, "transfer_mode", None) or "cold",
         "transfer_handoff": getattr(agent, "transfer_handoff", None) or "",
@@ -160,6 +161,11 @@ def agent_to_runtime(agent, *, secrets: bool = False) -> dict:
         from app.services.secret_store import decrypt_value
 
         cfg["calcom_api_key"] = decrypt_value(getattr(agent, "calcom_api_key_enc", None))
+        if getattr(agent, "calendar_provider", None) == "ghl":
+            from app.services.calendar import ghl_key
+
+            # GHL credentials stay on the API server: the worker only says which agent's calendar to use.
+            cfg["calcom_api_key"] = ghl_key(agent.id)
     return cfg
 
 

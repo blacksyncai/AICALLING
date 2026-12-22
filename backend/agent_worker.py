@@ -1087,8 +1087,8 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
 
         tools += [function_tool(check_availability), function_tool(book_appointment)]
 
-        if (cfg.get("calendar_provider") or "calcom") == "calcom":
-            # Read and change the contact's own Cal.com bookings (never anyone else's: matched by their email).
+        if (cfg.get("calendar_provider") or "calcom") in ("calcom", "ghl"):
+            # Read and change the contact's own Cal.com / GoHighLevel bookings (never anyone else's: matched by their email).
             existing: dict = {}
 
             def _contact_email() -> str:
@@ -1103,17 +1103,21 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 """
                 from app.agent.runtime import normalize_email
                 who = normalize_email(email) if email else _contact_email()
-                if not who:
+                ghl = cfg.get("calendar_provider") == "ghl"
+                phone = (cfg_vars or {}).get("phone") or ""
+                if not who and not (ghl and phone):
                     return "No email on file. Ask for the email they booked with (have them spell it), then call this again."
                 try:
-                    found = await _cal.find_bookings(cfg.get("calcom_api_key"), email=who, tz=cfg.get("calendar_timezone"))
+                    found = await _cal.find_bookings(cfg.get("calcom_api_key"), email=who, tz=cfg.get("calendar_timezone"),
+                                                     phone=phone if ghl and not email else "",
+                                                     contact_id=(cfg_vars or {}).get("ghl_contact_id") or "" if ghl and not email else "")
                 except _cal.CalendarUnavailable:
                     _record("find_existing_meeting", {}, {"error": "calendar unavailable"}, success=False)
                     return "Couldn't read the calendar right now. Don't guess; offer to have the team follow up."
                 existing["list"], existing["email"] = found, who
                 _record("find_existing_meeting", {"email": who}, {"meetings": [b["label"] for b in found]})
                 if not found:
-                    return f"No upcoming meeting under {who}. Ask if they booked with a different email, or offer to book one."
+                    return f"No upcoming meeting under {who or 'this phone number'}. Ask if they booked with a different email, or offer to book one."
                 return ("Upcoming: " + "; ".join(f"{b['label']} ({b['title']})" if b["title"] else b["label"] for b in found)
                         + ". To move it, use check_availability then reschedule_meeting; to cancel, cancel_meeting.")
 
@@ -1177,6 +1181,27 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 return f"Cancelled {target['label']}. Let them know, and ask if they'd like a different time."
 
             tools += [function_tool(find_existing_meeting), function_tool(reschedule_meeting), function_tool(cancel_meeting)]
+
+            if cfg.get("calendar_provider") == "ghl":
+                async def confirm_meeting(context: RunContext, meeting: str = "") -> str:
+                    """Mark their existing appointment as confirmed, after they say they'll be there.
+
+                    Args:
+                        meeting: Which appointment (its time) if they have several.
+                    """
+                    rows = existing.get("list") or []
+                    if not rows:
+                        return "Call find_existing_meeting first."
+                    target = next((b for b in rows if meeting and meeting.lower() in b["label"].lower()), rows[0])
+                    try:
+                        await _cal.confirm_booking(cfg.get("calcom_api_key"), target["uid"])
+                    except _cal.CalendarUnavailable:
+                        _record("confirm_meeting", {}, {"error": "not confirmed"}, success=False)
+                        return "Couldn't mark it confirmed. Don't say it's confirmed in the system; the team will check."
+                    _record("confirm_meeting", {"meeting": target["label"]}, {"confirmed": target["label"]})
+                    return f"Marked {target['label']} as confirmed. Tell them you'll see them then."
+
+                tools.append(function_tool(confirm_meeting))
 
     text_tools = [t for t in (cfg.get("text_tools") or []) if isinstance(t, dict) and t.get("id")]
     if text_tools and run.call_type in ("outbound", "inbound") and run.call_log_id:

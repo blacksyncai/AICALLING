@@ -313,3 +313,199 @@ async def get_skip_trace_batch(batch_id: uuid.UUID, org: ApiOrgDep, db: DbDep, o
             "found": d["matched"], "not_found": d["no_match"], "failed": d["failed"], "invalid": d["invalid"],
             "charged_cents": d["charged_cents"], "lookups_used": d["credits_used"],
             "finished_at": d["finished_at"], "results": [_skip_out(lookup_to_dict(r, full=True)) for r in rows]}
+
+
+# ── Call triggers (GoHighLevel workflows, external AI agents) ─────────────────
+
+
+from fastapi import Request  # noqa: E402
+from fastapi.responses import JSONResponse  # noqa: E402
+
+
+@router.post("/triggers")
+async def create_trigger(request: Request, org: ApiOrgDep, db: DbDep):
+    """Ask an agent to call someone for an event (new_lead, callback_request, appointment_confirmation,
+    appointment_reminder, no_show, reactivation, tag_added, stage_changed). Accepts our documented body or a
+    GoHighLevel workflow webhook. Idempotent: the same idempotency_key (or the same event, contact and
+    appointment on the same day) never calls twice."""
+    from app.services import call_triggers
+
+    try:
+        raw = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "invalid_payload", "message": "Send a JSON body."}, status_code=400)
+    source = "ghl" if isinstance(raw, dict) and (raw.get("location") or raw.get("customData") or raw.get("contact_id")) else "api"
+    try:
+        status, body = await call_triggers.submit(db, org, raw, source=source)
+    except call_triggers.TriggerError as exc:
+        await db.rollback()
+        return JSONResponse(exc.body(), status_code=exc.status)
+    return JSONResponse(body, status_code=status)
+
+
+@router.get("/triggers")
+async def list_triggers(org: ApiOrgDep, db: DbDep, limit: int = Query(default=25, ge=1, le=100)):
+    from app.models.crm import CallTrigger
+    from app.services.call_triggers import to_dict
+
+    rows = (await db.execute(select(CallTrigger).where(CallTrigger.org_id == org.id)
+                             .order_by(CallTrigger.created_at.desc()).limit(limit))).scalars().all()
+    return {"triggers": [to_dict(r) for r in rows]}
+
+
+async def _trigger(db, org, trigger_id: uuid.UUID):
+    from app.models.crm import CallTrigger
+
+    row = await db.get(CallTrigger, trigger_id)
+    if not row or row.org_id != org.id:
+        raise HTTPException(status_code=404, detail="Trigger not found")
+    return row
+
+
+@router.get("/triggers/{trigger_id}")
+async def get_trigger(trigger_id: uuid.UUID, org: ApiOrgDep, db: DbDep):
+    from app.services.call_triggers import to_dict
+
+    return to_dict(await _trigger(db, org, trigger_id))
+
+
+@router.delete("/triggers/{trigger_id}")
+async def cancel_trigger(trigger_id: uuid.UUID, org: ApiOrgDep, db: DbDep):
+    """Cancel a trigger that hasn't called yet (e.g. a scheduled callback)."""
+    from app.services.call_triggers import to_dict
+
+    row = await _trigger(db, org, trigger_id)
+    if row.status != "scheduled":
+        raise HTTPException(status_code=409, detail=f"Already {row.status}; only scheduled triggers can be cancelled.")
+    row.status = "cancelled"
+    await db.commit()
+    return to_dict(row)
+
+
+# ── Calendar: availability and appointments, on the agent's own calendar ──────
+
+
+class AppointmentIn(BaseModel):
+    agent_id: uuid.UUID
+    start: str
+    name: str = ""
+    phone: str = ""
+    email: str = ""
+
+
+class AppointmentChange(BaseModel):
+    agent_id: uuid.UUID
+    start: str | None = None
+    status: str | None = None  # confirmed | cancelled
+
+
+def _calendar_http_error(exc: Exception) -> HTTPException:
+    from app.services.calendar import BookingRejected
+
+    if isinstance(exc, BookingRejected):
+        code = "slot_unavailable" if exc.slot_taken else "rejected"
+        return HTTPException(status_code=409 if exc.slot_taken else 422, detail={"error": code, "message": exc.reason})
+    return HTTPException(status_code=503, detail={"error": "calendar_unavailable", "message": str(exc)
+                                                  or "The calendar didn't answer. Nothing is confirmed; don't retry blindly."})
+
+
+async def _cal_agent(db, org, agent_id: uuid.UUID):
+    agent = await _agent(db, org, agent_id)
+    if not agent.calcom_event_type_id:
+        raise HTTPException(status_code=400, detail={"error": "no_calendar", "message": "This agent has no calendar connected."})
+    return agent
+
+
+@router.get("/agents/{agent_id}/availability")
+async def availability(agent_id: uuid.UUID, org: ApiOrgDep, db: DbDep, date: str = "", time_of_day: str = "",
+                       count: int = Query(default=5, ge=1, le=20)):
+    """Open times on the agent's calendar (GoHighLevel, Cal.com or Calendly), from `date` (YYYY-MM-DD)."""
+    from app.services import calendar as cal
+    from app.services import ghl_calendar as ghl
+    from app.services.secret_store import decrypt_value
+
+    agent = await _cal_agent(db, org, agent_id)
+    try:
+        if agent.calendar_provider == "ghl":
+            conn, cal_id, tz, user = await ghl.for_agent(db, agent)
+            slots = await ghl.fetch_slots(conn, cal_id, date, tz, time_of_day=time_of_day, count=count, user_id=user)
+        else:
+            tz = agent.calendar_timezone
+            slots = await cal.fetch_slots(date, agent.calcom_event_type_id, decrypt_value(agent.calcom_api_key_enc), tz,
+                                          time_of_day=time_of_day, count=count, provider=agent.calendar_provider)
+    except cal.CalendarUnavailable as exc:
+        raise _calendar_http_error(exc) from exc
+    return {"timezone": tz or "UTC", "slots": slots}
+
+
+@router.get("/appointments")
+async def find_appointments(org: ApiOrgDep, db: DbDep, agent_id: uuid.UUID, phone: str = "", email: str = "",
+                            ghl_contact_id: str = ""):
+    """A person's upcoming appointments on the agent's calendar (GoHighLevel: by contact id, phone or email;
+    Cal.com: by email)."""
+    from app.services import calendar as cal
+    from app.services import ghl_calendar as ghl
+    from app.services.secret_store import decrypt_value
+
+    agent = await _cal_agent(db, org, agent_id)
+    try:
+        if agent.calendar_provider == "ghl":
+            conn, _, tz, _ = await ghl.for_agent(db, agent)
+            cid = await ghl.find_contact(conn, contact_id=ghl_contact_id, phone=normalize_phone(phone) if phone else "",
+                                         email=email)
+            rows = await ghl.contact_appointments(conn, cid, tz) if cid else []
+        else:
+            rows = await cal.find_bookings(decrypt_value(agent.calcom_api_key_enc), email=email, tz=agent.calendar_timezone)
+    except cal.CalendarUnavailable as exc:
+        raise _calendar_http_error(exc) from exc
+    return {"appointments": rows}
+
+
+@router.post("/appointments", status_code=201)
+async def book_appointment(body: AppointmentIn, org: ApiOrgDep, db: DbDep):
+    """Book an open time (from /availability). The time is re-checked first; a duplicate for the same person and
+    time returns the existing appointment (duplicate: true)."""
+    from app.services import calendar as cal
+    from app.services import ghl_calendar as ghl
+    from app.services.secret_store import decrypt_value
+
+    agent = await _cal_agent(db, org, body.agent_id)
+    try:
+        if agent.calendar_provider == "ghl":
+            conn, cal_id, tz, user = await ghl.for_agent(db, agent)
+            return await ghl.book(conn, cal_id, body.start, name=body.name, phone=normalize_phone(body.phone) if body.phone else "",
+                                  email=body.email, tz=tz, user_id=user)
+        link = await cal.create_booking(body.start, body.email, body.name, agent.calcom_event_type_id,
+                                        decrypt_value(agent.calcom_api_key_enc), agent.calendar_timezone,
+                                        provider=agent.calendar_provider, phone=body.phone)
+        return {"receipt": link, "start": body.start, "duplicate": False}
+    except cal.CalendarUnavailable as exc:
+        raise _calendar_http_error(exc) from exc
+
+
+@router.patch("/appointments/{appointment_id}")
+async def change_appointment(appointment_id: str, body: AppointmentChange, org: ApiOrgDep, db: DbDep):
+    """Reschedule (start) or confirm / cancel (status) an appointment on the agent's calendar."""
+    from app.services import calendar as cal
+    from app.services import ghl_calendar as ghl
+    from app.services.secret_store import decrypt_value
+
+    agent = await _cal_agent(db, org, body.agent_id)
+    if not body.start and body.status not in ("confirmed", "cancelled"):
+        raise HTTPException(status_code=400, detail={"error": "invalid_payload", "message": "Send start, or status confirmed/cancelled."})
+    try:
+        if agent.calendar_provider == "ghl":
+            conn, cal_id, tz, _ = await ghl.for_agent(db, agent)
+            if body.start:
+                return await ghl.reschedule(conn, appointment_id, body.start, tz=tz)
+            await ghl.set_status(conn, appointment_id, body.status)
+            return {"id": appointment_id, "status": body.status}
+        key = decrypt_value(agent.calcom_api_key_enc)
+        if body.start:
+            return {"receipt": await cal.reschedule_booking(key, appointment_id, body.start), "start": body.start}
+        if body.status == "cancelled":
+            await cal.cancel_booking(key, appointment_id)
+            return {"id": appointment_id, "status": "cancelled"}
+        raise HTTPException(status_code=400, detail={"error": "unsupported", "message": "Cal.com bookings are confirmed when made."})
+    except cal.CalendarUnavailable as exc:
+        raise _calendar_http_error(exc) from exc

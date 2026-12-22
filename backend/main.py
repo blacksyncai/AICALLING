@@ -233,6 +233,8 @@ async def lifespan(app: FastAPI):
     after_start_task = asyncio.create_task(_after_start())
     from app.services.outbound_call import start_orphan_sweeper
     sweeper_task = start_orphan_sweeper() if settings.run_startup_jobs else asyncio.create_task(asyncio.sleep(0))
+    from app.services.call_triggers import start_sweeper as start_trigger_sweeper
+    trigger_task = start_trigger_sweeper() if settings.run_startup_jobs else asyncio.create_task(asyncio.sleep(0))
     from app.services.entitlements import start_expiry_sweeper
     expiry_task = start_expiry_sweeper() if settings.run_startup_jobs else asyncio.create_task(asyncio.sleep(0))
     from app.services.onboarding_emails import start_sweeper as start_followup_sweeper
@@ -256,6 +258,7 @@ async def lifespan(app: FastAPI):
     rec_task.cancel()
     followup_task.cancel()
     expiry_task.cancel()
+    trigger_task.cancel()
     sweeper_task.cancel()
     refresh_task.cancel()
     crm_task.cancel()

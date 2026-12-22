@@ -1,0 +1,294 @@
+"""GoHighLevel: calendar booking on live calls, call triggers and the public API, against a simulated GHL API."""
+
+import asyncio
+import datetime as dt
+import json
+import uuid
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+
+from app.services.crm.http import BaseHttp
+from tests.test_accounts import _login, _new_account
+
+TZ = ZoneInfo("America/New_York")
+
+
+class FakeGhl:
+    """Enough of services.leadconnectorhq.com: contacts, calendars, free slots and appointments."""
+
+    def __init__(self, location="loc1"):
+        self.location = location
+        self.contacts: dict[str, dict] = {}
+        self.appts: dict[str, dict] = {}
+        self.calls: list[tuple[str, str, dict]] = []
+        self.fail_booking: int | None = None
+        self.calendars = {"cal1": {"id": "cal1", "name": "Policy Review", "locationId": location, "slotDuration": 30,
+                                   "slotDurationUnit": "mins", "isActive": True},
+                          "calX": {"id": "calX", "name": "Other sub-account", "locationId": "someone-else",
+                                   "slotDuration": 30, "isActive": True}}
+
+    def open_starts(self, day: dt.date) -> list[str]:
+        taken = {a["startTime"] for a in self.appts.values() if a["appointmentStatus"] != "cancelled"}
+        out = []
+        for h in (10, 11, 14):
+            s = dt.datetime(day.year, day.month, day.day, h, tzinfo=TZ).isoformat()
+            if s not in taken:
+                out.append(s)
+        return out
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path, m = request.url.path, request.method
+        body = json.loads(request.content or b"{}") if request.content else {}
+        self.calls.append((m, path, body))
+        assert request.headers.get("Authorization") == "Bearer pit-secret"
+        if path == f"/locations/{self.location}":
+            return httpx.Response(200, json={"location": {"name": "Triumphant Test"}})
+        if path == "/contacts/upsert" and m == "POST":
+            found = next((c for c in self.contacts.values() if c["phone"] == body.get("phone")), None)
+            if not found:
+                found = {"id": f"ct{len(self.contacts) + 1}", **body}
+                self.contacts[found["id"]] = found
+            return httpx.Response(200, json={"contact": found})
+        if path == "/contacts/" and m == "GET":
+            q = request.url.params.get("query")
+            return httpx.Response(200, json={"contacts": [c for c in self.contacts.values() if q in (c.get("phone"), c.get("email"))]})
+        if path.startswith("/contacts/") and path.endswith("/appointments"):
+            cid = path.split("/")[2]
+            return httpx.Response(200, json={"events": [a for a in self.appts.values() if a["contactId"] == cid]})
+        if path == "/calendars/":
+            return httpx.Response(200, json={"calendars": list(self.calendars.values())})
+        if path.startswith("/calendars/") and path.endswith("/free-slots"):
+            start = dt.datetime.fromtimestamp(int(request.url.params["startDate"]) / 1000, TZ).date()
+            end = dt.datetime.fromtimestamp(int(request.url.params["endDate"]) / 1000, TZ).date()
+            out, d = {}, start
+            while d < end:
+                out[d.isoformat()] = {"slots": self.open_starts(d)}
+                d += dt.timedelta(days=1)
+            return httpx.Response(200, json=out)
+        if path.startswith("/calendars/events/appointments"):
+            parts = path.split("/")
+            if m == "POST":
+                if self.fail_booking:
+                    return httpx.Response(self.fail_booking, json={"message": "The slot you have selected is no longer available"})
+                if body["startTime"] not in self.open_starts(dt.datetime.fromisoformat(body["startTime"]).astimezone(TZ).date()):
+                    return httpx.Response(400, json={"message": "The slot you have selected is no longer available"})
+                a = {"id": f"ap{len(self.appts) + 1}", **body}
+                self.appts[a["id"]] = a
+                return httpx.Response(201, json=a)
+            a = self.appts.get(parts[-1])
+            if not a:
+                return httpx.Response(404, json={"message": "Not found"})
+            if m == "PUT":
+                a.update(body)
+            return httpx.Response(200, json={"appointment": a})
+        if path.startswith("/calendars/"):
+            c = self.calendars.get(path.split("/")[2])
+            return httpx.Response(200, json={"calendar": c}) if c else httpx.Response(404, json={"message": "nope"})
+        if path == "/users/":
+            return httpx.Response(200, json={"users": [{"id": "u1", "name": "Chris B"}]})
+        return httpx.Response(404, json={"message": f"unhandled {m} {path}"})
+
+
+@pytest.fixture
+def ghl(monkeypatch, client):
+    from app.services import calendar as cal
+    from app.services import ghl_calendar
+
+    from cryptography.fernet import Fernet
+
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "secrets_encryption_key", Fernet.generate_key().decode())
+    fake = FakeGhl()
+    factory = staticmethod(lambda: httpx.AsyncClient(transport=httpx.MockTransport(fake)))
+    monkeypatch.setattr(BaseHttp, "client_factory", factory)
+    monkeypatch.setattr(ghl_calendar._LiveHttp, "client_factory", factory)
+    ghl_calendar._INFO.clear()
+
+    async def through_api(agent_id, op, payload):  # the worker's hop to the API server
+        return client.post(f"/internal/ghl-calendar/{agent_id}/{op}", json=payload).json()
+
+    monkeypatch.setattr(cal, "_ghl_transport", through_api)
+    return fake
+
+
+def _setup(client, make_client, ghl, name="GHL Co"):
+    _, email = _new_account(client, name=name, credits=100)
+    c = _login(make_client, email)
+    r = c.post("/api/integrations/crm/highlevel/connect", json={"fields": {"api_key": "pit-secret", "location_id": "loc1"}})
+    assert r.status_code == 200, r.text
+    assert "pit-secret" not in r.text
+    agent = c.post("/api/agents/", json={"template": "blank"}).json()
+    r = c.patch(f"/api/agents/{agent['id']}", json={"calendar_provider": "ghl", "calcom_event_type_id": "cal1",
+                                                   "calendar_timezone": "America/New_York", "enable_booking": True})
+    assert r.status_code == 200, r.text
+    return c, agent
+
+
+def _tomorrow() -> str:
+    return (dt.datetime.now(TZ).date() + dt.timedelta(days=1)).isoformat()
+
+
+def test_live_call_books_confirms_moves_and_cancels_in_ghl(client, make_client, ghl):
+    from app.services import calendar as cal
+
+    c, agent = _setup(client, make_client, ghl)
+    key = cal.ghl_key(agent["id"])
+    run = asyncio.run
+    slots = run(cal.fetch_slots(_tomorrow(), "cal1", key, "America/New_York", provider="ghl", count=3))
+    assert len(slots) == 3 and "AM" in slots[0]["label"]
+
+    # Book: contact upserted in GHL, appointment created confirmed, 30 minutes long.
+    receipt = run(cal.create_booking(slots[0]["start"], "pat@example.com", "Pat Lee", "cal1", key, "America/New_York",
+                                     provider="ghl", phone="+14155550111"))
+    assert "appointment=ap1" in receipt
+    appt = ghl.appts["ap1"]
+    assert appt["appointmentStatus"] == "confirmed" and appt["calendarId"] == "cal1" and appt["locationId"] == "loc1"
+    assert dt.datetime.fromisoformat(appt["endTime"]) - dt.datetime.fromisoformat(appt["startTime"]) == dt.timedelta(minutes=30)
+
+    # The same booking again (a retried webhook, a double tool call) returns the same appointment.
+    again = run(cal.create_booking(slots[0]["start"], "pat@example.com", "Pat Lee", "cal1", key, "America/New_York",
+                                   provider="ghl", phone="+14155550111"))
+    assert again == receipt and len(ghl.appts) == 1
+
+    # A time that's no longer open is refused before anything is written.
+    with pytest.raises(cal.BookingRejected) as exc:
+        run(cal.create_booking(slots[0]["start"], "", "Sam", "cal1", key, "America/New_York", provider="ghl",
+                               phone="+14155550122"))
+    assert exc.value.slot_taken and len(ghl.appts) == 1
+
+    # Found by the caller's own number, confirmed, moved, then cancelled.
+    found = run(cal.find_bookings(key, phone="+14155550111", tz="America/New_York"))
+    assert [b["uid"] for b in found] == ["ap1"]
+    run(cal.confirm_booking(key, "ap1"))
+    moved = run(cal.reschedule_booking(key, "ap1", slots[1]["start"]))
+    assert "ap1" in moved and ghl.appts["ap1"]["startTime"] == slots[1]["start"]
+    run(cal.cancel_booking(key, "ap1"))
+    assert ghl.appts["ap1"]["appointmentStatus"] == "cancelled"
+    assert run(cal.find_bookings(key, phone="+14155550111", tz="America/New_York")) == []
+
+
+def test_ghl_error_without_answer_is_never_called_booked(client, make_client, ghl):
+    from app.services import calendar as cal
+
+    _, agent = _setup(client, make_client, ghl, name="GHL Down Co")
+    key = cal.ghl_key(agent["id"])
+    start = asyncio.run(cal.fetch_slots(_tomorrow(), "cal1", key, "America/New_York", provider="ghl"))[0]["start"]
+    ghl.fail_booking = 502
+    with pytest.raises(cal.CalendarUnavailable) as exc:
+        asyncio.run(cal.create_booking(start, "", "Pat", "cal1", key, "America/New_York", provider="ghl", phone="+14155550133"))
+    assert not isinstance(exc.value, cal.BookingRejected)  # unknown result: the agent must not say it's booked
+
+
+def test_agent_can_only_use_its_own_accounts_ghl(client, make_client, ghl):
+    from app.services import calendar as cal
+
+    c, agent = _setup(client, make_client, ghl, name="Owner Co")
+    # Another account with no GHL connection: its agent can't reach Owner Co's calendar.
+    _, email = _new_account(client, name="Other Co")
+    other = _login(make_client, email)
+    theirs = other.post("/api/agents/", json={"template": "blank"}).json()
+    other.patch(f"/api/agents/{theirs['id']}", json={"calendar_provider": "ghl", "calcom_event_type_id": "cal1"})
+    with pytest.raises(cal.CalendarUnavailable):
+        asyncio.run(cal.fetch_slots(_tomorrow(), "cal1", cal.ghl_key(theirs["id"]), None, provider="ghl"))
+    # A calendar id from a different GHL sub-account is refused too.
+    c.patch(f"/api/agents/{agent['id']}", json={"calcom_event_type_id": "calX"})
+    with pytest.raises(cal.CalendarUnavailable):
+        asyncio.run(cal.create_booking(_tomorrow() + "T10:00:00-05:00", "", "Pat", "calX", cal.ghl_key(agent["id"]),
+                                       None, provider="ghl", phone="+14155550144"))
+
+
+def _api(c, make_client):
+    key = c.post("/api/integrations/api-keys", json={"name": "GHL"}).json()["key"]
+    return make_client(), {"Authorization": f"Bearer {key}"}
+
+
+def test_triggers_dedupe_consent_dnd_location_and_paused_agents(client, make_client, ghl, monkeypatch):
+    from app.services import call_triggers, quiet_hours
+    from app.services.outbound_call import call_service
+
+    c, agent = _setup(client, make_client, ghl, name="Trigger Co")
+    api, h = _api(c, make_client)
+    dialed = []
+
+    async def fake_dispatch(lead, db, **kw):
+        dialed.append((lead.phone, (lead.custom_fields or {}).get("appointment_time")))
+
+        class Call:
+            id = uuid.uuid4()
+        return Call()
+
+    monkeypatch.setattr(call_service, "dispatch_call", fake_dispatch)
+    monkeypatch.setattr(quiet_hours, "ok_to_call", lambda phone, now: True)
+
+    # A GoHighLevel workflow webhook (its standard body + customData).
+    hook = {"contact_id": "ct9", "first_name": "Dana", "last_name": "Cruz", "phone": "+1 (415) 555-0177",
+            "email": "dana@example.com", "location": {"id": "loc1"},
+            "calendar": {"appointmentId": "apX", "startTime": "2026-12-30T10:00:00-05:00", "title": "Policy review"},
+            "customData": {"event": "appointment_confirmation", "agent_id": agent["id"], "policy_type": "Term life"}}
+    r = api.post("/api/v1/triggers", headers=h, json=hook)
+    assert r.status_code == 201, r.text
+    assert r.json()["status"] == "calling" and dialed == [("+14155550177", "2026-12-30T10:00:00-05:00")]
+    contact = c.get(f"/api/contacts/{r.json()['contact_id']}").json()
+    assert contact["custom_fields"]["policy_type"] == "Term life"
+    # The same webhook again is a duplicate: no second call.
+    again = api.post("/api/v1/triggers", headers=h, json=hook)
+    assert again.status_code == 200 and again.json()["duplicate"] is True and len(dialed) == 1
+
+    # Reactivation needs documented consent.
+    base = {"event": "reactivation", "agent_id": agent["id"], "phone": "+14155550188", "name": "Old Lead"}
+    r = api.post("/api/v1/triggers", headers=h, json=base)
+    assert r.status_code == 422 and r.json()["error"] == "consent_required"
+    r = api.post("/api/v1/triggers", headers=h, json={**base, "consent": {"granted": True, "source": "Web form 2024-03"}})
+    assert r.status_code == 201, r.text
+
+    # DND contacts, the wrong sub-account and unknown events are refused with clear codes.
+    r = api.post("/api/v1/triggers", headers=h, json={"event": "new_lead", "agent_id": agent["id"], "phone": "+14155550199", "dnd": True})
+    assert r.status_code == 422 and r.json()["error"] == "suppressed"
+    r = api.post("/api/v1/triggers", headers=h, json={**hook, "location": {"id": "loc-other"}, "contact_id": "ct10"})
+    assert r.status_code == 403 and r.json()["error"] == "wrong_location"
+    r = api.post("/api/v1/triggers", headers=h, json={"event": "launch_rockets", "phone": "+14155550100"})
+    assert r.status_code == 400 and r.json()["error"] == "invalid_event"
+    assert api.post("/api/v1/triggers", json=hook).status_code == 401
+
+    # A future callback waits, and is placed by the sweeper once due; a paused agent never calls.
+    later = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=2)).isoformat()
+    r = api.post("/api/v1/triggers", headers=h, json={"event": "callback_request", "agent_id": agent["id"],
+                                                      "phone": "+14155550166", "scheduled_for": later})
+    assert r.status_code == 202 and r.json()["status"] == "scheduled"
+    tid = r.json()["id"]
+    c.patch(f"/api/agents/{agent['id']}", json={"status": "paused"})
+    asyncio.run(call_triggers.run_due(dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)))
+    got = api.get(f"/api/v1/triggers/{tid}", headers=h).json()
+    assert got["status"] == "failed" and "paused" in got["error"] and len(dialed) == 2
+
+
+def test_trigger_outside_calling_hours_waits(client, make_client, ghl, monkeypatch):
+    from app.services import quiet_hours
+
+    c, agent = _setup(client, make_client, ghl, name="Night Co")
+    api, h = _api(c, make_client)
+    monkeypatch.setattr(quiet_hours, "ok_to_call", lambda phone, now: False)
+    r = api.post("/api/v1/triggers", headers=h, json={"event": "new_lead", "agent_id": agent["id"], "phone": "+14155550155"})
+    assert r.status_code == 202 and r.json()["status"] == "scheduled" and "calling hours" in r.json()["error"]
+    assert api.delete(f"/api/v1/triggers/{r.json()['id']}", headers=h).json()["status"] == "cancelled"
+
+
+def test_public_api_availability_and_appointments(client, make_client, ghl):
+    c, agent = _setup(client, make_client, ghl, name="API Cal Co")
+    api, h = _api(c, make_client)
+    slots = api.get(f"/api/v1/agents/{agent['id']}/availability?date={_tomorrow()}", headers=h).json()["slots"]
+    assert len(slots) == 3
+    r = api.post("/api/v1/appointments", headers=h, json={"agent_id": agent["id"], "start": slots[0]["start"],
+                                                          "name": "Lee Park", "phone": "+14155550101"})
+    assert r.status_code == 201, r.text
+    appt_id = r.json()["id"]
+    r = api.post("/api/v1/appointments", headers=h, json={"agent_id": agent["id"], "start": slots[0]["start"],
+                                                          "name": "Someone Else", "phone": "+14155550102"})
+    assert r.status_code == 409 and r.json()["detail"]["error"] == "slot_unavailable"
+    found = api.get(f"/api/v1/appointments?agent_id={agent['id']}&phone=%2B14155550101", headers=h).json()
+    assert [a["uid"] for a in found["appointments"]] == [appt_id]
+    r = api.patch(f"/api/v1/appointments/{appt_id}", headers=h, json={"agent_id": agent["id"], "status": "cancelled"})
+    assert r.status_code == 200 and ghl.appts[appt_id]["appointmentStatus"] == "cancelled"
