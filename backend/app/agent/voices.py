@@ -85,6 +85,7 @@ FEATURED_VOICES: list[dict] = [
      "description": "Upbeat and breezy.", "provider": "mistral", "language": "en"},
     {"id": "mistral:5940190b-f58a-4c3e-8264-a40d63fd6883", "name": "Paul 2.0 · Excited", "family": "Paul 2.0", "tone": "Excited", "gender": "masculine", "accent": "American",
      "description": "Bouncy and spirited.", "provider": "mistral", "language": "en"},
+    {"id": "a825d201-a75b-4b03-8edb-3bf4471008cf", "name": "Tyler", "gender": "masculine", "language": "en"},
     {"id": "a5136bf9-224c-4d76-b823-52bd5efcffcc", "name": "Jamison", "gender": "masculine",
      "description": "Easygoing and relaxed. Good for casual outreach and follow-ups."},
     {"id": "6c756032-11c3-4be8-a120-74f9673fb700", "name": "Lauren", "gender": "feminine",
