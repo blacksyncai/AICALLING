@@ -314,7 +314,7 @@ export default function AgentEditorPage({ params }: { params: Promise<{ id: stri
         <input
           value={draft.name}
           onChange={(e) => set("name", e.target.value)}
-          className="min-w-0 flex-1 rounded-md bg-transparent px-1 text-lg font-semibold focus:bg-zinc-50 focus:outline-none"
+          className="min-w-0 flex-1 basis-[calc(100%-3rem)] rounded-md bg-transparent px-1 text-lg font-semibold focus:bg-zinc-50 focus:outline-none sm:basis-auto"
           aria-label="Agent name"
         />
         {saved?.status === "active" ? (

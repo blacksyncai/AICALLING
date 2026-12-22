@@ -34,7 +34,8 @@ export default function CallDetailPage({ params }: { params: Promise<{ id: strin
       </div>
     );
 
-  const live = !call.ended_at;
+  // A call with a result is over even if its end time was never recorded (cut-off calls).
+  const live = !call.ended_at && !call.outcome;
   const extracted = Object.entries(call.extracted_data ?? {}).filter(([k]) => !k.startsWith("_"));
   const successful = (call.extracted_data ?? {})["_successful"];
 
