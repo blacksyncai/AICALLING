@@ -20,7 +20,7 @@ import { del, fetcher, patch, post, put } from "@/lib/api";
 import { canManage, useSession } from "@/lib/session";
 import { cn, humanize, timeAgo } from "@/lib/utils";
 
-type Section = "push" | "pipeline" | "import" | "auto" | "triggers" | "variables" | "activity";
+type Section = "setup" | "push" | "pipeline" | "import" | "auto" | "triggers" | "variables" | "activity";
 interface Overview {
   providers: Provider[];
   connections: Connection[];
@@ -131,7 +131,8 @@ export default function IntegrationSetupPage({ params }: { params: Promise<{ key
 
   useEffect(() => {
     const h = window.location.hash.replace("#", "") as Section;
-    if (["push", "pipeline", "import", "auto", "triggers", "variables", "activity"].includes(h)) setSection(h);
+    if (["setup", "push", "pipeline", "import", "auto", "triggers", "variables", "activity"].includes(h)) setSection(h);
+    else if (key === "highlevel") setSection("setup");
     // Back from a "Connect with …" sign-in page.
     const q = new URLSearchParams(window.location.search);
     if (q.get("connected")) setMsg({ tone: "green", text: "Connected." });
@@ -166,6 +167,7 @@ export default function IntegrationSetupPage({ params }: { params: Promise<{ key
 
   const isCrm = p.category === "crm";
   const sections: { id: Section; label: string; icon: React.ReactNode }[] = [
+    ...(key === "highlevel" ? [{ id: "setup" as Section, label: "Setup", icon: <Zap className="h-4 w-4" /> }] : []),
     { id: "push", label: p.can_log_calls === false ? "Connection" : p.category === "notify" ? "Posting calls" : "Push calls", icon: <ArrowUpFromLine className="h-4 w-4" /> },
     ...(p.pipeline_noun || p.can_install ? [{ id: "pipeline" as Section, label: "Pipeline", icon: <GitBranch className="h-4 w-4" /> }] : []),
     ...(p.can_import ? [{ id: "import" as Section, label: "Import", icon: <ArrowDownToLine className="h-4 w-4" /> }] : []),
@@ -301,7 +303,8 @@ export default function IntegrationSetupPage({ params }: { params: Promise<{ key
 
       {section === "push" && (p.can_log_calls === false ? (
         <Notice tone="amber">{p.description} This connection does not send call notes or opt-out updates back to {p.name}.</Notice>
-      ) : <div className="space-y-5">{key === "blacksync_cloud" && <BlackSyncDeliveryStatus />}<PushCalls p={p} c={c} isCrm={isCrm} onSaved={refresh} />{key === "highlevel" && <GhlSettingsPanel agents={agents ?? []} />}</div>)}
+      ) : <div className="space-y-5">{key === "blacksync_cloud" && <BlackSyncDeliveryStatus />}<PushCalls p={p} c={c} isCrm={isCrm} onSaved={refresh} /></div>)}
+      {section === "setup" && key === "highlevel" && <GhlSettingsPanel p={p} c={c} onSaved={refresh} />}
       {section === "pipeline" && (
         <div className="space-y-5">
           {p.pipeline_noun && <PipelineSync p={p} c={c} onSaved={refresh} />}

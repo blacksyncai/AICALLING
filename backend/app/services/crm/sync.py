@@ -921,7 +921,8 @@ async def poll_once() -> None:
     async with AsyncSessionLocal() as db:
         conns = (await db.execute(select(CrmConnection))).scalars().all()
         ids = [c.id for c in conns if any((c.settings or {}).get(k) for k in
-                                          ("speed_to_lead_agent_id", "installs", "activity_agent_id", "auto_imports"))]
+                                          ("speed_to_lead_agent_id", "installs", "activity_agent_id", "auto_imports"))
+               or (c.provider == "highlevel" and ((c.settings or {}).get("ghl") or {}).get("stage_rules"))]
     for cid in ids:
         async with AsyncSessionLocal() as db:
             conn = await db.get(CrmConnection, cid)
@@ -931,6 +932,10 @@ async def poll_once() -> None:
                     await check_activity(db, conn)
                     await process_queue(db, conn)
                     await run_due_rules(db, conn)
+                    if conn.provider == "highlevel":
+                        from app.services.crm import ghl_stage_rules
+
+                        await ghl_stage_rules.run(db, conn)
                     await db.commit()
                     wake_campaigns()
                 except Exception as exc:

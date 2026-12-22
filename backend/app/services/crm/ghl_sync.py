@@ -122,7 +122,9 @@ async def after_log(db, conn, http, contact_id: str, call, data: dict) -> list[s
         values = {**(call.extracted or {}), "summary": call.summary, "outcome": call.outcome_label,
                   "duration_seconds": call.duration_seconds, "next_action": (call.response_analysis or {}).get("next_action"),
                   "appointment_time": call.meeting_time, "transfer_status": transfer}
-        fields = [{"key": ghl_key, "field_value": values[k] if not isinstance(values[k], (dict, list)) else str(values[k])}
+        # A mapping holds the GHL custom field's id (picked from the list) or its key ("contact.x", typed by hand).
+        fields = [{("key" if "." in ghl_key else "id"): ghl_key,
+                   "field_value": values[k] if not isinstance(values[k], (dict, list)) else str(values[k])}
                   for k, ghl_key in field_map.items() if values.get(k) not in (None, "", [], {})]
         if fields:
             try:

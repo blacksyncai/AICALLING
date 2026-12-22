@@ -28,6 +28,7 @@ class FakeGhl:
         self.events: list[dict] = []
         self.tasks: list[dict] = []
         self.writes: list[tuple[str, str, dict]] = []
+        self.opps: list[dict] = []
         self.calendars = {"cal1": {"id": "cal1", "name": "Policy Review", "locationId": location, "slotDuration": 30,
                                    "slotDurationUnit": "mins", "isActive": True},
                           "calX": {"id": "calX", "name": "Other sub-account", "locationId": "someone-else",
@@ -102,6 +103,20 @@ class FakeGhl:
         if path.startswith("/calendars/"):
             c = self.calendars.get(path.split("/")[2])
             return httpx.Response(200, json={"calendar": c}) if c else httpx.Response(404, json={"message": "nope"})
+        if path == f"/locations/{self.location}/customFields":
+            return httpx.Response(200, json={"customFields": [
+                {"id": "cf1", "name": "Coverage interest", "fieldKey": "contact.coverage_interest", "dataType": "TEXT", "model": "contact"},
+                {"id": "cf2", "name": "AI call summary", "fieldKey": "contact.ai_call_summary", "dataType": "LARGE_TEXT", "model": "contact"},
+                {"id": "cfo", "name": "Deal field", "fieldKey": "opportunity.x", "model": "opportunity"}]})
+        if path == f"/locations/{self.location}/tags":
+            return httpx.Response(200, json={"tags": [{"id": "t1", "name": "hot lead"}, {"id": "t2", "name": "Consent - Voice"}]})
+        if path == "/opportunities/pipelines":
+            return httpx.Response(200, json={"pipelines": [{"id": "p1", "name": "Life Sales", "stages": [
+                {"id": "s1", "name": "New Lead", "position": 0}, {"id": "s2", "name": "Appointment No-Show", "position": 1},
+                {"id": "s3", "name": "Closed", "position": 2}]}]})
+        if path == "/opportunities/search":
+            stage = request.url.params.get("pipeline_stage_id")
+            return httpx.Response(200, json={"opportunities": [o for o in self.opps if o["pipelineStageId"] == stage]})
         if path == "/users/":
             return httpx.Response(200, json={"users": [{"id": "u1", "name": "Chris B"}]})
         return httpx.Response(404, json={"message": f"unhandled {m} {path}"})
@@ -462,3 +477,80 @@ def test_admin_can_switch_off_api_access_and_grant_complimentary_entitlements(cl
     client.delete(f"/api/admin/billing/orgs/{org['id']}/overrides/{off['id']}")
     assert api.get("/api/v1/me", headers=h).status_code == 200
     assert client.get(f"/api/admin/billing/orgs/{org['id']}").status_code == 200
+
+
+def test_native_setup_pick_calendar_pipeline_stage_fields_and_stage_calls(client, make_client, ghl, monkeypatch):
+    from app.services import quiet_hours
+    from app.services.crm import sync
+    from app.services.outbound_call import call_service
+
+    c, agent = _setup(client, make_client, ghl, name="Native Co")
+    other = c.post("/api/agents/", json={"template": "blank"}).json()
+    # Everything to pick from, read from the connected sub-account.
+    o = c.get("/api/integrations/crm/highlevel/ghl").json()
+    assert [x["id"] for x in o["calendars"]] == ["cal1", "calX"]
+    assert [f["id"] for f in o["custom_fields"]] == ["cf1", "cf2"] and "hot lead" in o["tags"]
+    assert o["pipelines"][0]["name"] == "Life Sales" and len(o["pipelines"][0]["stages"]) == 3
+    assert {a["id"] for a in o["agents"]} >= {agent["id"], other["id"]} and "summary" in o["result_fields"]
+
+    # One click: both agents book into the calendar; a foreign sub-account's calendar is refused.
+    assert c.post("/api/integrations/crm/highlevel/ghl/calendar", json={"calendar_id": "calX", "agent_ids": [agent["id"]]}).status_code == 400
+    r = c.post("/api/integrations/crm/highlevel/ghl/calendar",
+               json={"calendar_id": "cal1", "agent_ids": [other["id"]], "timezone": "America/Detroit"})
+    assert r.status_code == 200, r.text
+    got = {a["id"]: a for a in c.get("/api/integrations/crm/highlevel/ghl").json()["agents"]}
+    assert got[other["id"]]["ghl_calendar_id"] == "cal1" and got[agent["id"]]["ghl_calendar_id"] is None
+    assert c.get(f"/api/agents/{other['id']}").json()["calendar_timezone"] == "America/Detroit"
+
+    # Field map by picked custom field id is written as {id: ...}.
+    c.put("/api/integrations/crm/highlevel/ghl", json={"field_map": {"summary": "cf2"}})
+
+    # Stage rule: only deals that move into the stage after it's turned on get called, once.
+    client.post(f"/api/admin/billing/orgs/{_org_id(c)}/overrides",
+                json={"key": "workflows", "value": True, "reason": "test", "expires_at": None})
+    r = c.post("/api/integrations/crm/highlevel/ghl/stage-rules",
+               json={"pipeline_id": "p1", "stage_id": "s2", "agent_id": agent["id"], "event": "no_show"})
+    assert r.status_code == 201, r.text
+    assert c.post("/api/integrations/crm/highlevel/ghl/stage-rules",
+                  json={"pipeline_id": "p1", "stage_id": "s2", "agent_id": agent["id"], "event": "reactivation"}).status_code == 400
+    rule = r.json()["rule"]
+    assert rule["stage_name"] == "Appointment No-Show"
+    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=3)).isoformat()
+    new = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5)).isoformat()
+    ghl.opps = [
+        {"id": "o1", "name": "Old deal", "pipelineStageId": "s2", "lastStageChangeAt": old,
+         "contact": {"id": "ct50", "name": "Already There", "phone": "+14155550100"}},
+        {"id": "o2", "name": "New no-show", "pipelineStageId": "s2", "lastStageChangeAt": new, "contactId": "ct51",
+         "contact": {"id": "ct51", "name": "Pat Lee", "phone": "+14155550101"}},
+        {"id": "o3", "name": "No phone", "pipelineStageId": "s2", "lastStageChangeAt": new, "contact": {"id": "ct52"}},
+    ]
+    dialed = []
+
+    async def fake_dispatch(lead, db, **kw):
+        dialed.append((lead.phone, (lead.custom_fields or {}).get("variables", {}).get("stage")))
+
+        class Call:
+            id = uuid.uuid4()
+        return Call()
+
+    monkeypatch.setattr(call_service, "dispatch_call", fake_dispatch)
+    monkeypatch.setattr(quiet_hours, "ok_to_call", lambda phone, now: True)
+    asyncio.run(sync.poll_once())
+    asyncio.run(sync.poll_once())
+    assert [d[0] for d in dialed] == ["+14155550101"]
+    rules = c.get("/api/integrations/crm/highlevel/ghl").json()["stage_rules"]
+    assert rules[0]["called"] == 1
+    # Off, then on again: deals that moved while it was off aren't called.
+    c.patch(f"/api/integrations/crm/highlevel/ghl/stage-rules/{rule['id']}", json={"enabled": False})
+    ghl.opps.append({"id": "o4", "pipelineStageId": "s2", "lastStageChangeAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+                     "contact": {"id": "ct53", "phone": "+14155550102"}})
+    asyncio.run(sync.poll_once())
+    c.patch(f"/api/integrations/crm/highlevel/ghl/stage-rules/{rule['id']}", json={"enabled": True})
+    asyncio.run(sync.poll_once())
+    assert len(dialed) == 1
+    assert c.delete(f"/api/integrations/crm/highlevel/ghl/stage-rules/{rule['id']}").json()["stage_rules"] == []
+
+
+def _org_id(c):
+    me = c.get("/api/auth/me").json()
+    return me["org"]["id"]

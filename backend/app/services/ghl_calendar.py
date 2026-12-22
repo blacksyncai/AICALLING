@@ -136,6 +136,27 @@ async def list_users(conn: CrmConnection) -> list[dict]:
              or u.get("email") or "User"} for u in res.get("users") or [] if isinstance(u, dict) and u.get("id")]
 
 
+async def list_custom_fields(conn: CrmConnection) -> list[dict]:
+    """The sub-account's contact custom fields, for mapping call results into them."""
+    try:
+        res = await http(conn, CONTACT_VERSION).request("GET", f"/locations/{location_id(conn)}/customFields",
+                                                        params={"model": "contact"})
+    except CrmError:
+        return []
+    return [{"id": str(f["id"]), "name": f.get("name") or f.get("fieldKey") or f["id"], "key": f.get("fieldKey") or "",
+             "type": f.get("dataType") or ""}
+            for f in res.get("customFields") or [] if isinstance(f, dict) and f.get("id")
+            and (f.get("model") in (None, "contact"))]
+
+
+async def list_tags(conn: CrmConnection) -> list[str]:
+    try:
+        res = await http(conn, CONTACT_VERSION).request("GET", f"/locations/{location_id(conn)}/tags")
+    except CrmError:
+        return []
+    return sorted({t["name"] for t in res.get("tags") or [] if isinstance(t, dict) and t.get("name")}, key=str.lower)
+
+
 async def calendar_info(conn: CrmConnection, calendar_id: str) -> dict:
     hit = _INFO.get(calendar_id)
     if hit and time.monotonic() - hit[0] < 300:

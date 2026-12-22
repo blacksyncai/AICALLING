@@ -798,15 +798,158 @@ async def ghl_overview(ctx: ManagerDep, db: DbDep):
     from app.services.calendar import CalendarUnavailable
     from app.services.call_triggers import EVENTS
 
+    from sqlalchemy import select as _select
+
+    from app.models.agent import Agent
+
     conn = await _require_conn(db, ctx.org.id, "highlevel")
-    out: dict = {"settings": ghl.settings_of(conn), "events": list(EVENTS), "location_id": (conn.config or {}).get("location_id"),
-                 "trigger_url": "/api/v1/triggers", "calendars": [], "users": [], "problem": None}
+    settings = ghl.settings_of(conn)
+    out: dict = {"settings": settings, "events": list(EVENTS), "location_id": (conn.config or {}).get("location_id"),
+                 "trigger_url": "/api/v1/triggers", "calendars": [], "users": [], "custom_fields": [], "tags": [],
+                 "pipelines": [], "stage_rules": settings.get("stage_rules") or [], "problem": None}
+    agents = (await db.execute(_select(Agent).where(Agent.org_id == ctx.org.id).order_by(Agent.created_at))).scalars().all()
+    out["agents"] = [{"id": str(a.id), "name": a.name, "status": a.status,
+                      "ghl_calendar_id": a.calcom_event_type_id if a.calendar_provider == "ghl" and a.enable_booking else None,
+                      "calendar": (a.calendar_provider or "calcom") if a.enable_booking else None} for a in agents]
+    keys = {"summary", "outcome", "duration_seconds", "next_action", "appointment_time", "transfer_status"}
+    for a in agents:
+        for f in a.extraction_fields or []:
+            k = f.get("key") or f.get("name") if isinstance(f, dict) else f
+            if k:
+                keys.add(str(k))
+    out["result_fields"] = sorted(keys)
     try:
         out["calendars"] = await ghl.list_calendars(conn)
         out["users"] = await ghl.list_users(conn)
+        out["custom_fields"] = await ghl.list_custom_fields(conn)
+        out["tags"] = await ghl.list_tags(conn)
+        _, http = sync.http_for(conn)
+        out["pipelines"] = await _provider("highlevel").pipelines(http, conn.config or {})
     except CalendarUnavailable as exc:
         out["problem"] = str(exc)
+    except CrmError as exc:
+        out["problem"] = f"Couldn't read GoHighLevel pipelines: {exc}"
     return out
+
+
+class GhlCalendarApply(BaseModel):
+    calendar_id: str = Field(min_length=1, max_length=100)
+    agent_ids: list[str] = Field(default_factory=list, max_length=200)
+    timezone: str | None = None
+
+
+@router.post("/highlevel/ghl/calendar")
+async def ghl_apply_calendar(body: GhlCalendarApply, ctx: ManagerDep, db: DbDep):
+    """Book into this GoHighLevel calendar from the chosen agents (turns booking on for them). Agents that were on
+    this calendar but are no longer chosen stop booking into it."""
+    from sqlalchemy import select as _select
+
+    from app.models.agent import Agent
+    from app.services import ghl_calendar as ghl
+    from app.services.calendar import CalendarUnavailable, valid_timezone
+
+    conn = await _require_conn(db, ctx.org.id, "highlevel")
+    if body.timezone and not valid_timezone(body.timezone):
+        raise HTTPException(status_code=400, detail="Unknown time zone.")
+    try:
+        info = await ghl.calendar_info(conn, body.calendar_id)
+    except CalendarUnavailable as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    chosen = set(body.agent_ids)
+    agents = (await db.execute(_select(Agent).where(Agent.org_id == ctx.org.id))).scalars().all()
+    if chosen - {str(a.id) for a in agents}:
+        raise HTTPException(status_code=400, detail="An agent isn't in this account.")
+    tz = body.timezone or ghl.settings_of(conn).get("timezone") or ctx.org.timezone
+    for a in agents:
+        if str(a.id) in chosen:
+            a.enable_booking, a.calendar_provider, a.calcom_event_type_id = True, "ghl", body.calendar_id
+            if tz:
+                a.calendar_timezone = tz
+        elif a.calendar_provider == "ghl" and a.calcom_event_type_id == body.calendar_id:
+            a.enable_booking = False
+    await db.commit()
+    return {"calendar": info, "agents": sorted(chosen)}
+
+
+class GhlStageRuleIn(BaseModel):
+    pipeline_id: str = Field(min_length=1, max_length=100)
+    stage_id: str = Field(min_length=1, max_length=100)
+    agent_id: str
+    event: str = "stage_changed"
+
+
+async def _save_stage_rules(db, conn, new_rules: list[dict]) -> list[dict]:
+    conn.settings = {**(conn.settings or {}), "ghl": {**((conn.settings or {}).get("ghl") or {}), "stage_rules": new_rules}}
+    await db.commit()
+    return new_rules
+
+
+@router.post("/highlevel/ghl/stage-rules", status_code=201)
+async def ghl_add_stage_rule(body: GhlStageRuleIn, ctx: ManagerDep, db: DbDep):
+    """Call deals that move into a pipeline stage from now on (deals already there are not called)."""
+    from app.models.agent import Agent
+    from app.services.call_triggers import EVENTS
+    from app.services.crm import ghl_stage_rules
+
+    conn = await _require_conn(db, ctx.org.id, "highlevel")
+    if body.event not in EVENTS or body.event == "reactivation":
+        raise HTTPException(status_code=400, detail="Pick a call type other than reactivation (that one needs per-contact consent).")
+    try:
+        agent = await db.get(Agent, uuid.UUID(body.agent_id))
+    except ValueError:
+        agent = None
+    if not agent or agent.org_id != ctx.org.id:
+        raise HTTPException(status_code=400, detail="No such agent in this account.")
+    await entitlements.require(db, ctx.org, "workflows", "Stage-triggered calls are included from the Growth plan.")
+    try:
+        _, http = sync.http_for(conn)
+        pipes = await _provider("highlevel").pipelines(http, conn.config or {})
+    except CrmError as exc:
+        raise HTTPException(status_code=400, detail=f"Couldn't read GoHighLevel pipelines: {exc}") from exc
+    pipe = next((pl for pl in pipes if pl["id"] == body.pipeline_id), None)
+    if not pipe:
+        raise HTTPException(status_code=404, detail="That pipeline wasn't found.")
+    try:
+        rule = ghl_stage_rules.new_rule(pipe, body.stage_id, str(agent.id), body.event)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    existing = ghl_stage_rules.rules(conn)
+    if any(r["stage_id"] == body.stage_id and r["agent_id"] == str(agent.id) for r in existing):
+        raise HTTPException(status_code=409, detail="That stage already calls with this agent.")
+    rule["agent_name"] = agent.name
+    return {"stage_rules": await _save_stage_rules(db, conn, [*existing, rule]), "rule": rule}
+
+
+class GhlStageRulePatch(BaseModel):
+    enabled: bool
+
+
+@router.patch("/highlevel/ghl/stage-rules/{rule_id}")
+async def ghl_toggle_stage_rule(rule_id: str, body: GhlStageRulePatch, ctx: ManagerDep, db: DbDep):
+    import datetime as _dt
+
+    from app.services.crm import ghl_stage_rules
+
+    conn = await _require_conn(db, ctx.org.id, "highlevel")
+    out, found = [], False
+    for r in ghl_stage_rules.rules(conn):
+        if r["id"] == rule_id:
+            found = True
+            r = {**r, "enabled": body.enabled}
+            if body.enabled:  # turning back on never calls the deals that moved while it was off
+                r["since"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        out.append(r)
+    if not found:
+        raise HTTPException(status_code=404, detail="Rule not found.")
+    return {"stage_rules": await _save_stage_rules(db, conn, out)}
+
+
+@router.delete("/highlevel/ghl/stage-rules/{rule_id}")
+async def ghl_delete_stage_rule(rule_id: str, ctx: ManagerDep, db: DbDep):
+    from app.services.crm import ghl_stage_rules
+
+    conn = await _require_conn(db, ctx.org.id, "highlevel")
+    return {"stage_rules": await _save_stage_rules(db, conn, [r for r in ghl_stage_rules.rules(conn) if r["id"] != rule_id])}
 
 
 @router.put("/highlevel/ghl")
