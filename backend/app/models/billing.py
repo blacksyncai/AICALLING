@@ -167,6 +167,10 @@ class LookupBalanceTransaction(Base):
     purchase_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("billing_purchases.id", ondelete="SET NULL"), nullable=True)
     lookup_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     batch_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # Find B2B charges: what the data cost us (micro-dollars, admin-only) and the contact it paid for.
+    provider_cost_micro: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    contact_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    prospect_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, index=True)
 

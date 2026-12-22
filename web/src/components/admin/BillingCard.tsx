@@ -17,6 +17,7 @@ interface OrgBilling {
   auto_recharge: { enabled: boolean; threshold: number; pack_key: string; last_error: string | null; month_to_date_cents: number } | null;
   audit: { target: string; previous: string; adjustment: string; new: string; reason: string; at: string | null }[];
   stripe_customer: string | null;
+  wallet_ledger?: { id: string; amount_cents: number; balance_after_cents: number; kind: string; note: string; created_at: string | null; contact_id: string | null; provider_cost_cents: number | null }[];
 }
 
 const TARGET: Record<string, string> = {
@@ -106,6 +107,27 @@ export function BillingCard({ orgId }: { orgId: string }) {
                     </span>
                     <Badge tone={p.status === "paid" ? "green" : p.status === "failed" || p.status === "disputed" ? "red" : "gray"}>{p.status}</Badge>
                     <span className="w-16 text-right tabular-nums">{usd(p.amount_cents)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {!!data.wallet_ledger?.length && (
+            <div>
+              <div className="mb-2 text-xs font-medium text-zinc-700">Wallet transactions (our cost is admin-only)</div>
+              <ul className="max-h-80 divide-y divide-zinc-100 overflow-y-auto rounded-lg border border-zinc-200">
+                {data.wallet_ledger.map((t) => (
+                  <li key={t.id} className="flex items-center gap-2 px-3 py-2 text-xs">
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-zinc-800">{t.note || t.kind}</span>
+                      <span className="text-zinc-400">{fmtDateTime(t.created_at)}</span>
+                    </span>
+                    {t.provider_cost_cents != null && (
+                      <span className="w-20 text-right tabular-nums text-zinc-500" title="What the data cost us">cost {usd(Math.round(t.provider_cost_cents * 100) / 100)}</span>
+                    )}
+                    <span className={`w-16 text-right tabular-nums ${t.amount_cents > 0 ? "text-emerald-700" : "text-zinc-800"}`}>{t.amount_cents > 0 ? "+" : ""}{usd(t.amount_cents)}</span>
+                    <span className="w-16 text-right tabular-nums text-zinc-400">{usd(t.balance_after_cents)}</span>
                   </li>
                 ))}
               </ul>

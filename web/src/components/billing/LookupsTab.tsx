@@ -1,13 +1,13 @@
 "use client";
 
-import { Gift, UserSearch } from "lucide-react";
+import { Gift, Wallet } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import useSWR, { mutate } from "swr";
 import { useToast } from "@/components/toast";
-import { Notice, Spinner } from "@/components/ui";
+import { Button, Input, Notice, Spinner } from "@/components/ui";
 import { Card, CardHeader, emptyCls, listCls, rowCls } from "./surface";
-import { PillBadge, PricingButton, PricingCard, PricingHeading } from "@/components/ui/pricing";
 import { fetcher, post } from "@/lib/api";
 import { type CheckoutResult, startCheckout } from "@/lib/helcim";
 import { CountryPopup } from "./CountryPopup";
@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
 import { type Catalog, type LookupStatus, fmtDateTime, usd } from "./types";
 
 interface LookupsData extends LookupStatus {
-  ledger: { id: string; amount_cents: number; balance_after_cents: number; kind: string; note: string; created_at: string | null }[];
+  ledger: { id: string; amount_cents: number; balance_after_cents: number; kind: string; note: string; created_at: string | null; contact_id?: string | null }[];
 }
 
 export function LookupsTab({ canManage }: { canManage: boolean }) {
@@ -27,6 +27,19 @@ export function LookupsTab({ canManage }: { canManage: boolean }) {
   const { data: countryData } = useSWR<{ country: string }>("/api/billing/country", fetcher);
   const [askCountry, setAskCountry] = useState<string | null>(null);
   const inApp = useInAppPay(() => { mutate("/api/billing/lookups"); }, (r) => void add(r.key, "US", true));
+  const [custom, setCustom] = useState("");
+  const params = useSearchParams();
+  const asked = useRef(false);
+  const customRef = useRef<HTMLInputElement>(null);
+  // Sparky's low-balance card links here with ?topup=<cents> or ?topup=custom.
+  useEffect(() => {
+    const want = params.get("topup");
+    if (!want || asked.current || !cat || !countryData) return;
+    asked.current = true;
+    if (want === "custom") customRef.current?.focus();
+    else if (/^\d+$/.test(want)) void add(`wallet_${want}`);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params, cat, countryData]);
 
   if (!data || !cat)
     return (
@@ -36,9 +49,9 @@ export function LookupsTab({ canManage }: { canManage: boolean }) {
     );
 
   async function add(key: string, countryOverride?: string, hosted = false) {
-    const f = cat?.lookup_funds.find((x) => x.key === key);
-    if (!hosted && f && countryData?.country === "US" && inApp.start({
-      kind: "lookup_funds", key, amountCents: f.amount_cents, label: `${usd(f.amount_cents, 0)} lead lookup balance`,
+    const cents = Number(key.replace("wallet_", ""));
+    if (!hosted && cents > 0 && countryData?.country === "US" && inApp.start({
+      kind: "lookup_funds", key, amountCents: cents, label: `${usd(cents)} wallet top-up`,
     })) return;
     if (!countryOverride) {
       setAskCountry(key);
@@ -60,21 +73,28 @@ export function LookupsTab({ canManage }: { canManage: boolean }) {
   }
 
   const price = data.price_cents;
+  const range = cat.wallet_custom ?? { min_cents: 500, max_cents: 100000 };
+  const available = cat.lookup_funds.some((f) => f.available);
+  function addCustom() {
+    const cents = Math.round(Number(custom) * 100);
+    if (!(cents >= range.min_cents && cents <= range.max_cents))
+      return toast(`Enter between ${usd(range.min_cents, 0)} and ${usd(range.max_cents, 0)}.`, "error");
+    void add(`wallet_${cents}`);
+  }
   return (
     <div className="flex flex-col gap-6">
       {inApp.modal}
       <div className="grid gap-4 md:grid-cols-3">
         <Card className="rounded-2xl p-6 md:col-span-2">
           <div className="flex items-center gap-2 text-xs font-medium text-zinc-500">
-            <UserSearch className="h-4 w-4" /> Lead lookup balance
+            <Wallet className="h-4 w-4" /> Wallet
           </div>
           <div className="mt-2 font-display text-3xl font-semibold tabular-nums">{data.unlimited ? "Unlimited" : usd(data.balance_cents)}</div>
           <p className="mt-1 text-sm text-zinc-600">
-            {price == null
-              ? "Paid lookups aren't available yet — you can use your free daily lookups."
-              : `${usd(price)} per lookup, ${data.policy === "match" ? "charged only when an owner is found" : "charged for every completed lookup"}. You always confirm the price before a paid lookup runs.`}
+            Find B2B: from $0.17 per contact found with a verified email or phone. Nothing is charged when no one is found.
+            {price != null && ` Property owners: ${usd(price)} per lookup, ${data.policy === "match" ? "only when an owner is found" : "per completed lookup"}.`}
           </p>
-          <p className="mt-2 text-xs text-zinc-500">This balance can only be used for lead data. It&apos;s separate from calling credits and isn&apos;t refundable as cash.</p>
+          <p className="mt-2 text-xs text-zinc-500">Dollars, not credits: the balance never expires. It pays for lead data only and is separate from calling credits.</p>
           {data.prepaid_credits > 0 && <p className="mt-2 text-xs text-zinc-600">You also have {data.prepaid_credits.toLocaleString()} prepaid lookups — they&apos;re used before your balance.</p>}
         </Card>
         <Card className="rounded-2xl p-6">
@@ -92,52 +112,29 @@ export function LookupsTab({ canManage }: { canManage: boolean }) {
         </Card>
       </div>
 
-      <div>
-        <PricingHeading
-          title="Lead lookups"
-          description="Find owner phone numbers for property addresses. Bigger packs cost less per record, and you're never charged for a lookup that finds no one."
-        />
-        <div className="grid gap-4 sm:grid-cols-3">
-          {cat.lookup_funds.map((f, i) => {
-            const records = f.records ?? (price ? Math.floor(f.amount_cents / price) : null);
-            const featured = i === 1;
-            return (
-              <PricingCard
-                key={f.key}
-                index={i}
-                name={["Starter", "Standard", "Bulk"][i] ?? "Top-up"}
-                description={
-                  records != null
-                    ? `${records.toLocaleString()} records${f.per_record_cents ? ` · ${f.per_record_cents}¢ per record` : ""}`
-                    : "Added to your lookup balance"
-                }
-                cents={f.amount_cents}
-                features={[
-                  "Single addresses: owner numbers in seconds, saved to Contacts in one click",
-                  "Bulk: drop in a CSV of addresses, get phone numbers back",
-                  "Do Not Call flags on every number",
-                  "No charge when no owner is found",
-                ]}
-                highlighted={featured}
-                badge={featured ? <PillBadge>Popular</PillBadge> : null}
-                footer={
-                  <PricingButton tone={featured ? "brand" : "dark"} loading={busy === f.key} disabled={!canManage || !f.available || !!busy} onClick={() => void add(f.key)}>
-                    Add {usd(f.amount_cents, 0)}
-                  </PricingButton>
-                }
-              />
-            );
-          })}
-        </div>
-        {!cat.lookup_funds.some((f) => f.available) && (
-          <div className="mt-3 ">
-            <Notice>Adding funds online isn&apos;t available yet. Contact us to top up your lookup balance.</Notice>
+      <Card className="rounded-2xl p-6">
+        <div className="text-sm font-semibold text-zinc-900">Add funds</div>
+        <div className="mt-3 flex flex-wrap items-end gap-2">
+          {cat.lookup_funds.map((f) => (
+            <Button key={f.key} loading={busy === f.key} disabled={!canManage || !f.available || !!busy} onClick={() => void add(f.key)}>
+              Add {usd(f.amount_cents, 0)}
+            </Button>
+          ))}
+          <div className="flex items-end gap-2">
+            <div className="relative">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-zinc-400">$</span>
+              <Input ref={customRef} inputMode="decimal" value={custom} onChange={(e) => setCustom(e.target.value.replace(/[^0-9.]/g, ""))}
+                     onKeyDown={(e) => e.key === "Enter" && addCustom()} placeholder="Other" className="w-28 pl-6" aria-label="Custom amount in dollars" />
+            </div>
+            <Button variant="secondary" disabled={!canManage || !available || !!busy || !custom} onClick={addCustom}>Add</Button>
           </div>
-        )}
-      </div>
+        </div>
+        <p className="mt-2 text-xs text-zinc-500">{usd(range.min_cents, 0)}–{usd(range.max_cents, 0)}. Added the moment the payment clears.</p>
+        {!available && <div className="mt-3"><Notice>Adding funds online isn&apos;t available yet. Contact us to top up.</Notice></div>}
+      </Card>
 
       <Card>
-        <CardHeader title="Lookup balance history" />
+        <CardHeader title="Transactions" />
         {data.ledger.length === 0 ? (
           <p className={emptyCls}>No activity yet.</p>
         ) : (
@@ -145,7 +142,11 @@ export function LookupsTab({ canManage }: { canManage: boolean }) {
             {data.ledger.map((t) => (
               <li key={t.id} className={cn("flex items-center justify-between gap-3", rowCls)}>
                 <span className="min-w-0">
-                  <span className="block truncate text-zinc-800">{t.note || t.kind}</span>
+                  {t.contact_id ? (
+                    <Link href={`/contacts/${t.contact_id}`} className="block truncate text-zinc-800 hover:text-brand-700">{t.note || t.kind}</Link>
+                  ) : (
+                    <span className="block truncate text-zinc-800">{t.note || t.kind}</span>
+                  )}
                   <span className="text-xs text-zinc-400">{fmtDateTime(t.created_at)}</span>
                 </span>
                 <span className="shrink-0 text-right">

@@ -29,6 +29,11 @@ DEFAULTS: dict = {
     "lookup_free_daily": 5,
     # Prospector (B2B people search through Treg), charged from the lookup balance per person delivered.
     # Profile = name, title, company, LinkedIn; email and phone are added only when one is found.
+    # Cost-plus tiers for each found contact: [most our data cost may be (¢), price charged (¢)], and above the
+    # last tier our cost + the flat markup. Only contacts with a verified email or phone are charged.
+    "prospect_price_tiers": [[6, 17], [12, 20], [18, 22], [25, 25]],
+    "prospect_over_tier_markup_cents": 5,
+    # Retired per-field prices (kept so saved values still load).
     "prospect_profile_cents": 5,
     "prospect_email_cents": 5,
     "prospect_phone_cents": 20,

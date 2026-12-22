@@ -140,6 +140,7 @@ export interface Catalog {
   plans: Plan[];
   packs: Pack[];
   lookup_funds: { key: string; name: string; amount_cents: number; available: boolean; per_record_cents?: number; records?: number; grant_cents?: number }[];
+  wallet_custom?: { min_cents: number; max_cents: number };
   phone_addon: { amount_cents: number; available: boolean };
   agent_addon: { amount_cents: number; available: boolean };
   current_plan: PlanInfo;

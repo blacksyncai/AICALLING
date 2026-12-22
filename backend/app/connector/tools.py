@@ -1664,9 +1664,10 @@ def _prospector_error(exc) -> ToolError:
 
 
 @tool("prospector_status", "Prospector balance and prices",
-      """Prospector finds B2B people (role, industry, company size, place) with verified work email and direct phone.
-Returns whether it's on, the price per person (profile always; email and phone only when found), free contacts left,
-the lead balance and this month's spending against the limit. Check it before quoting any Prospector price.""")
+      """Find B2B: people (role, industry, company size, place) with verified work email and direct phone.
+Returns whether it's on, the price per found contact (from price_per_found_contact_cents.from, usually up to
+typical_max; charged only when a verified email or phone comes back, never for a miss), free contacts left, the wallet
+balance, can_search, and this month's spending against the limit. Check it before quoting any price.""")
 async def prospector_status(s: Session, args: dict) -> dict:
     from app.services import prospector as pz
 
@@ -1737,6 +1738,9 @@ async def _start_run(s: Session, agent, limit: int | None) -> dict:
     from app.services import prospector as pz
 
     n = limit or agent.per_run
+    low = await pz.blocked(s.db, agent.org_id)
+    if low:
+        return low
     if n <= 3:
         try:
             out = await pz.run(s.db, agent, limit=n, user_id=s.user.id)
@@ -1751,8 +1755,8 @@ async def _start_run(s: Session, agent, limit: int | None) -> dict:
 @tool("create_lead_agent", "Create a lead agent",
       """Saves a B2B people search as a lead agent that finds NEW people (never the same person twice), with work
 email and direct phone, once or on a daily/weekly schedule, and drops people with a phone into Contacts (and a
-campaign / the CRM if set). This spends the lead balance: before calling, get prices from prospector_status, tell the
-user the most it can cost per run (per_run × full price), and the free contacts left. run_now=true starts the first
+campaign / the CRM if set). This spends the wallet: before calling, get prices from prospector_status and tell the user the
+price range per found contact (only found contacts are charged). run_now=true starts the first
 run right away.""",
       {**_AGENT_FIELDS, "run_now": {"type": "boolean", "description": "Start the first run now (default true)."}},
       ["name", "query"], read_only=False, destructive=True, open_world=True)
@@ -1765,6 +1769,16 @@ async def create_lead_agent(s: Session, args: dict) -> dict:
     ctx = s.need_manager()
     if not pz.enabled():
         raise ToolError("Prospector isn't switched on for BlackSync yet.")
+    # The same request twice (a double approval, a retry after a slow run) returns the first agent and its result
+    # instead of a second agent that has no free contact left and fails (Dec 22).
+    from sqlalchemy import select as _select
+    recent = (await s.db.execute(_select(ProspectAgent).where(
+        ProspectAgent.org_id == ctx.org.id, ProspectAgent.query == str(args.get("query") or "").strip()[:1000],
+        ProspectAgent.created_at >= dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=10))
+        .order_by(ProspectAgent.created_at.desc()).limit(1))).scalar_one_or_none()
+    if recent is not None:
+        return {**(recent.last_result or {"status": "running"}), "agent": pz.agent_out(recent),
+                "note": "This search was already saved a moment ago; this is its result. Nothing new was run."}
     agent = ProspectAgent(org_id=ctx.org.id, created_by=s.user.id, query="", want_email=True, want_phone=True,
                           schedule="once", per_run=25, monthly_cap_cents=0, push_to_crm=False, tags=[], status="active")
     _agent_values(args, agent)
@@ -1831,8 +1845,8 @@ async def update_lead_agent(s: Session, args: dict) -> dict:
 
 
 @tool("run_lead_agent", "Run a lead agent now",
-      """Runs a lead agent right now for up to `limit` new people (default its per_run). Spends the lead balance
-(free contacts first): tell the user the most it can cost before running.""",
+      """Runs a lead agent right now for up to `limit` new people (default its per_run). Spends the wallet,
+only for contacts found with a verified email or phone (free contacts first).""",
       {"agent_id": ID, "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}, ["agent_id"],
       read_only=False, destructive=True, open_world=True)
 async def run_lead_agent(s: Session, args: dict) -> dict:
@@ -1844,7 +1858,7 @@ async def run_lead_agent(s: Session, args: dict) -> dict:
 
 @tool("deep_search_prospects", "Deep search for missing numbers",
       """For people a lead agent delivered without a phone number: tries pricier phone sources. Each number found
-costs our data cost + a small markup, never more than max_each_cents; nothing is charged when no number is found.
+is priced like any found contact, never more than max_each_cents; nothing is charged when no number is found.
 Use when a run result has deep_search_available (or prospector_status shows deep_search_waiting): tell the user how
 many people, the most each can cost (deep_search.max_each_cents) and the most in total, and pass those numbers.""",
       {"agent_id": ID, "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "How many people to try."},

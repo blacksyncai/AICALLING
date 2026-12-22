@@ -191,8 +191,17 @@ async def list_contacts(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     sort: str = "",
+    ids: str = "",
 ):
     base = select(Lead).where(Lead.org_id == ctx.org.id)
+    if ids.strip():  # specific contacts (e.g. the ones Sparky just found), same rows as the list
+        wanted = []
+        for x in ids.split(",")[:200]:
+            try:
+                wanted.append(uuid.UUID(x.strip()))
+            except ValueError:
+                pass
+        base = base.where(Lead.id.in_(wanted or [uuid.uuid4()]))
     if q.strip():
         like = f"%{q.strip()}%"
         base = base.where(or_(Lead.name.ilike(like), Lead.company.ilike(like), Lead.email.ilike(like),

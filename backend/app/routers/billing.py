@@ -27,7 +27,7 @@ from app.models.billing import (
 from app.services import entitlements
 from app.services.auth import AdminDep, CtxDep, DbDep, ManagerDep
 from app.services.billing import (
-    catalog, credits, helcim_api, lookups, purchases, recharge, settings_store, stripe_api, subscriptions, webhooks,
+    catalog, credits, helcim_api, lookups, purchases, recharge, settings_store, stripe_api, subscriptions, wallet, webhooks,
 )
 from app.services.billing.purchases import BillingError
 
@@ -87,9 +87,14 @@ def _tx(t: CreditTransaction) -> dict:
             "call_id": str(t.call_id) if t.call_id else None, "created_at": _iso(t.created_at)}
 
 
-def _ltx(t: LookupBalanceTransaction) -> dict:
-    return {"id": str(t.id), "amount_cents": t.amount_cents, "balance_after_cents": t.balance_after_cents,
-            "kind": t.kind, "note": t.note, "created_at": _iso(t.created_at)}
+def _ltx(t: LookupBalanceTransaction, admin: bool = False) -> dict:
+    out = {"id": str(t.id), "amount_cents": t.amount_cents, "balance_after_cents": t.balance_after_cents,
+           "kind": t.kind, "note": t.note, "created_at": _iso(t.created_at),
+           "contact_id": str(t.contact_id) if t.contact_id else None}
+    if admin:  # what the data cost us: support, refunds and margin checks only
+        out["provider_cost_cents"] = (round(t.provider_cost_micro / 10_000, 2) if t.provider_cost_micro is not None
+                                      else None)
+    return out
 
 
 def _purchase(p: Purchase) -> dict:
@@ -126,7 +131,10 @@ async def _catalog_payload() -> dict:
         "packs": [{**catalog.CREDIT_PACKS[k], "available": ok(k),
                    "cents_per_credit": catalog.CREDIT_PACKS[k]["amount_cents"] / catalog.CREDIT_PACKS[k]["credits"]}
                   for k in catalog.PACK_ORDER],
-        "lookup_funds": [{**catalog.LOOKUP_FUNDS[k], "available": ok(k)} for k in catalog.FUNDS_ORDER],
+        # Wallet top-ups ($10 / $20 / $50, or any amount in wallet_custom's range): inline prices, no catalog setup.
+        "lookup_funds": [{"key": f"wallet_{c}", "name": f"${c // 100}", "amount_cents": c,
+                          "available": stripe_api.ready() or helcim_api.ready()} for c in wallet.TOP_UPS_CENTS],
+        "wallet_custom": {"min_cents": wallet.CUSTOM_MIN_CENTS, "max_cents": wallet.CUSTOM_MAX_CENTS},
         "phone_addon": {**catalog.PHONE_ADDON, "available": ok(catalog.PHONE_ADDON["key"])},
     }
 
@@ -478,7 +486,7 @@ class FundsIn(BaseModel):
 @router.get("/lookups")
 async def lookups_page(ctx: CtxDep, db: DbDep):
     txs = (await db.execute(select(LookupBalanceTransaction).where(LookupBalanceTransaction.org_id == ctx.org.id)
-                            .order_by(LookupBalanceTransaction.created_at.desc()).limit(50))).scalars().all()
+                            .order_by(LookupBalanceTransaction.created_at.desc()).limit(200))).scalars().all()
     return {**await lookups.status(db, ctx.org), "ledger": [_ltx(t) for t in txs]}
 
 
@@ -662,6 +670,8 @@ class BillingSettingsIn(BaseModel):
     clear_lookup_price: bool = False
     lookup_charge_policy: str | None = Field(default=None, pattern="^(match|completed)$")
     lookup_free_daily: int | None = Field(default=None, ge=0, le=1000)
+    prospect_price_tiers: list[list[int]] | None = None
+    prospect_over_tier_markup_cents: int | None = Field(default=None, ge=1, le=500)
     prospect_profile_cents: int | None = Field(default=None, ge=0, le=10_000)
     prospect_email_cents: int | None = Field(default=None, ge=0, le=10_000)
     prospect_phone_cents: int | None = Field(default=None, ge=0, le=10_000)
@@ -699,8 +709,10 @@ async def admin_org_billing(org_id: uuid.UUID, _: AdminDep, db: DbDep):
                                      func.coalesce(func.sum(CallUsage.credits_deducted), 0),
                                      func.coalesce(func.sum(CallUsage.shortfall), 0))
                               .where(CallUsage.org_id == org.id, CallUsage.created_at >= since))).one()
+    ledger = (await db.execute(select(LookupBalanceTransaction).where(LookupBalanceTransaction.org_id == org.id)
+                               .order_by(LookupBalanceTransaction.created_at.desc()).limit(100))).scalars().all()
     lookup_spend = (await db.execute(select(func.coalesce(func.sum(LookupBalanceTransaction.amount_cents), 0)).where(
-        LookupBalanceTransaction.org_id == org.id, LookupBalanceTransaction.kind == "lookup",
+        LookupBalanceTransaction.org_id == org.id, LookupBalanceTransaction.kind.in_(("lookup", "prospect")),
         LookupBalanceTransaction.created_at >= since))).scalar_one()
     ps = (await db.execute(select(Purchase).where(Purchase.org_id == org.id).order_by(Purchase.created_at.desc())
                            .limit(25))).scalars().all()
@@ -715,6 +727,7 @@ async def admin_org_billing(org_id: uuid.UUID, _: AdminDep, db: DbDep):
         "usage_30d": {"calls": usage[0], "minutes": round(int(usage[1]) / 60, 1), "credits": int(usage[2]),
                       "shortfall": int(usage[3]), "lookup_spend_cents": -int(lookup_spend)},
         "purchases": [_purchase(p) for p in ps],
+        "wallet_ledger": [_ltx(t, admin=True) for t in ledger],
         "auto_recharge": recharge.config_to_dict(ar, await recharge.month_to_date_cents(db, org.id), None) if ar else None,
         "audit": [{"admin_id": str(a.admin_id) if a.admin_id else None, "target": a.target, "previous": a.previous,
                    "adjustment": a.adjustment, "new": a.new, "reason": a.reason, "at": _iso(a.created_at)} for a in audits],
@@ -1020,6 +1033,12 @@ async def admin_update_billing_settings(body: BillingSettingsIn, admin: AdminDep
         if len(plans) != len(changes["radar_plans"]):
             raise HTTPException(status_code=400, detail="Radar plans must be from: " + ", ".join(catalog.PLAN_ORDER))
         changes["radar_plans"] = plans
+    if "prospect_price_tiers" in changes:
+        from app.services.billing import wallet
+        try:
+            changes["prospect_price_tiers"] = wallet.validate_tiers(changes["prospect_price_tiers"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     if "model_credit_rates" in changes:
         rates = {k.strip(): float(v) for k, v in changes["model_credit_rates"].items() if k.strip()}
         if not rates or any(v <= 0 or v > 20 for v in rates.values()):

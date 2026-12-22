@@ -69,7 +69,8 @@ async def org_for_customer(db: AsyncSession, stripe_customer: str | None) -> uui
 
 
 async def _checkout(db: AsyncSession, org: Organization, user_id: uuid.UUID, *, kind: str, item: dict,
-                    price_id: str, credits_n: int, return_path: str, coupon: str | None = None) -> str:
+                    price_id: str | None, credits_n: int, return_path: str, coupon: str | None = None,
+                    line_item: dict | None = None) -> str:
     cid = await ensure_customer(db, org)
     purchase = Purchase(org_id=org.id, kind=kind, pack_key=item["key"], amount_cents=item["amount_cents"],
                         credits=credits_n, status="pending", created_by=user_id)
@@ -77,7 +78,7 @@ async def _checkout(db: AsyncSession, org: Organization, user_id: uuid.UUID, *, 
     await db.flush()
     meta = {"org_id": str(org.id), "purchase_id": str(purchase.id), "purchase_type": kind, "pack": item["key"]}
     session = await stripe_api.create_checkout_session(
-        mode="payment", customer=cid, line_items=[{"price": price_id, "quantity": 1}],
+        mode="payment", customer=cid, line_items=[line_item or {"price": price_id, "quantity": 1}],
         metadata=meta, client_reference_id=str(org.id),
         # Saving the card lets the customer turn on auto-recharge later; Checkout shows the consent text.
         payment_intent_data={"metadata": meta, "setup_future_usage": "off_session"},
@@ -319,6 +320,19 @@ async def checkout_credit_pack(db: AsyncSession, org: Organization, user_id: uui
 
 
 async def checkout_lookup_funds(db: AsyncSession, org: Organization, user_id: uuid.UUID, key: str) -> str | dict:
+    from app.services.billing import wallet
+
+    top_up = wallet.top_up_item(key)
+    if top_up:  # wallet top-up, preset or custom: an inline price, so any amount works without a catalog price
+        if uses_helcim(org):
+            return await _helcim_checkout(db, org, user_id, kind="lookup_funds", item=top_up,
+                                          credits_n=top_up["grant_cents"])
+        if not stripe_api.ready():
+            raise BillingError("Payments aren't set up yet.", 409)
+        line = {"price_data": {"currency": "usd", "unit_amount": top_up["amount_cents"],
+                               "product_data": {"name": f"BlackSync wallet top-up {top_up['name']}"}}, "quantity": 1}
+        return await _checkout(db, org, user_id, kind="lookup_funds", item=top_up, price_id=None,
+                               credits_n=top_up["grant_cents"], return_path="/billing", line_item=line)
     item = catalog.LOOKUP_FUNDS.get(key)
     if not item:
         raise BillingError("Unknown amount.")
@@ -506,7 +520,7 @@ async def fulfill(db: AsyncSession, purchase_id: uuid.UUID, *, payment_intent: s
     elif p.kind == "lookup_funds":
         grant = p.credits or p.amount_cents
         bonus = f" (${p.amount_cents / 100:,.2f} paid)" if grant > p.amount_cents else ""
-        await add_lookup_funds(db, org, grant, kind="funding", note=f"Added ${grant / 100:,.2f}{bonus}",
+        await add_lookup_funds(db, org, grant, kind="funding", note=f"Wallet top-up ${grant / 100:,.2f}{bonus}",
                                purchase_id=p.id, stripe_ref=payment_intent)
     log.info("purchase_fulfilled", purchase_id=str(p.id), kind=p.kind, org_id=str(org.id))
     return True
@@ -568,6 +582,11 @@ async def _one_time_item(db: AsyncSession, org: Organization, kind: str, key: st
         item = {**pack, "amount_cents": promos.discounted_cents(pack["amount_cents"], percent)} if percent else pack
         grant = pack["credits"]
     elif kind == "lookup_funds":
+        from app.services.billing import wallet
+
+        top_up = wallet.top_up_item(key)
+        if top_up:  # charged as an amount on the saved card: no catalog price needed
+            return top_up, top_up["grant_cents"]
         item = catalog.LOOKUP_FUNDS.get(key)
         if not item:
             raise BillingError("Unknown amount.")

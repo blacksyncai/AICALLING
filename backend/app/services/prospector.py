@@ -4,9 +4,10 @@ Prospector — find B2B people (titles, industries, company size, place) and the
 Data comes through Treg (treg.to): people search on Crustdata (a ranked, plain-language search over professional
 profiles), then Treg's routed email and phone finders, each checked (email deliverability, phone owner's name).
 
-Customers pay from the Lead Finder lookup balance, per person delivered: a profile price, plus the email and phone
-prices only when one is found. Every account gets a few free contacts once. A run holds the worst case first, then
-keeps what was actually delivered and gives the rest back, the same way property lookups do.
+Customers pay from the prepaid wallet (the dollar lead balance), cost-plus: each person who comes back with a verified
+email or phone is priced from what the waterfall cost us for them (search share + email + phone finders), through the
+tier table in billing/wallet. Nobody is charged for a person with neither. The charge, its ledger row (with our cost)
+and the contact are written in one transaction. Every account gets a few free contacts once.
 
 A "lead agent" (ProspectAgent) is a saved search that runs once, daily or weekly and only ever delivers people the
 account hasn't had before. People with a phone become contacts (optionally in a campaign and the connected CRMs).
@@ -27,12 +28,10 @@ from sqlalchemy import func, or_, select
 
 from app.config import settings
 from app.models.account import Organization
-from app.models.billing import LookupBalanceTransaction
 from app.models.lead import Lead
 from app.models.prospector import Prospect, ProspectAgent
 from app.services import secret_store
-from app.services.billing import lookups as pay
-from app.services.billing import settings_store
+from app.services.billing import settings_store, wallet
 
 log = structlog.get_logger(__name__)
 
@@ -191,7 +190,9 @@ async def find_phone(row: dict, max_usd: float | None = None) -> tuple[str, int]
 
 async def prices(db) -> dict:
     cfg = await settings_store.get_all(db)
-    return {"profile_cents": int(cfg["prospect_profile_cents"]), "email_cents": int(cfg["prospect_email_cents"]),
+    tiers, over = wallet.tiers_from(cfg)
+    return {"tiers": tiers, "over_markup_cents": over, "min_cents": wallet.min_price(tiers),
+            "top_tier_cents": wallet.max_tier_price(tiers), "profile_cents": int(cfg["prospect_profile_cents"]), "email_cents": int(cfg["prospect_email_cents"]),
             "phone_cents": int(cfg["prospect_phone_cents"]), "free_contacts": int(cfg["prospect_free_contacts"]),
             "max_per_run": int(cfg["prospect_max_per_run"]), "monthly_cap_cents": int(cfg["prospect_monthly_cap_cents"]),
             "deep_max_cents": int(cfg["prospect_deep_max_cents"]), "deep_markup_cents": int(cfg["prospect_deep_markup_cents"])}
@@ -227,13 +228,23 @@ async def status(db, org: Organization) -> dict:
             "free_contacts_left": await free_left(db, org.id, p),
             "spent_this_month_cents": await spent_this_month(db, org.id),
             "monthly_cap_cents": p["monthly_cap_cents"], "max_per_run": p["max_per_run"],
-            "price_cents": {"profile": p["profile_cents"], "email": p["email_cents"], "phone": p["phone_cents"],
-                            "full_contact": unit_max(p, True, True)},
-            "charged_when": "Per person delivered: the profile price always, email and phone only when found.",
-            "deep_search": {"max_each_cents": p["deep_max_cents"] + p["deep_markup_cents"],
-                            "how": f"For people the standard lookup found no number for: our data cost + "
-                                   f"{p['deep_markup_cents']}¢, only when a number is found."},
+            "price_per_found_contact_cents": {"from": p["min_cents"], "typical_max": p["top_tier_cents"]},
+            "charged_when": "Only for a contact found with a verified email or phone, from the wallet balance. "
+                            "No charge when nothing is found.",
+            "can_search": (org.lookup_balance_cents or 0) >= p["min_cents"] or await free_left(db, org.id, p) > 0,
+            "deep_search": {"max_each_cents": p["deep_max_cents"] + p["over_markup_cents"],
+                            "how": "For people the standard lookup found no number for. Priced like any found "
+                                   "contact, charged only when a number is found."},
             "deep_search_waiting": await deep_waiting(db, org.id)}
+
+
+async def blocked(db, org_id) -> dict | None:
+    """The low-balance answer when the wallet can't cover the cheapest found contact (and no free one is left)."""
+    p = await prices(db)
+    bal = await wallet.balance(db, org_id)
+    if bal >= p["min_cents"] or await free_left(db, org_id, p) > 0:
+        return None
+    return wallet.low_balance(bal, p["min_cents"])
 
 
 _previews: dict[str, deque] = defaultdict(deque)
@@ -293,119 +304,133 @@ async def run(db, agent: ProspectAgent, *, limit: int | None = None, user_id=Non
 
 async def _run(db, agent: ProspectAgent, *, limit: int | None, user_id) -> dict:
     org = await db.get(Organization, agent.org_id)
+    org_id = org.id
     p = await prices(db)
     want = max(1, min(int(limit or agent.per_run or 25), p["max_per_run"]))
-    unit = unit_max(p, agent.want_email, agent.want_phone)
     free = await free_left(db, org.id, p)
+    now = dt.datetime.now(dt.timezone.utc)
 
-    # Budget: the account-wide monthly cap, the agent's own cap, and the lookup balance.
+    # Budget: the account-wide monthly cap, the agent's own cap, and the wallet. Each found contact costs from
+    # min_cents; plan on the top tier so we don't pay for data the wallet can't cover.
     budget = p["monthly_cap_cents"] - await spent_this_month(db, org.id) if p["monthly_cap_cents"] else 10**9
     if agent.monthly_cap_cents:
         budget = min(budget, agent.monthly_cap_cents - await spent_this_month(db, org.id, agent.id))
-    await db.refresh(org, ["lookup_balance_cents"])
-    balance = org.lookup_balance_cents or 0
-    paid = 0 if unit == 0 else max(0, min(want - min(free, want), budget // unit, balance // unit))
+    balance = await wallet.balance(db, org.id)
+    spendable = min(budget, balance)
+    paid = 0 if spendable < p["min_cents"] else max(1, spendable // p["top_tier_cents"])
     target = min(want, free + paid)
     if target <= 0:
-        reason = ("monthly_cap" if budget < unit else "insufficient_balance")
-        msg = ("This month's Prospector spending limit is reached." if reason == "monthly_cap" else
-               "The lead balance is too low. Add funds under Billing & Usage → Lead lookups.")
-        agent.last_result = {"status": reason, "message": msg, "at": dt.datetime.now(dt.timezone.utc).isoformat()}
-        agent.last_run_at = dt.datetime.now(dt.timezone.utc)
-        agent.next_run_at = next_run(agent.schedule, agent.last_run_at)
+        out = ({"status": "monthly_cap", "message": "This month's Find B2B spending limit is reached."}
+               if budget < p["min_cents"] else wallet.low_balance(balance, p["min_cents"]))
+        agent.last_result = {**out, "at": now.isoformat()}
+        agent.last_run_at = now
+        agent.next_run_at = next_run(agent.schedule, now)
         await db.commit()
-        return {"status": reason, "message": msg, "balance_cents": balance, "price_per_contact_cents": unit}
-    held = paid * unit
-    if held:
-        await pay.hold_cents(db, org, held)
+        return out
 
+    candidates, cursor, search_cost = await _new_people(db, org_id, agent, target)
+    candidates = candidates[:target]
+    share = search_cost // max(1, len(candidates))  # each person's part of the search
+    sem = asyncio.Semaphore(5)
+
+    async def enrich(row: dict) -> dict:
+        async with sem:
+            email = phone = ""
+            cost = share
+            if agent.want_email:
+                try:
+                    email, c = await find_email(row)
+                    cost += c
+                except ProspectorError:
+                    pass
+            if agent.want_phone:
+                try:
+                    phone, c = await find_phone(row)
+                    cost += c
+                except ProspectorError:
+                    pass
+            return {**row, "email": email, "phone": phone, "cost": cost}
+
+    rows = await asyncio.gather(*(enrich(r) for r in candidates))
     delivered: list[Prospect] = []
-    our_cost = 0
-    charged = 0
-    try:
-        candidates, cursor, cost = await _new_people(db, org.id, agent, target)
-        our_cost += cost
-        sem = asyncio.Semaphore(5)
-
-        async def enrich(row: dict) -> dict:
-            nonlocal our_cost
-            async with sem:
-                email = phone = ""
-                if agent.want_email:
-                    try:
-                        email, c = await find_email(row)
-                        our_cost += c
-                    except ProspectorError:
-                        pass
-                if agent.want_phone:
-                    try:
-                        phone, c = await find_phone(row)
-                        our_cost += c
-                    except ProspectorError:
-                        pass
-                return {**row, "email": email, "phone": phone}
-
-        rows = await asyncio.gather(*(enrich(r) for r in candidates[:target]))
-        free_now = free
-        for r in rows:
-            is_free = free_now > 0
-            price = 0 if is_free else (p["profile_cents"] + (p["email_cents"] if r["email"] else 0)
-                                       + (p["phone_cents"] if r["phone"] else 0))
-            if is_free:
-                free_now -= 1
-            charged += price
-            pr = Prospect(org_id=org.id, agent_id=agent.id, person_key=r["key"], name=r["name"][:200],
-                          title=(r.get("title") or "")[:200], company=(r.get("company") or "")[:200],
-                          company_domain=(r.get("company_domain") or "")[:200], location=(r.get("location") or "")[:200],
-                          linkedin_url=(r.get("linkedin_url") or "")[:300], email=r["email"][:320], phone=r["phone"][:40],
-                          details={**{k: r.get(k) for k in ("industry", "headcount", "company_hq", "fit")},
-                                   **({"deep": "available"} if agent.want_phone and not r["phone"]
-                                      and (r.get("linkedin_url") or r.get("company_domain")) else {})},
-                          charged_cents=price, free=is_free)
+    shown: list[dict] = []  # built as each person is committed (a rollback later expires the objects)
+    charged = withheld = 0
+    our_cost = search_cost - share * len(candidates)
+    free_now = free
+    for r in rows:
+        our_cost += r["cost"]
+        found = bool(r["email"] or r["phone"])
+        pr = Prospect(id=uuid.uuid4(), org_id=org_id, agent_id=agent.id, person_key=r["key"], name=r["name"][:200],
+                      title=(r.get("title") or "")[:200], company=(r.get("company") or "")[:200],
+                      company_domain=(r.get("company_domain") or "")[:200], location=(r.get("location") or "")[:200],
+                      linkedin_url=(r.get("linkedin_url") or "")[:300], email=r["email"][:320], phone=r["phone"][:40],
+                      details={**{k: r.get(k) for k in ("industry", "headcount", "company_hq", "fit")},
+                               "provider_cost_micro": r["cost"],
+                               **({"deep": "available"} if agent.want_phone and not r["phone"]
+                                  and (r.get("linkedin_url") or r.get("company_domain")) else {})},
+                      charged_cents=0, free=False)
+        if not found:  # nothing to deliver: no charge, however far the waterfall went
             db.add(pr)
-            delivered.append(pr)
-        await db.flush()
-        await _to_contacts(db, org.id, agent, delivered)
-    except Exception:
-        await db.rollback()
-        if held:
-            await pay.release_cents(db, org, held)
             await db.commit()
-        raise
+            continue
+        if free_now > 0:
+            free_now -= 1
+            pr.free = True
+            db.add(pr)
+            await _to_contacts(db, org_id, agent, [pr])
+            await db.commit()
+            delivered.append(pr)
+            shown.append(prospect_out(pr))
+            continue
+        price = wallet.price_cents(r["cost"], p["tiers"], p["over_markup_cents"])
+        if charged + price > budget:
+            withheld += 1
+            continue
+        # One transaction: the wallet deduction, its ledger row and the contact.
+        db.add(pr)
+        await _to_contacts(db, org_id, agent, [pr])
+        bal = await wallet.charge(db, org_id, price, provider_cost_micro=r["cost"], contact_id=pr.contact_id,
+                                  prospect_id=pr.id, user_id=user_id,
+                                  note=f"Find B2B: {pr.name or 'contact'}" + (f", {pr.company}" if pr.company else ""))
+        if bal is None:  # the wallet ran out mid-run: keep nothing for this person
+            await db.rollback()
+            await db.refresh(agent)
+            withheld += 1
+            continue
+        pr.charged_cents = price
+        await db.commit()
+        charged += price
+        delivered.append(pr)
+        shown.append(prospect_out(pr))
 
-    if held - charged > 0:
-        await pay.release_cents(db, org, held - charged)
-    if charged:
-        await db.flush()
-        bal = (await db.execute(select(Organization.lookup_balance_cents).where(Organization.id == org.id))).scalar_one() or 0
-        db.add(LookupBalanceTransaction(org_id=org.id, amount_cents=-charged, balance_after_cents=bal, kind="prospect",
-                                        note=f"Prospector: {len(delivered)} people ({agent.name})"[:500],
-                                        created_by=user_id))
+    await db.refresh(agent)
     now = dt.datetime.now(dt.timezone.utc)
     agent.cursor = cursor
     agent.last_run_at = now
     agent.next_run_at = next_run(agent.schedule, now) if agent.status == "active" else None
     agent.found_total = (agent.found_total or 0) + len(delivered)
     agent.spent_cents = (agent.spent_cents or 0) + charged
-    result = {"status": "ok", "found": len(delivered), "with_phone": sum(1 for d in delivered if d.phone),
-              "with_email": sum(1 for d in delivered if d.email), "charged_cents": charged,
-              "free_used": sum(1 for d in delivered if d.free), "added_to_contacts": sum(1 for d in delivered if d.contact_id),
-              "at": now.isoformat()}
-    deep_n = sum(1 for d in delivered if (d.details or {}).get("deep") == "available")
+    result = {"status": "ok", "found": len(shown), "with_phone": sum(1 for d in shown if d["phone"]),
+              "with_email": sum(1 for d in shown if d["email"]), "charged_cents": charged,
+              "not_found": sum(1 for r in rows if not (r["email"] or r["phone"])),
+              "free_used": sum(1 for d in shown if d["free"]), "added_to_contacts": sum(1 for d in shown if d["contact_id"]),
+              "balance_cents": await wallet.balance(db, org_id), "at": now.isoformat()}
+    if withheld:
+        result["stopped"] = wallet.low_balance(result["balance_cents"], p["min_cents"])
+    deep_n = sum(1 for d in shown if d.get("deep_available"))
     if deep_n:
-        each = p["deep_max_cents"] + p["deep_markup_cents"]
         result["deep_search_available"] = {
-            "people": deep_n, "max_each_cents": each, "max_total_cents": deep_n * each,
-            "note": f"No number came back from the standard lookup for {deep_n}. A deep search can try pricier sources: "
-                    f"up to {each}¢ each, charged only when a number is found. Ask the user before running it."}
-    if not delivered:
-        result["message"] = "No new people matched this time. Try a broader search."
+            "people": deep_n, "max_each_cents": p["deep_max_cents"] + p["over_markup_cents"],
+            "note": f"No number from the standard lookup for {deep_n}. Deep search tries pricier sources, priced the "
+                    f"same way and charged only when a number is found. Ask before running it."}
+    if not shown and not withheld:
+        result["message"] = "No new contacts found. Try a broader search."
     agent.last_result = result
     agent.updated_at = now
     await db.commit()
-    log.info("prospector_run", org_id=str(org.id), agent_id=str(agent.id), found=len(delivered),
-             charged_cents=charged, our_cost_micro=our_cost)
-    return {**result, "people": [prospect_out(d) for d in delivered]}
+    log.info("prospector_run", org_id=str(org_id), agent_id=str(agent.id), found=len(shown),
+             charged_cents=charged, our_cost_micro=our_cost, withheld=withheld)
+    return {**result, "people": shown}
 
 
 # ── Deep search: pricier sources for people the standard lookup found no number for ──
@@ -425,75 +450,65 @@ async def _deep_rows(db, org_id, agent_id, limit: int) -> list[Prospect]:
 
 async def deep_search(db, org: Organization, *, agent_id=None, limit: int = 25, max_each_cents: int,
                       user_id=None) -> dict:
-    """Try pricier sources for people with no number yet. Each found number costs our data cost (rounded up to a
-    cent) + the markup, never more than `max_each_cents` (what the user approved); nothing when none is found."""
+    """Try pricier sources for people with no number yet. A found number is priced from its data cost through the
+    same tiers (never more than `max_each_cents`, what the user approved); nothing is charged when none is found."""
     p = await prices(db)
-    cap_cents = min(p["deep_max_cents"], max(0, max_each_cents - p["deep_markup_cents"]))
-    if cap_cents <= 0:
-        raise ProspectorError("That price is too low for a deep search.")
-    each = cap_cents + p["deep_markup_cents"]
-    rows = await _deep_rows(db, org.id, agent_id, max(1, min(limit, 100)))
+    org_id = org.id
+    # Most we let the data cost per number: what keeps the price within the user's approval.
+    cap_cents = min(p["deep_max_cents"], max(0, max_each_cents - p["over_markup_cents"]))
+    if cap_cents <= 0 or max_each_cents < p["min_cents"]:
+        raise ProspectorError(f"Deep search needs at least ${p['min_cents'] / 100:.2f} per number.")
+    rows = await _deep_rows(db, org_id, agent_id, max(1, min(limit, 100)))
     if not rows:
         return {"status": "nothing_to_search", "message": "Everyone already has a number or was already deep-searched."}
-    await db.refresh(org, ["lookup_balance_cents"])
-    n = min(len(rows), (org.lookup_balance_cents or 0) // each)
+    bal = await wallet.balance(db, org_id)
+    n = min(len(rows), bal // max_each_cents)
     if n <= 0:
-        return {"status": "insufficient_balance", "needed_cents": each,
-                "message": "The lead balance is too low. Add funds under Billing & Usage → Lead lookups."}
+        return wallet.low_balance(bal, max_each_cents)
     rows = rows[:n]
-    held = n * each
-    await pay.hold_cents(db, org, held)
-    charged = our_cost = 0
-    found: list[Prospect] = []
     sem = asyncio.Semaphore(5)
 
-    async def look(pr: Prospect) -> tuple[Prospect, str, int]:
+    async def look(pr: Prospect) -> tuple[uuid.UUID, str, int]:
         async with sem:
             row = {"name": pr.name, "linkedin_url": pr.linkedin_url, "company_domain": pr.company_domain}
             try:
                 phone, c = await find_phone(row, max_usd=cap_cents / 100)
             except ProspectorError:
                 phone, c = "", 0
-            return pr, phone, c
+            return pr.id, phone, c
 
-    try:
-        for pr, phone, c in await asyncio.gather(*(look(r) for r in rows)):
-            our_cost += c
-            details = dict(pr.details or {})
-            if phone:
-                price = min(each, -(-c // 10_000) + p["deep_markup_cents"])
-                pr.phone, pr.charged_cents = phone[:40], (pr.charged_cents or 0) + price
-                details["deep"] = "found"
-                charged += price
-                found.append(pr)
-            else:
-                details["deep"] = "not_found"
-            pr.details = details
-        await db.flush()
-        by_agent: dict = {}
-        for pr in found:
-            by_agent.setdefault(pr.agent_id, []).append(pr)
-        for aid, people in by_agent.items():
-            agent = await db.get(ProspectAgent, aid) if aid else None
-            if agent:
-                await _to_contacts(db, org.id, agent, [x for x in people if not x.contact_id])
-    except Exception:
-        await db.rollback()
-        await pay.release_cents(db, org, held)
+    charged = our_cost = 0
+    shown: list[dict] = []
+    for pid, phone, c in await asyncio.gather(*(look(r) for r in rows)):
+        our_cost += c
+        pr = await db.get(Prospect, pid)
+        details = {**(pr.details or {}), "deep_cost_micro": c}
+        if not phone:
+            pr.details = {**details, "deep": "not_found"}
+            await db.commit()
+            continue
+        price = min(max_each_cents, wallet.price_cents(c, p["tiers"], p["over_markup_cents"]))
+        pr.phone, pr.details = phone[:40], {**details, "deep": "found"}
+        agent = await db.get(ProspectAgent, pr.agent_id) if pr.agent_id else None
+        if agent and not pr.contact_id:
+            await _to_contacts(db, org_id, agent, [pr])
+        elif pr.contact_id:
+            lead = await db.get(Lead, pr.contact_id)
+            if lead is not None and not lead.phone:
+                lead.phone = pr.phone
+        got = await wallet.charge(db, org_id, price, provider_cost_micro=c, contact_id=pr.contact_id, prospect_id=pr.id,
+                                  user_id=user_id, note=f"Find B2B deep search: number for {pr.name or 'contact'}")
+        if got is None:
+            await db.rollback()
+            break
+        pr.charged_cents = (pr.charged_cents or 0) + price
         await db.commit()
-        raise
-    if held - charged > 0:
-        await pay.release_cents(db, org, held - charged)
-    if charged:
-        await db.flush()
-        bal = (await db.execute(select(Organization.lookup_balance_cents).where(Organization.id == org.id))).scalar_one() or 0
-        db.add(LookupBalanceTransaction(org_id=org.id, amount_cents=-charged, balance_after_cents=bal, kind="prospect",
-                                        note=f"Prospector deep search: {len(found)} numbers found"[:500], created_by=user_id))
-    await db.commit()
-    log.info("prospector_deep_search", org_id=str(org.id), tried=n, found=len(found), charged_cents=charged,
+        charged += price
+        shown.append(prospect_out(pr))
+    log.info("prospector_deep_search", org_id=str(org_id), tried=n, found=len(shown), charged_cents=charged,
              our_cost_micro=our_cost)
-    return {"status": "ok", "searched": n, "found": len(found), "charged_cents": charged,
-            "people": [prospect_out(x) for x in found]}
+    return {"status": "ok", "searched": n, "found": len(shown), "charged_cents": charged,
+            "balance_cents": await wallet.balance(db, org_id), "people": shown}
 
 
 async def _new_people(db, org_id, agent: ProspectAgent, target: int) -> tuple[list[dict], str | None, int]:
@@ -530,24 +545,27 @@ async def _to_contacts(db, org_id, agent: ProspectAgent, people: list[Prospect])
         tags.append(agent.name[:40])
     new_leads: list[Lead] = []
     for pr in people:
-        if not pr.phone:
+        if not (pr.phone or pr.email):
             continue
-        existing = (await db.execute(select(Lead).where(Lead.org_id == org_id, or_(
-            Lead.phone == pr.phone)).limit(1))).scalar_one_or_none()
+        match = [Lead.phone == pr.phone] if pr.phone else []
+        if pr.email:
+            match.append(Lead.email == pr.email)
+        existing = (await db.execute(select(Lead).where(Lead.org_id == org_id, or_(*match)).limit(1))).scalar_one_or_none()
         if existing:
             pr.contact_id = existing.id
             continue
-        lead = Lead(id=uuid.uuid4(), org_id=org_id, name=pr.name or pr.phone, phone=pr.phone, company=pr.company,
-                    email=pr.email, role=pr.title, tags=list(dict.fromkeys(tags)), intent_source="prospector",
-                    status="new", campaign_id=campaign.id if campaign else None,
+        dialable = campaign if pr.phone else None  # an email-only contact is saved, never put in a call campaign
+        lead = Lead(id=uuid.uuid4(), org_id=org_id, name=pr.name or pr.phone or pr.email, phone=pr.phone,
+                    company=pr.company, email=pr.email, role=pr.title, tags=list(dict.fromkeys(tags)),
+                    intent_source="prospector", status="new", campaign_id=dialable.id if dialable else None,
                     custom_fields={k: v for k, v in {"title": pr.title, "company": pr.company, "location": pr.location,
                                                       "linkedin": pr.linkedin_url,
                                                       "industry": str((pr.details or {}).get("industry") or "")}.items() if v})
         db.add(lead)
         pr.contact_id = lead.id
         new_leads.append(lead)
-        if campaign:
-            campaign.total_targets = (campaign.total_targets or 0) + 1
+        if dialable:
+            dialable.total_targets = (dialable.total_targets or 0) + 1
     await db.flush()
     if agent.push_to_crm and new_leads:
         await _push_crm(db, org_id, new_leads)
@@ -580,7 +598,7 @@ def prospect_out(pr: Prospect) -> dict:
     return {"id": str(pr.id), "name": pr.name, "title": pr.title, "company": pr.company, "location": pr.location,
             "email": pr.email or None, "phone": pr.phone or None, "linkedin_url": pr.linkedin_url or None,
             "contact_id": str(pr.contact_id) if pr.contact_id else None, "charged_cents": pr.charged_cents,
-            "free": pr.free}
+            "free": pr.free, "deep_available": (pr.details or {}).get("deep") == "available"}
 
 
 def agent_out(a: ProspectAgent) -> dict:

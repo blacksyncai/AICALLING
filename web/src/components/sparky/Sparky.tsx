@@ -12,6 +12,9 @@ import { AiOrb } from "@/components/ui/ai-orb";
 import { api, fetcher } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { ART, Pixel, SPARKY } from "./pixel";
+import { ContactListItem } from "@/components/contacts/shared";
+import type { Contact } from "@/lib/types";
+import { useRouter } from "next/navigation";
 
 type Msg = { role: "user" | "assistant" | "tool"; content: string; tool_calls?: unknown[]; tool_call_id?: string; name?: string };
 type Step = { tool: string; title: string; ok: boolean };
@@ -459,6 +462,7 @@ export function Sparky() {
                         <Pixel art={SPARKY} size={22} className="mt-1 shrink-0" />
                         <div className="min-w-0 flex-1">
                           {m.content.trim() && <Rich text={m.content} />}
+                          <ToolResults results={toolResultsBefore(chat.messages, index)} />
                           {steps.length > 0 && <StepChips steps={steps} />}
                         </div>
                       </div>
@@ -568,4 +572,89 @@ function groupChats(chats: Chat[]): [string, Chat[]][] {
     groups[i][1].push(c);
   }
   return groups.filter(([, list]) => list.length);
+}
+
+
+// ── Results Sparky's tools returned, shown as the app's own components ──────
+
+const PEOPLE_TOOLS = new Set(["create_lead_agent", "run_lead_agent", "deep_search_prospects", "list_prospects", "save_lookup_to_contacts"]);
+const CONTACT_ID = /"contact_id":\s*"([0-9a-f-]{36})"/g;
+
+/** Tool results between this reply and the user's message before it. */
+function toolResultsBefore(messages: Msg[], index: number): Msg[] {
+  const out: Msg[] = [];
+  for (let i = index - 1; i >= 0 && messages[i].role !== "user"; i--) if (messages[i].role === "tool") out.unshift(messages[i]);
+  return out;
+}
+
+function numberAfter(text: string, key: string): number | undefined {
+  const m = text.match(new RegExp(`"${key}":\\s*(\\d+)`));
+  return m ? Number(m[1]) : undefined;
+}
+
+function ToolResults({ results }: { results: Msg[] }) {
+  const ids: string[] = [];
+  let low: { balance?: number; needed?: number } | null = null;
+  for (const r of results) {
+    const text = r.content || "";
+    if (r.name ? !PEOPLE_TOOLS.has(r.name) : !text.includes('"people"')) continue;
+    for (const m of text.matchAll(CONTACT_ID)) if (!ids.includes(m[1])) ids.push(m[1]);
+    if (text.includes('"insufficient_balance"')) low = { balance: numberAfter(text, "balance_cents"), needed: numberAfter(text, "needed_cents") };
+  }
+  if (!ids.length && !low) return null;
+  return (
+    <div className="mt-3 space-y-3">
+      {ids.length > 0 && <FoundContacts ids={ids.slice(0, 50)} total={ids.length} />}
+      {low && <TopUpCard balanceCents={low.balance} neededCents={low.needed} />}
+    </div>
+  );
+}
+
+/** Contacts Sparky found, loaded from Contacts and shown with the same row as the Contacts list. */
+function FoundContacts({ ids, total }: { ids: string[]; total: number }) {
+  const router = useRouter();
+  const { data } = useSWR<{ items?: Contact[] }>(`/api/contacts/?page_size=50&ids=${ids.join(",")}`, fetcher);
+  const items = data?.items ?? [];
+  if (data && !items.length) return null;
+  return (
+    <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-white">
+      <div className="flex items-center justify-between border-b border-zinc-100 px-4 py-2 text-xs font-medium text-zinc-500">
+        <span>{total} {total === 1 ? "contact" : "contacts"} added</span>
+        <Link href="/contacts" className="text-brand-700 hover:text-brand-800">Open Contacts</Link>
+      </div>
+      {!data ? (
+        <div className="px-4 py-3 text-sm text-zinc-400">Loading…</div>
+      ) : (
+        <ul className="divide-y divide-zinc-100">
+          {items.map((c) => (
+            <li key={c.id}><ContactListItem c={c} detail="full" onOpen={() => router.push(`/contacts/${c.id}`)} /></li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+const dollars = (c?: number) => (c == null || Number.isNaN(c) ? "" : `$${(c / 100).toFixed(2)}`);
+
+/** The wallet can't cover the next found contact: top up from here. */
+function TopUpCard({ balanceCents, neededCents }: { balanceCents?: number; neededCents?: number }) {
+  return (
+    <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4">
+      <div className="text-sm font-semibold text-zinc-900">Wallet: {dollars(balanceCents) || "too low"}</div>
+      <p className="mt-0.5 text-sm text-zinc-600">
+        Found contacts cost from {dollars(neededCents) || "$0.17"}. Charged only when a verified email or phone comes back.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {[1000, 2000, 5000].map((c) => (
+          <Link key={c} href={`/billing?tab=lookups&topup=${c}`} className="rounded-lg bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-800">
+            Add ${c / 100}
+          </Link>
+        ))}
+        <Link href="/billing?tab=lookups&topup=custom" className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-50">
+          Other amount
+        </Link>
+      </div>
+    </div>
+  );
 }

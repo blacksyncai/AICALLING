@@ -9,7 +9,7 @@ import { BulkActionBar } from "@/components/contacts/BulkActionBar";
 import { ContactsBoard } from "@/components/contacts/ContactsBoard";
 import { CrmImportModal } from "@/components/contacts/CrmImportModal";
 import { ImportContactsModal } from "@/components/contacts/ImportContactsModal";
-import { CONTACT_STATUSES, ContactAvatar, DncBadge, StatusPill, TagChip } from "@/components/contacts/shared";
+import { CONTACT_STATUSES, ContactAvatar, ContactListItem, DncBadge, StatusPill, TagChip } from "@/components/contacts/shared";
 import { Button, Card, EmptyState, Input, Notice, PageHeader, Select, Spinner } from "@/components/ui";
 import { fetcher } from "@/lib/api";
 import type { Campaign, ContactList } from "@/lib/types";
@@ -293,26 +293,7 @@ export default function ContactsPage() {
               <ul className={cn("divide-y divide-zinc-100 sm:hidden", isLoading && "opacity-60")}>
                 {items.map((c) => (
                   <li key={c.id}>
-                    <button onClick={() => router.push(`/contacts/${c.id}`)} className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-zinc-50">
-                      <ContactAvatar name={c.name || c.phone} />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate font-semibold text-zinc-900">{c.name || "Unnamed"}</span>
-                          {c.do_not_call && <DncBadge />}
-                        </div>
-                        <div className="truncate text-xs text-zinc-500">{[c.company, c.role].filter(Boolean).join(" · ") || formatPhone(c.phone)}</div>
-                        <div className="mt-1.5 flex items-center gap-2">
-                          <StatusPill status={c.status} label={outcomeLabel(c.status)} />
-                          {!!c.last_call_seconds && (
-                            <span className="inline-flex items-center gap-1 text-xs tabular-nums text-zinc-400">
-                              <Timer className="h-3 w-3" />
-                              {clock(c.last_call_seconds)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <span className="shrink-0 self-start pt-0.5 text-[11px] text-zinc-400">{c.last_called_at ? timeAgo(c.last_called_at) : "Never"}</span>
-                    </button>
+                    <ContactListItem c={c} onOpen={() => router.push(`/contacts/${c.id}`)} />
                   </li>
                 ))}
               </ul>

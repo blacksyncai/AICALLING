@@ -1,7 +1,44 @@
 "use client";
 
+import { Timer } from "lucide-react";
+import type { Contact } from "@/lib/types";
 import { Badge } from "@/components/ui";
-import { OUTCOME_TONE, cn, humanize } from "@/lib/utils";
+import { OUTCOME_TONE, cn, formatPhone, humanize, outcomeLabel, timeAgo } from "@/lib/utils";
+
+const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+
+/** One contact as a compact row (the Contacts list on phones, and contacts Sparky finds). Opens the contact. */
+export function ContactListItem({ c, onOpen, detail = "company" }: { c: Contact; onOpen: () => void; detail?: "company" | "full" }) {
+  const sub = [c.role, c.company].filter(Boolean).join(" · ");
+  return (
+    <button onClick={onOpen} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-zinc-50 active:bg-zinc-50">
+      <ContactAvatar name={c.name || c.phone || c.email} />
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate font-semibold text-zinc-900">{c.name || "Unnamed"}</span>
+          {c.do_not_call && <DncBadge />}
+        </div>
+        <div className="truncate text-xs text-zinc-500">{sub || formatPhone(c.phone)}</div>
+        {detail === "full" && (c.email || c.phone) && (
+          <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs tabular-nums text-zinc-600">
+            {c.phone && <span>{formatPhone(c.phone)}</span>}
+            {c.email && <span className="truncate">{c.email}</span>}
+          </div>
+        )}
+        <div className="mt-1.5 flex items-center gap-2">
+          <StatusPill status={c.status} label={outcomeLabel(c.status)} />
+          {!!c.last_call_seconds && (
+            <span className="inline-flex items-center gap-1 text-xs tabular-nums text-zinc-400">
+              <Timer className="h-3 w-3" />
+              {clock(c.last_call_seconds)}
+            </span>
+          )}
+        </div>
+      </div>
+      <span className="shrink-0 self-start pt-0.5 text-[11px] text-zinc-400">{c.last_called_at ? timeAgo(c.last_called_at) : "Never"}</span>
+    </button>
+  );
+}
 
 export const CONTACT_STATUSES = [
   "new",
