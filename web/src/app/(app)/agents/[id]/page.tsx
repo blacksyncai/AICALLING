@@ -1000,7 +1000,7 @@ const SCREENER_OPTIONS: { value: NonNullable<Agent["screener_action"]>; label: s
 
 const TRANSFER_OPTIONS: { value: NonNullable<Agent["transfer_mode"]>; label: string; hint: string }[] = [
   { value: "warm", label: "Introduce the call first", hint: "The caller holds while the agent calls you, tells you who it is and what they want, then connects you. If you don’t pick up, it books a time instead." },
-  { value: "cold", label: "Send it straight through", hint: "The call goes straight to your number. If nobody answers, the call ends." },
+  { value: "cold", label: "Send it straight through", hint: "The caller hears ringing while we call your number, then you're connected. If nobody answers, the agent offers a callback." },
 ];
 
 const DEFAULT_HANDOFF =

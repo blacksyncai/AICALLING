@@ -1234,6 +1234,11 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
             from app.agent import call_transfer
             if cfg.get("transfer_mode") == "warm" and (session_ref.get("dial") or {}).get("trunk_id"):
                 return await _warm_transfer(context)
+            if (session_ref.get("dial") or {}).get("trunk_id"):
+                # Dial the teammate ourselves on the line that placed this call and join the two legs. A carrier
+                # handoff (SIP REFER) can be "accepted" and never ring anyone (Dec 22: Starlink's transfer to
+                # Steve never rang), and Plivo only takes REFERs to its own trunk domain.
+                return await _bridge_transfer(context)
             sip_identity = call_transfer.caller_identity(ctx.room.remote_participants.values())
             if not sip_identity:
                 log.warning("call_transfer_no_sip_caller", call_log_id=run.call_log_id,
@@ -1291,6 +1296,112 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 if run.trace:
                     run.trace.mark("tool_result", speech=context.speech_handle, tool="transfer_call", status="unknown_no_retry")
                 return "Transfer is not confirmed. Do not retry automatically; offer a teammate callback."
+
+        async def _bridge_transfer(context: RunContext) -> str:
+            """Ring the teammate from our own line while the caller hears ringing; when they answer, both calls are
+            joined and the agent leaves. Nobody answers: the caller is still with the agent, which offers a callback."""
+            from datetime import timedelta
+            from livekit import api as _lkapi
+            from livekit import rtc
+            from livekit.agents.llm import StopResponse as _Stop
+            from app.services.outbound_call import validate_e164
+
+            if run.transferring or run.handed_off:
+                return "A transfer is already in progress. Wait for it."
+            try:
+                number = validate_e164(transfer_to)
+            except ValueError:
+                return ("Transfer destination is not a valid phone number. Offer a callback and ask the team to check "
+                        "its transfer setting.")
+            try:  # let "connecting you now" finish first
+                await asyncio.wait_for(context.wait_for_playout(), timeout=12)
+            except asyncio.TimeoutError:
+                pass
+            if context.speech_handle.interrupted:
+                return "Transfer cancelled before connecting; respond to what the caller just said."
+            session = session_ref["session"]
+            dial = session_ref["dial"]
+            ring = max(10, min(60, int(cfg.get("transfer_ring_seconds") or 25)))
+            teammate = f"transfer_{number.lstrip('+')}_{int(_t.time())}"
+            caller_ids = {p.identity for p in ctx.room.remote_participants.values()
+                          if getattr(p, "kind", None) == rtc.ParticipantKind.PARTICIPANT_KIND_SIP}
+            caller_left = asyncio.Event()
+
+            def _left(p) -> None:
+                if p.identity in caller_ids:
+                    caller_left.set()
+
+            ctx.room.on("participant_disconnected", _left)
+            run.transferring = True
+            log.info("bridge_transfer_started", call_log_id=run.call_log_id, ring_seconds=ring)
+            lk = _lkapi.LiveKitAPI(url=settings.livekit_url, api_key=settings.livekit_api_key,
+                                   api_secret=settings.livekit_api_secret)
+            error, sip_code = "", None
+            try:
+                dial_task = asyncio.create_task(lk.sip.create_sip_participant(_lkapi.CreateSIPParticipantRequest(
+                    sip_trunk_id=dial["trunk_id"], sip_call_to=number, sip_number=dial.get("from") or "",
+                    room_name=ctx.room.name, participant_identity=teammate, participant_name="Teammate",
+                    play_dialtone=True, ringing_timeout=timedelta(seconds=ring), wait_until_answered=True,
+                    krisp_enabled=True), timeout=ring + 15))
+                left_task = asyncio.create_task(caller_left.wait())
+                done, _ = await asyncio.wait({dial_task, left_task}, timeout=ring + 20,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                if left_task in done:
+                    error = "caller hung up"
+                    dial_task.cancel()
+                elif dial_task in done:
+                    left_task.cancel()
+                    exc = dial_task.exception()
+                    if exc is not None:
+                        error = str(getattr(exc, "message", "") or exc)[:200] or type(exc).__name__
+                        sip_code = getattr(exc, "sip_status_code", None) or (getattr(exc, "metadata", None) or {}).get("sip_status_code")
+                else:
+                    error = "timed out"
+                    dial_task.cancel()
+                    left_task.cancel()
+            except Exception as exc:
+                error = str(exc)[:200] or type(exc).__name__
+            finally:
+                await lk.aclose()
+                run.transferring = False
+
+            if not error:
+                log.info("bridge_transfer_connected", call_log_id=run.call_log_id)
+                run.outcome, run.handed_off = "transferred", True
+                if run.ended_wall is None:
+                    run.ended_wall = _t.time()  # the agent's part of the call ends here
+                _record("transfer_call", {"to": transfer_to, "mode": "bridge"}, {"status": "connected"})
+                run.post_task = asyncio.create_task(_post_run_outcome(run, "transferred"))
+                try:
+                    session.interrupt()
+                except Exception:
+                    pass
+
+                def _hang_up_both(p) -> None:  # when either one hangs up, end the other leg too
+                    if p.identity == teammate or p.identity in caller_ids:
+                        asyncio.create_task(_delete_room(ctx.room.name))
+
+                ctx.room.on("participant_disconnected", _hang_up_both)
+                ctx.room.off("participant_disconnected", _left)
+
+                async def _leave() -> None:  # stop listening/speaking; the two people keep talking
+                    await asyncio.sleep(0.3)
+                    session.shutdown(drain=False)
+                asyncio.create_task(_leave())
+                raise _Stop()
+            ctx.room.off("participant_disconnected", _left)
+            reason = ("caller_left" if error == "caller hung up" else
+                      "busy" if sip_code in (486, 600) or "busy" in error.lower() else
+                      "declined" if sip_code == 603 or "decline" in error.lower() else "no_answer")
+            log.info("bridge_transfer_not_connected", call_log_id=run.call_log_id, reason=reason, sip_status_code=sip_code,
+                     error=error[:120])
+            _record("transfer_call", {"to": transfer_to, "mode": "bridge"},
+                    {"status": reason, **({"sip_status_code": sip_code} if sip_code else {})}, success=False)
+            if reason == "caller_left":
+                await _delete_room(ctx.room.name)  # don't leave the teammate's phone ringing into an empty call
+                raise _Stop()
+            from app.agent import handoff
+            return handoff.not_connected(reason if reason != "busy" else "declined", bool(cfg.get("enable_booking")))
 
         async def _warm_transfer(context: RunContext) -> str:
             """Hold the caller, call the teammate and brief them, then put the caller through. If nobody takes
