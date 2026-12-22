@@ -1402,6 +1402,26 @@ async def list_crm_integrations(s: Session, args: dict) -> dict:
     return {"connected": conns, "available": sorted(names), "url": link("/integrations")}
 
 
+@tool("update_crm_sync", "Change how calls sync to a CRM",
+      """Turns call logging on or off for a connected CRM, and whether calls to people who aren't in the CRM yet
+create a contact there. only_connected=true syncs only calls where someone answered (no failed dials or
+no-answers). min_seconds skips calls shorter than that. Only what you pass changes.""",
+      {"crm": CRM, "log_calls": {"type": "boolean"}, "create_contacts": {"type": "boolean"},
+       "only_connected": {"type": "boolean"}, "min_seconds": {"type": "integer", "minimum": 0, "maximum": 3600}},
+      ["crm"], read_only=False, idempotent=True)
+async def update_crm_sync(s: Session, args: dict) -> dict:
+    from app.routers.crm import SettingsIn, update_settings
+
+    fields = {k: args[k] for k in ("log_calls", "create_contacts", "only_connected", "min_seconds") if args.get(k) is not None}
+    if not fields:
+        raise ToolError("Nothing to change.")
+    c = await update_settings(_crm_key(args), SettingsIn(**fields), s.need_manager(), s.db)
+    st = c.get("settings") or {}
+    return {"crm": _crm_key(args), "status": c.get("status"),
+            "settings": {k: st.get(k) for k in ("log_calls", "create_contacts", "only_connected", "min_seconds")},
+            "url": link("/integrations")}
+
+
 @tool("crm_import_options", "CRM import filters", "The filters a CRM import can use (tags, stages, sources, lists…).",
       {"crm": CRM}, ["crm"])
 async def crm_import_options(s: Session, args: dict) -> dict:

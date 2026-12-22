@@ -115,6 +115,10 @@ def test_radar_from_the_assistant(client, make_client, http_mock):  # noqa: F811
     try:
         crms, err = _tool(anon, token, "list_crm_integrations")
         assert not err and any(c["crm"] == "close" for c in crms["connected"])
+        synced, err = _tool(anon, token, "update_crm_sync", {"crm": "close", "create_contacts": True, "only_connected": True})
+        assert not err and synced["settings"]["create_contacts"] is True and synced["settings"]["only_connected"] is True, synced
+        conns = client.get("/api/integrations/crm/").json()["connections"]
+        assert next(c for c in conns if c["provider"] == "close")["settings"]["create_contacts"] is True
         scan, err = _tool(anon, token, "radar_scan", {"crm": "close"})
         assert not err, scan
         plays = {p["play"]: p for p in scan["plays"]}
