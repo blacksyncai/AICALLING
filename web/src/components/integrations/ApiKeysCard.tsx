@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { KeyRound, Plus, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { useToast } from "@/components/toast";
@@ -18,7 +19,12 @@ export function ApiKeysCard({ keys, onChange }: { keys: ApiKey[]; onChange: () =
     <Card>
       <CardHeader
         title="API keys"
-        description="Lets other apps add contacts and start calls in your account. Keep keys private, like a password."
+        description={
+          <>
+            Lets other apps add contacts, start calls and look up owners in your account. Keep keys private, like a password.{" "}
+            <Link href="/api-docs" className="font-medium text-brand-700 hover:text-brand-800">API docs</Link>
+          </>
+        }
         action={
           keys.length > 0 && (
             <Button variant="primary" size="sm" onClick={() => setCreating(true)} className="shrink-0">

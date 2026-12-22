@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { ChevronDown, Eye, EyeOff, Pencil, Plus, Send, Trash2, Webhook as WebhookIcon } from "lucide-react";
 import { useState } from "react";
 import { useToast } from "@/components/toast";
@@ -23,7 +24,9 @@ export function WebhooksCard({ webhooks, events, onChange }: { webhooks: Webhook
         title="Webhooks"
         description={
           <>
-            Send calls, booked meetings and new contacts to Zapier, Make, your CRM or any app that accepts webhooks.
+            Send finished calls, booked meetings, interested leads and new contacts to n8n, Zapier, Make, your CRM or any app
+            that accepts webhooks. Payloads are signed and retried.{" "}
+            <Link href="/api-docs#webhooks" className="font-medium text-brand-700 hover:text-brand-800">How to verify them</Link>
           </>
         }
         action={

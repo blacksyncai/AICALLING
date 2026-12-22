@@ -11,12 +11,14 @@ export const EVENT_LABEL: Record<WebhookEvent, string> = {
   "call.completed": "Call finished",
   "meeting.booked": "Meeting booked",
   "contact.created": "New contact",
+  "contact.qualified": "Interested lead",
 };
 
 export const EVENT_INFO: Record<WebhookEvent, string> = {
   "call.completed": "Every finished call, with the outcome, summary and details the agent collected",
   "meeting.booked": "When an agent books a meeting, with the time and the contact's details",
   "contact.created": "When a contact is added, from a list import, a form or another app",
+  "contact.qualified": "When a call ends with the person interested, qualified, booked or transferred",
 };
 
 export const ALL_EVENTS = Object.keys(EVENT_INFO) as WebhookEvent[];

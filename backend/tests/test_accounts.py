@@ -191,7 +191,7 @@ def test_api_keys_and_webhooks(client, make_client):
     # Webhooks: validated on save, and never delivered to private/internal addresses.
     assert c.post("/api/integrations/webhooks", json={"url": "ftp://x"}).status_code == 400
     hook = c.post("/api/integrations/webhooks", json={"url": "http://127.0.0.1:8000/internal/x"}).json()
-    assert hook["secret"].startswith("whsec_") and hook["events"] == ["call.completed", "meeting.booked", "contact.created"]
+    assert hook["secret"].startswith("whsec_") and hook["events"] == ["call.completed", "meeting.booked", "contact.created", "contact.qualified"]
     test = c.post(f"/api/integrations/webhooks/{hook['id']}/test").json()
     assert test["ok"] is False and "public" in test["error"]
 

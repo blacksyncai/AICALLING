@@ -57,7 +57,7 @@ jobs:
           tests/test_call_date_range.py
           tests/test_connector_tools.py
           tests/test_ghl.py
-          tests/test_prospector.py tests/test_call_review.py tests/test_bandwidth.py tests/test_opener_ab.py tests/test_public_contacts.py
+          tests/test_prospector.py tests/test_call_review.py tests/test_bandwidth.py tests/test_opener_ab.py tests/test_public_contacts.py tests/test_webhook_delivery.py tests/test_skip_trace_api.py
 
   web:
     runs-on: ubuntu-latest

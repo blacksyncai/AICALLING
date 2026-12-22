@@ -303,13 +303,29 @@ def _balance(usage: dict | None) -> dict | None:
     return {k: usage.get(k) for k in ("credits", "unlimited", "free_remaining", "balance_cents", "price_cents")}
 
 
+_REFUSAL_FIELDS = ("code", "price_cents", "count", "total_cents", "balance_cents", "free_daily", "needed", "available")
+
+
 def _refused(resp):
+    """A refused lookup as the API's error: the message plus what's needed to act on it (e.g. the price)."""
     import json
 
+    from fastapi.responses import JSONResponse
+
     body = json.loads(resp.body or b"{}")
-    body.pop("usage", None)
-    raise HTTPException(status_code=resp.status_code, detail=body.get("detail") or "Lookup refused",
+    out = {"detail": body.get("detail") or "Lookup refused", **{k: body[k] for k in _REFUSAL_FIELDS if k in body}}
+    return JSONResponse(status_code=resp.status_code, content=out,
                         headers={"Retry-After": resp.headers["retry-after"]} if "retry-after" in resp.headers else None)
+
+
+async def _accepted_price(db, org, max_price_cents: int | None) -> int | None:
+    """`max_price_cents` is a ceiling: when today's per-lookup price is at or under it, that price is accepted."""
+    if max_price_cents is None:
+        return None
+    from app.services.billing import lookups
+
+    price = (await lookups.status(db, org)).get("price_cents")
+    return price if price is not None and price <= max_price_cents else max_price_cents
 
 
 @router.post("/skip-trace")
@@ -317,15 +333,17 @@ async def skip_trace(body: SkipTraceRequest, org: ApiOrgDep, db: DbDep):
     """Find a property's owner: name, mailing address, phones (mobile/landline, DNC flag) and emails.
 
     A match uses one lookup (free daily lookups first, then prepaid credits, then the lookup balance at
-    `max_price_cents` or less); no match is free. An address looked up before comes back free."""
+    `max_price_cents` or less); no match is free. Without an accepted price, a paid lookup answers 402 with
+    code "confirm_price" and price_cents, and nothing is charged. An address looked up before comes back free."""
     from fastapi.responses import JSONResponse
 
     from app.routers.lead_finder import LookupRequest, create_lookup
 
-    out = await create_lookup(LookupRequest(**_addr_fields(body), expected_price_cents=body.max_price_cents),
+    out = await create_lookup(LookupRequest(**_addr_fields(body),
+                                            expected_price_cents=await _accepted_price(db, org, body.max_price_cents)),
                               await _owner_ctx(db, org), db)
     if isinstance(out, JSONResponse):
-        _refused(out)
+        return _refused(out)
     return {**_skip_out(out["lookup"]), "cached": out.get("cached", False), "account": _balance(out.get("usage"))}
 
 
@@ -364,9 +382,9 @@ async def skip_trace_batch(body: SkipTraceBatch, background: BackgroundTasks, or
     ctx = await _owner_ctx(db, org)
     draft = await upload_batch(BatchUpload(filename="api-batch.csv", text=buf.getvalue()), ctx, db)
     started = await start_batch(uuid.UUID(draft["id"]), background, ctx, db,
-                                BatchStart(expected_price_cents=body.max_price_cents))
+                                BatchStart(expected_price_cents=await _accepted_price(db, org, body.max_price_cents)))
     if isinstance(started, JSONResponse):
-        _refused(started)
+        return _refused(started)
     return {"id": draft["id"], "status": started.get("status"), "addresses": draft["valid"],
             "invalid": draft["invalid"], "already_looked_up": draft["cached_rows"]}
 

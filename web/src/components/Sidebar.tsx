@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, ArrowUp, BarChart3, BookOpen, Bot, CalendarCheck, ChevronLeft, ChevronsUpDown, Coins, Contact, CreditCard, Hash, LayoutDashboard, LogOut, Megaphone, Menu, Lock, PhoneCall, Plug, Radar, Search, Sparkles, UserRound, UserSearch, X, Truck } from "lucide-react";
+import { ArrowRight, Code2, ArrowUp, BarChart3, BookOpen, Bot, CalendarCheck, ChevronLeft, ChevronsUpDown, Coins, Contact, CreditCard, Hash, LayoutDashboard, LogOut, Megaphone, Menu, Lock, PhoneCall, Plug, Radar, Search, Sparkles, UserRound, UserSearch, X, Truck } from "lucide-react";
 import useSWR from "swr";
 import type { Entitlements } from "@/components/billing/types";
 import { fetcher } from "@/lib/api";
@@ -53,6 +53,7 @@ const NAV: { title: string | null; items: NavItem[] }[] = [
     items: [
       { href: "/billing", label: "Billing & Usage", icon: CreditCard },
       { href: "/integrations", label: "Integrations", icon: Plug, managersOnly: true, badge: "New", badgeTone: "red" },
+      { href: "/api-docs", label: "API docs", icon: Code2, managersOnly: true },
     ],
   },
 ];

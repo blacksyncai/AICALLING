@@ -175,7 +175,7 @@ class ApiKey(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
 
 
-WEBHOOK_EVENTS = ("call.completed", "meeting.booked", "contact.created")
+WEBHOOK_EVENTS = ("call.completed", "meeting.booked", "contact.created", "contact.qualified")
 
 
 class WebhookEndpoint(Base):

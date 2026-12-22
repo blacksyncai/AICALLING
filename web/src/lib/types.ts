@@ -519,7 +519,7 @@ export interface ContactList {
 
 // ── Integrations ──────────────────────────────────────────────────────────────
 
-export type WebhookEvent = "call.completed" | "meeting.booked" | "contact.created";
+export type WebhookEvent = "call.completed" | "meeting.booked" | "contact.created" | "contact.qualified";
 
 export interface ApiKey {
   id: string;

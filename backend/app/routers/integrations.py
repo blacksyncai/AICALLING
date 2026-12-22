@@ -145,8 +145,12 @@ async def delete_webhook(hook_id: uuid.UUID, ctx: ManagerDep, db: DbDep):
 
 
 @router.post("/webhooks/{hook_id}/test")
-async def test_webhook(hook_id: uuid.UUID, ctx: ManagerDep, db: DbDep):
+async def test_webhook(hook_id: uuid.UUID, ctx: ManagerDep, db: DbDep, event: str | None = None):
+    """Send one sample event to this webhook's own URL (never anywhere else; no retries)."""
     hook = await _hook(db, ctx, hook_id)
-    event = (hook.events or list(WEBHOOK_EVENTS))[0]
+    subscribed = hook.events or list(WEBHOOK_EVENTS)
+    if event is not None and event not in subscribed:
+        raise HTTPException(status_code=400, detail=f"This webhook isn't subscribed to {event}.")
+    event = event or subscribed[0]
     status, error = await deliver(hook.id, event, {**SAMPLE_EVENT, "test": True})
     return {"ok": status is not None and status < 400, "status": status, "error": error, "event": event}

@@ -129,3 +129,24 @@ def test_admin_moves_api_keys_and_copies_crm_to_new_account(client, make_client,
     assert asyncio.run(check()) == [("followupboss", "enc", {"log_calls": True})]
     r = make_client().post("/api/v1/skip-trace", headers={"Authorization": f"Bearer {key}"}, json=_addr(9))
     assert r.status_code == 200  # same key, now billed to New Co
+
+
+def test_paid_lookup_needs_an_accepted_price(client, make_client, provider):
+    _, c = _account(client, make_client, name="Price Co", credits=0)
+    h = _key(c)
+    api = make_client()
+    before = client.get("/api/admin/billing/settings").json()["property_lookup_price_cents"]
+    client.patch("/api/admin/billing/settings", json={"property_lookup_price_cents": 25})
+    try:
+        r = api.post("/api/v1/skip-trace", headers=h, json=_addr(31))
+        assert r.status_code == 402 and r.json()["code"] == "confirm_price" and r.json()["price_cents"] == 25
+        assert "usage" not in r.json()
+        # A ceiling under today's price isn't accepted; one at or above it is (then the balance decides).
+        r = api.post("/api/v1/skip-trace", headers=h, json={**_addr(31), "max_price_cents": 20})
+        assert r.json()["code"] == "confirm_price"
+        r = api.post("/api/v1/skip-trace", headers=h, json={**_addr(31), "max_price_cents": 40})
+        assert r.status_code == 402 and r.json()["code"] == "insufficient_balance"
+        assert provider.calls == []  # nothing looked up, nothing charged
+    finally:
+        client.patch("/api/admin/billing/settings", json={"property_lookup_price_cents": before} if before
+                     else {"clear_lookup_price": True})

@@ -169,40 +169,60 @@ def is_public_url(url: str) -> bool:
         return False
 
 
-async def deliver(endpoint_id: uuid.UUID, event: str, data: dict) -> tuple[int | None, str | None]:
-    """POST one event to one endpoint and record the result."""
+# Waits before each retry of a failed delivery (network error, 429 or 5xx): about 6 minutes in all.
+RETRY_DELAYS = (10, 60, 300)
+
+
+async def deliver(endpoint_id: uuid.UUID, event: str, data: dict, retries: bool = False) -> tuple[int | None, str | None]:
+    """POST one event to one endpoint and record the result. With retries, a network error, 429 or 5xx is
+    retried after RETRY_DELAYS; every attempt carries the same event id (X-BlackSync-Delivery) so the
+    receiver can ignore repeats."""
     from app.database import AsyncSessionLocal
 
-    async with AsyncSessionLocal() as db:
-        ep = await db.get(WebhookEndpoint, endpoint_id)
-        if not ep:
-            return None, "Endpoint not found"
-        body = json.dumps({
-            "id": f"evt_{uuid.uuid4().hex}", "event": event,
-            "created_at": datetime.now(timezone.utc).isoformat(), "data": data,
-        }, default=str).encode()
-        status, error = None, None
-        if not await asyncio.to_thread(is_public_url, ep.url):
-            error = "URL must point to a public internet address"
-        else:
-            try:
-                # No redirects: a public URL must not bounce the request somewhere internal.
-                async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-                    resp = await client.post(ep.url, content=body, headers={
-                        "Content-Type": "application/json",
-                        "User-Agent": "BlackSync-Webhooks/1.0",
-                        "X-BlackSync-Event": event,
-                        "X-BlackSync-Signature": sign(ep.secret, body),
-                    })
-                status = resp.status_code
-                if status >= 400:
-                    error = resp.text[:300] or f"HTTP {status}"
-            except Exception as exc:
-                error = str(exc)[:300] or exc.__class__.__name__
-        ep.last_status, ep.last_error, ep.last_sent_at = status, error, datetime.now(timezone.utc)
-        await db.commit()
-        log.info("webhook_delivered", endpoint=str(endpoint_id), webhook_event=event, status=status, error=error)
-        return status, error
+    event_id = f"evt_{uuid.uuid4().hex}"
+    body = json.dumps({
+        "id": event_id, "event": event,
+        "created_at": datetime.now(timezone.utc).isoformat(), "data": data,
+    }, default=str).encode()
+    delays = RETRY_DELAYS if retries else ()
+    status, error = None, None
+    for attempt in range(1, len(delays) + 2):
+        async with AsyncSessionLocal() as db:
+            ep = await db.get(WebhookEndpoint, endpoint_id)
+            if not ep:
+                return None, "Endpoint not found"
+            if attempt > 1 and not ep.active:
+                return status, error
+            status, error, retryable = None, None, False
+            if not await asyncio.to_thread(is_public_url, ep.url):
+                error = "URL must point to a public internet address"
+            else:
+                try:
+                    # No redirects: a public URL must not bounce the request somewhere internal.
+                    async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+                        resp = await client.post(ep.url, content=body, headers={
+                            "Content-Type": "application/json",
+                            "User-Agent": "BlackSync-Webhooks/1.0",
+                            "X-BlackSync-Event": event,
+                            "X-BlackSync-Delivery": event_id,
+                            "X-BlackSync-Attempt": str(attempt),
+                            "X-BlackSync-Signature": sign(ep.secret, body),
+                        })
+                    status = resp.status_code
+                    if status >= 400:
+                        error = resp.text[:300] or f"HTTP {status}"
+                        retryable = status == 429 or status >= 500
+                except Exception as exc:
+                    error = str(exc)[:300] or exc.__class__.__name__
+                    retryable = True
+            ep.last_status, ep.last_error, ep.last_sent_at = status, error, datetime.now(timezone.utc)
+            await db.commit()
+        log.info("webhook_delivered", endpoint=str(endpoint_id), webhook_event=event, status=status,
+                 error=error, attempt=attempt)
+        if not retryable or attempt > len(delays):
+            return status, error
+        await asyncio.sleep(delays[attempt - 1])
+    return status, error
 
 
 async def emit_event(org_id: uuid.UUID | None, event: str, data: dict) -> None:
@@ -218,6 +238,6 @@ async def emit_event(org_id: uuid.UUID | None, event: str, data: dict) -> None:
     for ep in endpoints:
         if ep.events and event not in ep.events:
             continue
-        task = asyncio.create_task(deliver(ep.id, event, data))
+        task = asyncio.create_task(deliver(ep.id, event, data, retries=True))
         _BACKGROUND.add(task)
         task.add_done_callback(_BACKGROUND.discard)

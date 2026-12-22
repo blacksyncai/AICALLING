@@ -24,6 +24,11 @@ A key only sees its own account. Anything in another account answers `404`.
 | PATCH | `/contacts/{id}` | Change a contact (send only what changes) |
 | DELETE | `/contacts/{id}` | Remove a contact (its past calls stay in call history) |
 | POST | `/calls` | Have an agent call a contact or a number now |
+| GET | `/calls?limit=`, `/calls/{id}` | Recent calls / one call with transcript |
+| POST | `/skip-trace` | Property owner lookup (Lead Finder) |
+| GET | `/skip-trace/{id}` | A lookup already run (free) |
+| POST | `/skip-trace/batch` | Many addresses in the background |
+| GET | `/skip-trace/batch/{id}` | Batch progress and results |
 
 ## Contacts
 
@@ -110,12 +115,66 @@ Returns the updated contact.
 
 Returns `204`. The contact's calls stay in call history, unlinked from the contact.
 
+## Lead Finder (skip trace)
+
+`POST /skip-trace` with `{"address": "123 Main St, Erie, PA 16503", "max_price_cents": 15}` (or `street`, `city`, `state`, `zip`).
+
+Pricing is the same as Lead Finder in the app:
+
+- **Order:** free daily lookups are used first, then prepaid lookup credits, then the lookup balance.
+- **Free cases:** no match is free, and a repeat address is free.
+- **Price ceiling:** `max_price_cents` is the most the caller accepts per paid lookup. Today's price is used if it's at or under that.
+- **No accepted price:** the API answers `402` with `{"code": "confirm_price", "price_cents": N}` and charges nothing.
+- **Response:** `{id, found, owner: {name, mailing_address}, phones: [{number, type, dnc}], emails, cached, account}`.
+
+`POST /skip-trace/batch` takes `{"addresses": [...], "max_price_cents": 15}` and answers `202`. Poll `GET /skip-trace/batch/{id}` until `status` is `done`.
+
+## Webhooks
+
+Register a URL under **Integrations → Webhooks**. Events:
+
+- `call.completed`
+- `meeting.booked`
+- `contact.qualified` (outcome is interested, qualified, meeting_booked or transferred)
+- `contact.created`
+
+**Send test** posts one sample event to that webhook's own URL, with no retries.
+
+Body: `{"id": "evt_…", "event": "...", "created_at": "...", "data": {...}}`.
+
+Headers:
+
+| Header | Value |
+| --- | --- |
+| `X-BlackSync-Event` | The event name |
+| `X-BlackSync-Delivery` | The event id; the same on every retry, so receivers can ignore repeats |
+| `X-BlackSync-Attempt` | The attempt number |
+| `X-BlackSync-Signature` | `sha256=` + the HMAC-SHA256 of the raw body, keyed with the webhook secret (`whsec_…`) |
+
+**Retries:** a timeout, network error, `429` or `5xx` is retried after about 10 seconds, 1 minute and 5 minutes. Other `4xx` responses are not retried. The receiver should answer 2xx within 10 seconds.
+
+## n8n and Zapier
+
+- **Push leads in:**
+  - Use an HTTP Request node (n8n) or "Webhooks by Zapier → Custom Request".
+  - Send `POST /contacts` with the extra columns under `variables`.
+  - Re-sending the same phone updates the contact, so re-runs are safe.
+- **Get outcomes back:**
+  - Use a Webhook trigger node (n8n) or Catch Hook (Zapier), and register its URL for `call.completed`, `contact.qualified` and `meeting.booked`.
+  - Route on `event` and `data.outcome`.
+- **Skip trace:**
+  - `POST /skip-trace` with `max_price_cents`. If `found` is true, `POST /contacts` with the owner's first phone.
+  - A `402 confirm_price` response means the price is above `max_price_cents`.
+
+The same guide is in the app at `/api-docs`.
+
 ## Errors
 
 | Code | Meaning |
 | --- | --- |
 | `400` | The request is invalid (for example a bad phone number or an unknown status) |
 | `401` | The API key is missing or wrong |
-| `402` | Not enough credits to place a call |
+| `402` | Not enough credits or funds, or a lookup price to accept (see `code`, `price_cents`) |
+| `429` | Too many requests; wait for `Retry-After` |
 | `404` | Not found in this account |
 | `422` | The JSON body doesn't match the shapes above |

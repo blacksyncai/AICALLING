@@ -1347,6 +1347,12 @@ async def emit_call_events(call_id: uuid.UUID) -> None:
                                           "to_phone": call.from_phone if call.call_type == "inbound" else call.to_phone})
     if call.outcome == "meeting_booked":
         await emit_event(call.org_id, "meeting.booked", data)
+    if call.outcome in QUALIFIED_OUTCOMES and lead:
+        await emit_event(call.org_id, "contact.qualified", data)
+
+
+# Outcomes that send contact.qualified: the person showed real interest on this call.
+QUALIFIED_OUTCOMES = frozenset({"interested", "qualified", "meeting_booked", "transferred"})
 
 
 # Singleton (name kept for existing imports)
