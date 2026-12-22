@@ -65,3 +65,50 @@ def test_patch_get_and_delete(client, make_client):
     assert api.delete(f"/api/v1/contacts/{cid}", headers=h).status_code == 204
     assert api.get(f"/api/v1/contacts/{cid}", headers=h).status_code == 404
     assert c.get("/api/contacts").json()["total"] == 0
+
+
+def test_list_paginates_with_cursor_offset_and_total(client, make_client):
+    import asyncio
+    from datetime import datetime, timezone
+
+    from sqlalchemy import update
+
+    from app.database import AsyncSessionLocal
+    from app.models.lead import Lead
+
+    c, api, h = _api(client, make_client, "Pages Co")
+    ids = [api.post("/api/v1/contacts", headers=h, json={"phone": f"+1415555{n:04d}"}).json()["id"] for n in range(7)]
+
+    # Old shape still works: newest first, default limit.
+    plain = api.get("/api/v1/contacts", headers=h).json()
+    assert [x["id"] for x in plain["contacts"]] == ids[::-1] and plain["total"] == 7 and plain["has_more"] is False
+
+    def walk_cursor():
+        seen, url = [], "/api/v1/contacts?limit=3"
+        while url:
+            page = api.get(url, headers=h).json()
+            assert page["total"] == 7 and len(page["contacts"]) <= 3
+            seen += [x["id"] for x in page["contacts"]]
+            url = page["next"] and page["next"].split("testserver", 1)[-1]
+            assert bool(page["next"]) == page["has_more"] == bool(page["next_cursor"])
+        return seen
+
+    assert walk_cursor() == ids[::-1]
+
+    # Bulk imports share a timestamp: the cursor still visits each contact exactly once.
+    same = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+
+    async def flatten():
+        async with AsyncSessionLocal() as db:
+            await db.execute(update(Lead).where(Lead.id.in_([__import__("uuid").UUID(i) for i in ids])).values(created_at=same))
+            await db.commit()
+
+    asyncio.run(flatten())
+    tied = walk_cursor()
+    assert sorted(tied) == sorted(ids) and len(set(tied)) == 7
+
+    off = api.get("/api/v1/contacts?limit=3&offset=6", headers=h).json()
+    assert len(off["contacts"]) == 1 and off["offset"] == 6 and off["has_more"] is False
+    assert api.get("/api/v1/contacts?limit=501", headers=h).status_code == 422
+    assert api.get("/api/v1/contacts?limit=500", headers=h).status_code == 200
+    assert api.get("/api/v1/contacts?cursor=garbage", headers=h).status_code == 400

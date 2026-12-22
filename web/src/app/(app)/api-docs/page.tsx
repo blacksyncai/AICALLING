@@ -109,7 +109,7 @@ const me = await fetch(BLACKSYNC + "/me", { headers }).then((r) => r.json());
               ["GET", "/me", "Check a key; the account and its credit balance"],
               ["GET", "/agents", "Your agents (id, name, status)"],
               ["GET", "/campaigns", "Your campaigns (id, name, status)"],
-              ["GET", "/contacts?phone=&limit=", "Contacts, newest first; phone finds one number in any format"],
+              ["GET", "/contacts?limit=&cursor=&phone=", "Contacts, newest first, up to 500 a page; see paging below"],
               ["POST", "/contacts", "Add a contact, or update the one with that phone number"],
               ["GET", "/contacts/{id}", "One contact"],
               ["PATCH", "/contacts/{id}", "Change a contact (send only what changes)"],
@@ -136,6 +136,21 @@ const me = await fetch(BLACKSYNC + "/me", { headers }).then((r) => r.json());
             <li>Sent variables merge into the contact&apos;s current ones. An empty value (<C>&quot;&quot;</C> or <C>null</C>) removes one.</li>
             <li>Responses return them as <C>custom_fields</C>; <C>custom_fields</C> is accepted on requests too.</li>
           </ul>
+
+          <H3>List and page through contacts</H3>
+          <p>
+            <C>GET /contacts</C> returns the newest first, with <C>limit</C> up to 500 (default 50). Each page has <C>total</C>,{" "}
+            <C>has_more</C>, <C>next_cursor</C> and a ready-made <C>next</C> link: keep following <C>next</C> until{" "}
+            <C>has_more</C> is false. The cursor doesn&apos;t skip or repeat contacts when new ones arrive meanwhile;{" "}
+            <C>offset</C> works too, but pages can shift.
+          </p>
+          <Code lang="javascript">{`let url = BLACKSYNC + "/contacts?limit=500";
+const all = [];
+while (url) {
+  const page = await fetch(url, { headers }).then((r) => r.json());
+  all.push(...page.contacts);
+  url = page.has_more ? page.next : null;
+}`}</Code>
 
           <H3>Add or update by phone</H3>
           <p>

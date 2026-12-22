@@ -18,7 +18,7 @@ A key only sees its own account. Anything in another account answers `404`.
 | GET | `/me` | Check a key; returns the account and its credit balance |
 | GET | `/agents` | List agents (`id`, `name`, `status`) |
 | GET | `/campaigns` | List campaigns (`id`, `name`, `status`) |
-| GET | `/contacts?phone=&limit=` | List contacts, newest first; `phone` filters to one number (any format) |
+| GET | `/contacts?limit=&cursor=&offset=&phone=` | List contacts, newest first, paginated (see below); `phone` finds one number in any format |
 | POST | `/contacts` | Add a contact, or update the one with that phone number |
 | GET | `/contacts/{id}` | One contact |
 | PATCH | `/contacts/{id}` | Change a contact (send only what changes) |
@@ -40,6 +40,28 @@ A key only sees its own account. Anything in another account answers `404`.
 - **Values** are stored as text, up to 500 characters. Numbers and booleans are accepted.
 - **Merging:** sent variables merge into the contact's current ones. An empty string (`""`) or `null` removes a variable.
 - **Old name:** `custom_fields` is still accepted as a request field. Responses return the variables under `custom_fields`.
+
+### GET /contacts (list and paginate)
+
+The list is newest first.
+
+**Query parameters:**
+
+| Parameter | What it does |
+| --- | --- |
+| `limit` | Page size, 1–500 (default 50) |
+| `cursor` | Pass the previous page's `next_cursor`. This is stable while new contacts arrive. |
+| `offset` | Skip this many contacts. Simpler, but pages shift if contacts are added meanwhile. |
+| `phone` | Find one number, in any format |
+
+**Response:**
+
+```json
+{"contacts": [...], "total": 1834, "limit": 500, "offset": 0,
+ "has_more": true, "next_cursor": "MjAyNi0xMi0yMlQ…", "next": "https://…/api/v1/contacts?limit=500&cursor=…"}
+```
+
+Keep requesting `next` (or `cursor=next_cursor`) until `has_more` is false. `total` counts every matching contact.
 
 ### POST /contacts (create or update by phone)
 

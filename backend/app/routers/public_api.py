@@ -9,7 +9,7 @@ import uuid
 from types import SimpleNamespace
 
 import structlog
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
@@ -111,14 +111,58 @@ async def list_campaigns(org: ApiOrgDep, db: DbDep):
     return {"campaigns": [{"id": str(c.id), "name": c.name, "status": c.status} for c in rows]}
 
 
+def _cursor_encode(lead: Lead) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(f"{lead.created_at.isoformat()}|{lead.id}".encode()).decode().rstrip("=")
+
+
+def _cursor_decode(cursor: str):
+    import base64
+    from datetime import datetime
+
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        ts, cid = raw.split("|", 1)
+        return datetime.fromisoformat(ts), uuid.UUID(cid)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid cursor. Use next_cursor from the previous page.")
+
+
 @router.get("/contacts")
-async def list_contacts(org: ApiOrgDep, db: DbDep, phone: str | None = None,
-                        limit: int = Query(default=50, ge=1, le=200)):
-    stmt = select(Lead).where(Lead.org_id == org.id)
+async def list_contacts(request: Request, org: ApiOrgDep, db: DbDep, phone: str | None = None,
+                        limit: int = Query(default=50, ge=1, le=500), offset: int = Query(default=0, ge=0),
+                        cursor: str | None = None):
+    """Contacts, newest first. Page with `cursor` (next_cursor from the last page; stable while contacts
+    are added) or `offset`. `total` counts every match."""
+    from sqlalchemy import and_, func, or_
+
+    base = select(Lead).where(Lead.org_id == org.id)
     if phone:
-        stmt = stmt.where(Lead.phone == normalize_phone(phone))
-    rows = (await db.execute(stmt.order_by(Lead.created_at.desc()).limit(limit))).scalars()
-    return {"contacts": [contact_to_dict(l) for l in rows]}
+        base = base.where(Lead.phone == normalize_phone(phone))
+    total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar_one()
+    stmt = base
+    if cursor:
+        ts, cid = _cursor_decode(cursor)
+        if ts.tzinfo is None:
+            from datetime import timezone
+
+            ts = ts.replace(tzinfo=timezone.utc)
+        stmt = stmt.where(or_(Lead.created_at < ts, and_(Lead.created_at == ts, Lead.id < cid)))
+    elif offset:
+        stmt = stmt.offset(offset)
+    rows = (await db.execute(stmt.order_by(Lead.created_at.desc(), Lead.id.desc()).limit(limit + 1))).scalars().all()
+    more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = _cursor_encode(rows[-1]) if more and rows else None
+    next_url = None
+    if next_cursor:
+        params = {"limit": str(limit), "cursor": next_cursor, **({"phone": phone} if phone else {})}
+        u = request.url.replace_query_params(**params)
+        proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+        next_url = str(u.replace(scheme=proto) if proto in ("http", "https") else u)
+    return {"contacts": [contact_to_dict(l) for l in rows], "total": total, "limit": limit,
+            "offset": None if cursor else offset, "has_more": more, "next_cursor": next_cursor, "next": next_url}
 
 
 @router.post("/contacts", status_code=201)
