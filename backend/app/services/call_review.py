@@ -227,8 +227,9 @@ async def _dial_health(db, start, org_id, orgs: dict) -> dict:
         dq = dq.where(CallLog.org_id == org_id)
     carrier: Counter = Counter()
     for (data,) in (await db.execute(dq)).all():
-        if isinstance(data, dict) and data.get("dial_error"):
-            carrier[re.sub(r"\+?\d{7,}", "…", _norm(data["dial_error"]))[:160]] += 1
+        err = (data.get("_dial_error") or data.get("dial_error")) if isinstance(data, dict) else None
+        if err:
+            carrier[re.sub(r"\+?\d{7,}", "…", _norm(err))[:160]] += 1
     camp_ids = {c for _, c in per if c}
     names = {c.id: c.name for c in (await db.execute(select(Campaign).where(Campaign.id.in_(camp_ids)))).scalars()
              } if camp_ids else {}

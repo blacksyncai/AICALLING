@@ -13,7 +13,7 @@ import { Badge, Button, Card, CardHeader, Field, Input, Modal, Notice, Select, S
 import { ApiError, fetcher, patch, post } from "@/lib/api";
 import type { Call } from "@/lib/types";
 import { useSession } from "@/lib/session";
-import { formatCredits, formatDateTime, formatDuration, humanize, outcomeLabel, parseDate } from "@/lib/utils";
+import { formatCredits, formatDateTime, formatDuration, formatPhone, humanize, outcomeLabel, parseDate } from "@/lib/utils";
 
 
 export default function CallDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -72,8 +72,8 @@ export default function CallDetailPage({ params }: { params: Promise<{ id: strin
               {call.call_type === "web"
                 ? "Browser test"
                 : call.call_type === "inbound"
-                  ? `Inbound call · from ${call.to_phone ?? call.from_phone ?? "unknown number"}`
-                  : `Phone · ${call.to_phone ?? ""}${call.from_phone ? ` (from ${call.from_phone})` : ""}`}
+                  ? `Inbound call · from ${formatPhone(call.to_phone ?? call.from_phone) || "unknown number"}`
+                  : `Phone · ${formatPhone(call.to_phone)}${call.from_phone ? ` (from ${formatPhone(call.from_phone)})` : ""}`}
             </span>
             {call.agent_id && (
               <Link href={`/agents/${call.agent_id}`} className="text-brand-600 hover:underline">
@@ -174,7 +174,19 @@ export default function CallDetailPage({ params }: { params: Promise<{ id: strin
           <Card>
             <CardHeader title="Extracted data" />
             <dl className="divide-y divide-zinc-100">
-              {extracted.length === 0 && <p className="px-5 py-4 text-sm text-zinc-500">Nothing extracted yet.</p>}
+              {extracted.length === 0 && (
+                <p className="px-5 py-4 text-sm text-zinc-500">
+                  {live ? "Fills in when the call ends." : "No details captured on this call."}
+                  {!live && call.agent_id && (
+                    <>
+                      {" "}
+                      <Link href={`/agents/${call.agent_id}#analysis`} className="text-brand-600 hover:underline">
+                        Choose what to capture
+                      </Link>
+                    </>
+                  )}
+                </p>
+              )}
               {extracted.map(([k, v]) => (
                 <div key={k} className="flex justify-between gap-4 px-5 py-2.5 text-sm">
                   <dt className="text-xs text-zinc-500">{humanize(k)}</dt>

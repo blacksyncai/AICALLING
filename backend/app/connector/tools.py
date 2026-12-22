@@ -671,7 +671,8 @@ async def get_call(s: Session, args: dict) -> dict:
         return {"role": t.get("role"), "text": t.get("text") or t.get("content")}
 
     transcript = [_line(t) for t in (c.get("transcript") or []) if isinstance(t, dict)]
-    return {**_call_brief(c), "extracted": c.get("extracted_data") or c.get("extracted"),
+    extracted = {k: v for k, v in (c.get("extracted_data") or c.get("extracted") or {}).items() if not str(k).startswith("_")}
+    return {**_call_brief(c), "extracted": extracted,
             "response_analysis": c.get("response_analysis"),
             "transcript": transcript[:400]}
 

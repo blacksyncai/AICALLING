@@ -87,18 +87,20 @@ def test_admin_endpoint_scans_every_account_and_reports_dial_health(client, make
 
     a, owner = _account(client, make_client, "Review A")
 
-    async def add(outcome, transcript, summary=None):
+    async def add(outcome, transcript, summary=None, extracted=None):
         async with AsyncSessionLocal() as db:
             db.add(CallLog(id=uuid.uuid4(), org_id=uuid.UUID(a["id"]), call_type="outbound", to_phone="+14155550100",
                            livekit_room_name=f"rv-{uuid.uuid4().hex[:8]}", status="completed", outcome=outcome,
-                           transcript=transcript, summary=summary, started_at=datetime.now(timezone.utc)))
+                           transcript=transcript, summary=summary, extracted_data=extracted,
+                           started_at=datetime.now(timezone.utc)))
             await db.commit()
 
     async def seed():
         await add("not_interested", [A("Hey, is this Sam?"), U("Yes this is Sam"), A("Hello? Can you hear me okay?")])
         await add("meeting_booked", [A("Is this Kim?"), U("Yes"), T("end_call"), U("wait my email is wrong it's kim at")])
         for _ in range(4):
-            await add("failed", None, "Call failed — the call couldn't be placed.")
+            await add("failed", None, "Call failed — the call couldn't be placed.",
+                      {"_dial_error": "Bandwidth call failed (429): Too many requests to +14155550100"})
     asyncio.run(seed())
 
     assert owner.get("/api/admin/call-review?hours=1").status_code in (401, 403)
@@ -111,3 +113,8 @@ def test_admin_endpoint_scans_every_account_and_reports_dial_health(client, make
     assert d["placed"] == 6 and d["failed"] == 4
     assert d["top_failure_reasons"][0] == {"reason": "the call couldn't be placed.", "count": 4}
     assert d["campaigns"][0]["failed_rate"] == round(4 / 6, 3)
+    assert d["carrier_errors"][0]["count"] == 4 and "+1415" not in str(d["carrier_errors"])
+    # The raw carrier error is internal: the customer's call page doesn't list it as extracted data.
+    failed = next(c for c in owner.get("/api/calls/?page_size=50").json()["items"] if c["outcome"] == "failed")
+    detail = owner.get(f"/api/calls/{failed['id']}").json()
+    assert "_dial_error" in detail["extracted_data"]  # hidden by the "_" prefix in the UI, kept for admins

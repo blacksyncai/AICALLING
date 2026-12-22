@@ -327,7 +327,7 @@ async def _mark_call_failed(call_id: uuid.UUID, lead_id: uuid.UUID | None, outco
             status="no_answer" if outcome == "no_answer" else "failed",
             outcome=outcome, summary=reason, duration_seconds=0, ended_at=now,
             # The carrier's own reason, for admins (Call review); the customer sees `reason`.
-            **({"extracted_data": {"dial_error": str(detail)[:300]}} if detail else {}),
+            **({"extracted_data": {"_dial_error": str(detail)[:300]}} if detail else {}),
         ))
         await db.execute(update(CallLog).where(CallLog.id == call_id,
                                                CallLog.recording_status == "worker_pending")
