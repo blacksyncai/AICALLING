@@ -37,6 +37,7 @@ const KEYS: { key: string; label: string; kind: "number" | "flag" | "plan" }[] =
   { key: "roles", label: "Member roles", kind: "flag" },
   { key: "team_reporting", label: "Team analytics", kind: "flag" },
   { key: "radar", label: "Radar", kind: "flag" },
+  { key: "api", label: "API & MCP access", kind: "flag" },
 ];
 
 const show = (v: unknown) => (v === null ? "unlimited" : typeof v === "boolean" ? (v ? "on" : "off") : String(v));

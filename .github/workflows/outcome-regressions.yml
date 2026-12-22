@@ -56,6 +56,7 @@ jobs:
           tests/test_fub_pipelines.py
           tests/test_call_date_range.py
           tests/test_connector_tools.py
+          tests/test_ghl.py
 
   web:
     runs-on: ubuntu-latest

@@ -9,6 +9,7 @@ import { Button, Field, Input, Modal, Select, Textarea, Toggle } from "@/compone
 import { fetcher, put } from "@/lib/api";
 import type { Agent, ModelCatalog, VoiceCatalog, VoiceTuning } from "@/lib/types";
 import { ModelPicker } from "./ModelPicker";
+import { OwnModelKey } from "./OwnModelKey";
 import { VoicePicker } from "./VoicePicker";
 import { CloneVoiceButton, useMyVoices } from "./CloneVoice";
 
@@ -94,6 +95,7 @@ export function VoiceModelSettings({ draft, set, voices, view = "voice", onTestV
           value={draft.llm_model} onChange={(id) => set("llm_model", id)} traits={traits.length ? traits : ["general"]} />
         <CallCost model={draft.llm_model} voiceId={draft.voice_id} voices={voices} />
       </div>
+      <OwnModelKey />
       <div className="grid gap-5 rounded-xl border border-zinc-200 p-4 sm:grid-cols-2">
         <Field label={`Creativity (temperature) · ${draft.temperature.toFixed(1)}`}
           hint={draft.llm_model.startsWith("claude-") ? "This model sets its own creativity level." : "Lower = more consistent, higher = more varied."}>

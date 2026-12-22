@@ -375,6 +375,10 @@ async def get_api_org(request: Request, db: Annotated[AsyncSession, Depends(get_
     org = await db.get(Organization, key.org_id)
     if not org:
         raise HTTPException(status_code=401, detail="Invalid API key")
+    from app.services import entitlements
+
+    if not (await entitlements.effective(db, org))["limits"].get("api", True):
+        raise HTTPException(status_code=403, detail="API access is turned off for this account.")
     key.last_used_at = datetime.now(timezone.utc)
     await db.commit()
     return org

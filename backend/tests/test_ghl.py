@@ -444,3 +444,21 @@ def test_account_mistral_key_is_checked_encrypted_and_only_reaches_the_worker(cl
     c.patch(f"/api/agents/{agent['id']}", json={"llm_model": "gpt-4.1-mini"})
     assert "llm_api_key" not in client.get(f"/internal/agents/{agent['id']}/runtime").json()
     assert c.delete("/api/settings/llm").json()["mistral_key_set"] is False
+
+
+def test_admin_can_switch_off_api_access_and_grant_complimentary_entitlements(client, make_client, ghl):
+    org, email = _new_account(client, name="Comp Co")
+    c = _login(make_client, email)
+    # Complimentary: API keys need advanced_workflows, granted by an admin with no subscription or charge.
+    r = client.post(f"/api/admin/billing/orgs/{org['id']}/overrides",
+                    json={"key": "advanced_workflows", "value": True, "reason": "Comp for launch", "expires_at": None})
+    assert r.status_code == 201, r.text
+    key = c.post("/api/integrations/api-keys", json={"name": "x"}).json()["key"]
+    api, h = make_client(), {"Authorization": f"Bearer {key}"}
+    assert api.get("/api/v1/me", headers=h).status_code == 200
+    off = client.post(f"/api/admin/billing/orgs/{org['id']}/overrides",
+                      json={"key": "api", "value": False, "reason": "Paused API", "expires_at": None}).json()
+    assert api.get("/api/v1/me", headers=h).status_code == 403
+    client.delete(f"/api/admin/billing/orgs/{org['id']}/overrides/{off['id']}")
+    assert api.get("/api/v1/me", headers=h).status_code == 200
+    assert client.get(f"/api/admin/billing/orgs/{org['id']}").status_code == 200

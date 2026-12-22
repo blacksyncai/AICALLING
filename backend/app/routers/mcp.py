@@ -117,6 +117,11 @@ async def _call_tool(db, token, params: dict) -> dict:
     window.append(now)
 
     user, ctx = await _context(db, token)
+    if ctx is not None:
+        from app.services import entitlements
+
+        if not (await entitlements.effective(db, ctx.org))["limits"].get("api", True):
+            return {**_content({"error": "API and MCP access is turned off for this account."}), "isError": True}
     if user is None:
         return {**_content({"error": "This connection is no longer valid."}), "isError": True,
                 "_meta": {"mcp/www_authenticate": [_challenge("invalid_token", "Reconnect BlackSync.")]}}

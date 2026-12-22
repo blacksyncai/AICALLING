@@ -286,9 +286,16 @@ async def list_voices(db: DbDep):
 
 
 @router.get("/models")
-async def list_models():
-    """LLM models the voice runtime can run, grouped, plus language support."""
+async def list_models(ctx: CtxDep):
+    """LLM models the voice runtime can run, grouped, plus language support. An account with its own Mistral key
+    can pick the Mistral models without having them unlocked (they run on its key)."""
     models = model_catalog()
+    if (ctx.org.llm_settings or {}).get("mistral_key_enc"):
+        from app.agent.models import LLM_MODELS, MISTRAL_MODELS
+
+        models = [m for m in models if m["id"] not in MISTRAL_MODELS] + [
+            {**m, "provider": "Mistral (your key)", "locked": False, "status": "available", "group": m.get("group") or m["tags"][0]}
+            for m in LLM_MODELS if m["id"] in MISTRAL_MODELS]
     return {
         "models": models,
         "groups": model_groups(models),

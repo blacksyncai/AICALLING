@@ -29,7 +29,7 @@ from app.services.billing import catalog
 
 LIVE = ("active", "trialing", "past_due")
 NUMERIC = ("agents", "seats", "numbers", "crm", "concurrency")
-FLAGS = ("workflows", "advanced_workflows", "roles", "team_reporting", "radar")
+FLAGS = ("workflows", "advanced_workflows", "roles", "team_reporting", "radar", "api")
 OVERRIDE_KEYS = NUMERIC + FLAGS + ("plan",)
 # The welcome guide every new account starts with never counts against the agent limit.
 EXEMPT_TEMPLATES = ("welcome_demo", "track_desk")  # track_desk: Track Desk is priced on its own (loads per week)
@@ -38,7 +38,7 @@ _FEATURE_LABELS = {
     "agents": "active agents", "seats": "team members", "numbers": "included phone numbers",
     "crm": "CRM integrations", "concurrency": "calls at once", "workflows": "workflow automations",
     "advanced_workflows": "webhooks and the API", "roles": "member roles and permissions", "radar": "Radar",
-    "team_reporting": "team analytics",
+    "team_reporting": "team analytics", "api": "API and MCP access",
 }
 
 
@@ -127,6 +127,9 @@ async def effective(db: AsyncSession, org: Organization) -> dict:
     slots = int((row.agent_slots or 0) if subscribed else 0)
     if limits.get("agents") is not None:
         limits["agents"] += slots
+    # API / MCP access: on unless an admin turns it off for this account (creating keys still needs
+    # advanced_workflows; an admin can grant that too).
+    limits.setdefault("api", True)
     for o in overrides:
         if o.key in NUMERIC:
             limits[o.key] = None if o.value is None else int(o.value)

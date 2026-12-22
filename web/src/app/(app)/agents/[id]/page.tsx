@@ -797,13 +797,14 @@ type CalendlyType = { id: string; name: string; duration: number | null; schedul
 /** The booking calendar: Cal.com or Calendly. Key (write-only), event type and the time zone times are said in. */
 function CalcomSettings({ draft, set }: { draft: Agent; set: <K extends keyof Agent>(key: K, value: Agent[K]) => void }) {
   const calendly = draft.calendar_provider === "calendly";
+  const ghl = draft.calendar_provider === "ghl";
   const keySaved = !!draft.calcom_key_set && draft.calcom_api_key === undefined;
   const removing = draft.calcom_api_key === "";
-  const ready = (keySaved || !!draft.calcom_api_key) && !!draft.calcom_event_type_id;
+  const ready = ghl ? !!draft.calcom_event_type_id : (keySaved || !!draft.calcom_api_key) && !!draft.calcom_event_type_id;
   const tz = draft.calendar_timezone ?? "";
-  const name = calendly ? "Calendly" : "Cal.com";
+  const name = ghl ? "GoHighLevel" : calendly ? "Calendly" : "Cal.com";
 
-  function switchTo(provider: "calcom" | "calendly") {
+  function switchTo(provider: "calcom" | "calendly" | "ghl") {
     if (provider === (draft.calendar_provider ?? "calcom")) return;
     set("calendar_provider", provider);
     // A key and event type belong to one calendar: start clean on the other.
@@ -815,7 +816,7 @@ function CalcomSettings({ draft, set }: { draft: Agent; set: <K extends keyof Ag
     <Card className="space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex rounded-full bg-zinc-100 p-0.5" role="tablist" aria-label="Calendar">
-          {([["calcom", "Cal.com"], ["calendly", "Calendly"]] as const).map(([value, label]) => (
+          {([["calcom", "Cal.com"], ["calendly", "Calendly"], ["ghl", "GoHighLevel"]] as const).map(([value, label]) => (
             <button
               key={value}
               type="button"
@@ -832,9 +833,16 @@ function CalcomSettings({ draft, set }: { draft: Agent; set: <K extends keyof Ag
           ))}
         </div>
         <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", ready ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700")}>
-          {ready ? `${name} connected` : calendly ? "Needs token and event type" : "Needs API key and event type"}
+          {ready ? `${name} connected` : ghl ? "Pick a GoHighLevel calendar" : calendly ? "Needs token and event type" : "Needs API key and event type"}
         </span>
       </div>
+      {ghl ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <GhlCalendarPicker draft={draft} set={set} />
+          <TimezonePicker value={tz} onChange={(v) => set("calendar_timezone", v)} />
+        </div>
+      ) : (
+      <>
       <Field
         label={calendly ? "Calendly personal access token" : "Cal.com API key"}
         hint={
@@ -866,6 +874,8 @@ function CalcomSettings({ draft, set }: { draft: Agent; set: <K extends keyof Ag
         <CalendlyEventType key={calendly ? "calendly" : "calcom"} provider={calendly ? "calendly" : "calcom"} draft={draft} set={set} canLoad={keySaved || !!draft.calcom_api_key} />
         <TimezonePicker value={tz} onChange={(v) => set("calendar_timezone", v)} />
       </div>
+      </>
+      )}
       <label className="flex items-start gap-2 text-sm text-zinc-700">
         <input
           type="checkbox"
@@ -879,6 +889,35 @@ function CalcomSettings({ draft, set }: { draft: Agent; set: <K extends keyof Ag
         </span>
       </label>
     </Card>
+  );
+}
+
+type GhlCalendar = { id: string; name: string; duration: number; active: boolean };
+
+/** Pick one of the connected GoHighLevel sub-account's calendars (the GHL connection under Integrations is used). */
+function GhlCalendarPicker({ draft, set }: { draft: Agent; set: <K extends keyof Agent>(key: K, value: Agent[K]) => void }) {
+  const { data, error, isLoading } = useSWR<{ calendars: GhlCalendar[]; problem: string | null }>("/api/integrations/crm/highlevel/ghl", fetcher);
+  const cals = data?.calendars ?? [];
+  const chosen = cals.find((c) => c.id === draft.calcom_event_type_id);
+  return (
+    <Field
+      label="GoHighLevel calendar"
+      hint={
+        error
+          ? "Connect GoHighLevel under Integrations first. The agent books with that connection."
+          : data?.problem || (chosen ? `${chosen.duration} min · books, confirms, moves and cancels in GoHighLevel` : "Pick the calendar the agent books into.")
+      }
+    >
+      <Select value={draft.calcom_event_type_id} disabled={!cals.length} onChange={(e) => set("calcom_event_type_id", e.target.value)} aria-label="GoHighLevel calendar">
+        <option value="">{isLoading ? "Loading…" : cals.length ? "Choose a calendar" : "No calendars found"}</option>
+        {draft.calcom_event_type_id && !chosen && <option value={draft.calcom_event_type_id}>Calendar {draft.calcom_event_type_id}</option>}
+        {cals.map((c) => (
+          <option key={c.id} value={c.id} disabled={!c.active}>
+            {c.name} ({c.duration} min){c.active ? "" : " · off"}
+          </option>
+        ))}
+      </Select>
+    </Field>
   );
 }
 
