@@ -24,6 +24,14 @@ UTC = dt.timezone.utc
 PLAYS = [
     {"key": "hot", "title": "Hot right now", "why": "Reached out in the last 7 days and nobody has called them since.",
      "suggest": "Call within the hour — they're expecting it."},
+    {"key": "missed_appointment", "title": "Missed appointments", "why": "No-showed or cancelled an appointment in the last 30 days, nothing booked since.",
+     "suggest": "Friendly no-show recovery: no problem, let's find a better time."},
+    {"key": "callback_due", "title": "Callbacks due", "why": "Asked to be called back, and that time has come.",
+     "suggest": "Call back as promised and pick up where you left off."},
+    {"key": "followup_overdue", "title": "Overdue follow-ups", "why": "A follow-up task in the CRM is past due.",
+     "suggest": "Do the follow-up the task was for."},
+    {"key": "interested_no_appt", "title": "Interested, no appointment", "why": "Showed interest but has nothing booked.",
+     "suggest": "Offer two specific times and book it on the call."},
     {"key": "never_called", "title": "Haven't been contacted", "why": "In your CRM for a day or more and nobody has called or reached out.",
      "suggest": "Fast first touch: introduce yourself and qualify."},
     {"key": "unreached", "title": "Tried, never reached", "why": "Called before, never got them on the phone.",
@@ -34,7 +42,7 @@ PLAYS = [
      "suggest": "Ask the one question that unblocks the next stage."},
     {"key": "past_client", "title": "Past clients", "why": "Won 6+ months ago.",
      "suggest": "Check in, ask how it's going, ask for a referral."},
-    {"key": "revive", "title": "Old leads to revive", "why": "6+ months old and quiet for 90+ days.",
+    {"key": "revive", "title": "Old leads to revive", "why": "6+ months old and quiet for 90+ days (only those with recorded consent, where the CRM tracks it).",
      "suggest": "Low-pressure reactivation: is this still on your radar?"},
 ]
 PLAY_KEYS = [p["key"] for p in PLAYS]
@@ -66,6 +74,13 @@ class Signals:
     dnc: bool = False
     contacted: bool | None = None  # the CRM's own "has anyone contacted them" flag, when it keeps one
     calls_known: bool = True  # False when the scan didn't read call history (quick / old-lead batches)
+    # Appointments and follow-ups, where the CRM has them (GoHighLevel).
+    missed_appt_at: dt.datetime | None = None   # latest no-show / cancelled appointment
+    next_appt_at: dt.datetime | None = None     # next upcoming appointment
+    callback_due_at: dt.datetime | None = None  # agreed callback time
+    task_overdue_at: dt.datetime | None = None  # oldest open follow-up task past its due date
+    interested: bool = False
+    consent: bool | None = None  # None: the CRM doesn't track consent; False: no recorded consent
     extra: dict = field(default_factory=dict)
 
 
@@ -88,6 +103,15 @@ def classify(s: Signals, now: dt.datetime) -> tuple[str, str] | None:
         return "hot", f"{s.inbound_kind or 'Reached out'} on {_when(s.last_inbound_at)}, no call since"
     if lost:
         return None
+    since_call = lambda d: not s.last_call_at or s.last_call_at < d  # noqa: E731
+    if s.missed_appt_at and _days(s.missed_appt_at, now) <= 30 and not s.next_appt_at and since_call(s.missed_appt_at):
+        return "missed_appointment", f"Missed the appointment on {_when(s.missed_appt_at)}, nothing booked since"
+    if s.callback_due_at and s.callback_due_at <= now and since_call(s.callback_due_at):
+        return "callback_due", f"Asked for a callback {_when(s.callback_due_at)}"
+    if s.task_overdue_at and s.task_overdue_at <= now and since_call(s.task_overdue_at):
+        return "followup_overdue", f"Follow-up was due {_when(s.task_overdue_at)}"
+    if s.interested and not s.next_appt_at and not s.won_at and (not s.last_call_at or _days(s.last_call_at, now) >= 2):
+        return "interested_no_appt", "Interested, nothing booked" + (f" · last call {_when(s.last_call_at)}" if s.last_call_at else "")
     if s.won_at and not s.deal_open:
         return ("past_client", f"Won {_when(s.won_at)}") if _days(s.won_at, now) >= 180 else None
     never = s.contacted is False or (s.calls_known and s.calls == 0 and s.contacted is not True)
@@ -103,7 +127,8 @@ def classify(s: Signals, now: dt.datetime) -> tuple[str, str] | None:
         return "went_cold", f"Last real conversation, then quiet since {_when(last_touch)}"
     if s.deal_open and s.deal_updated_at and _days(s.deal_updated_at, now) >= 21:
         return "stuck", f"In “{s.deal_stage}” since {_when(s.deal_updated_at)}"
-    if s.created_at and _days(s.created_at, now) >= 180 and (not last_touch or _days(last_touch, now) >= 90):
+    if s.created_at and _days(s.created_at, now) >= 180 and (not last_touch or _days(last_touch, now) >= 90) \
+            and s.consent is not False:
         return "revive", f"Added {_when(s.created_at)}, quiet since {_when(last_touch) or 'then'}"
     return None
 

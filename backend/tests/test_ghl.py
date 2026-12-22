@@ -25,6 +25,8 @@ class FakeGhl:
         self.calls: list[tuple[str, str, dict]] = []
         self.fail_booking: int | None = None
         self.fail_writes = False
+        self.events: list[dict] = []
+        self.tasks: list[dict] = []
         self.writes: list[tuple[str, str, dict]] = []
         self.calendars = {"cal1": {"id": "cal1", "name": "Policy Review", "locationId": location, "slotDuration": 30,
                                    "slotDurationUnit": "mins", "isActive": True},
@@ -67,6 +69,10 @@ class FakeGhl:
         if path.startswith("/contacts/") and path.endswith("/appointments"):
             cid = path.split("/")[2]
             return httpx.Response(200, json={"events": [a for a in self.appts.values() if a["contactId"] == cid]})
+        if path == "/calendars/events":
+            return httpx.Response(200, json={"events": self.events if request.url.params.get("calendarId") == "cal1" else []})
+        if path == f"/locations/{self.location}/tasks/search":
+            return httpx.Response(200, json={"tasks": self.tasks})
         if path == "/calendars/":
             return httpx.Response(200, json={"calendars": list(self.calendars.values())})
         if path.startswith("/calendars/") and path.endswith("/free-slots"):
@@ -390,3 +396,29 @@ def test_ghl_settings_page_lists_calendars_and_tests_connection(client, make_cli
     assert c.put("/api/integrations/crm/highlevel/ghl", json={"triggers": {"new_lead": str(uuid.uuid4())}}).status_code == 400
     t = c.post("/api/integrations/crm/highlevel/ghl/test?calendar_id=cal1").json()
     assert t["ok"] and "30 min" in t["checks"][1]["detail"]
+
+
+def test_radar_sees_no_shows_callbacks_overdue_tasks_interest_and_consent(ghl):
+    from app.services.crm.providers import HighLevel
+    from app.services.crm.radar import Signals, classify
+    from app.services.crm.http import NativeHttp
+
+    now = dt.datetime.now(dt.timezone.utc)
+    ago = lambda d: (now - dt.timedelta(days=d)).isoformat()  # noqa: E731
+    ghl.events = [{"contactId": "a", "startTime": ago(3), "appointmentStatus": "noshow"},
+                  {"contactId": "b", "startTime": ago(5), "appointmentStatus": "noshow"},
+                  {"contactId": "b", "startTime": (now + dt.timedelta(days=2)).isoformat(), "appointmentStatus": "confirmed"}]
+    ghl.tasks = [{"contactId": "c", "title": "Call back Robin (asked on an AI call)", "dueDate": ago(1), "completed": False},
+                 {"contactId": "d", "title": "Send quote", "dueDate": ago(2), "completed": False}]
+    old = now - dt.timedelta(days=400)
+    sigs = {k: Signals(k, k.upper(), "+1415555010" + str(i), created_at=old, tags=t, contacted=True,
+                       last_activity_at=now - dt.timedelta(days=200))
+            for i, (k, t) in enumerate([("a", []), ("b", []), ("c", []), ("d", []), ("e", ["ai-interested"]),
+                                         ("f", []), ("g", ["TCPA-Consent"])])}
+    warnings: list = []
+    http = NativeHttp("https://services.leadconnectorhq.com", headers={"Authorization": "Bearer pit-secret", "Version": "2021-07-28"})
+    asyncio.run(HighLevel()._appointments_and_tasks(http, {"location_id": "loc1"}, sigs, warnings))
+    assert not warnings
+    plays = {k: (classify(s, now) or ("none",))[0] for k, s in sigs.items()}
+    assert plays == {"a": "missed_appointment", "b": "none", "c": "callback_due", "d": "followup_overdue",
+                     "e": "interested_no_appt", "f": "none", "g": "revive"}  # f: old but no recorded consent

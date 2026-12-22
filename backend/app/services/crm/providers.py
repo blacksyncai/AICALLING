@@ -2052,9 +2052,72 @@ class HighLevel(Provider):
         await asyncio.gather(*(one(by_id[c], ids) for c, ids in convs.items()))
         for sig in signals:
             sig.calls_known = True  # every scanned contact's conversations were looked up: none means no calls
+        await self._appointments_and_tasks(http, config, by_id, warnings)
+
+    async def _appointments_and_tasks(self, http, config, by_id: dict, warnings: list) -> None:
+        """Radar: no-shows / upcoming appointments from the calendars, overdue follow-ups and callbacks from open
+        tasks, interest and consent from tags."""
+        import copy
+
+        for sig in by_id.values():
+            low = {t.lower() for t in sig.tags}
+            sig.interested = sig.interested or bool(low & _GHL_INTERESTED)
+            sig.consent = bool(low & _GHL_CONSENT)
+        cal_http = copy.copy(http)
+        if hasattr(cal_http, "extra_headers"):
+            cal_http.extra_headers = {**cal_http.extra_headers, "Version": "2021-04-15"}
+        else:
+            cal_http.headers = {**cal_http.headers, "Version": "2021-04-15"}
+        loc, now = self._loc(config), dt.datetime.now(dt.timezone.utc)
+        try:
+            cals = (await cal_http.request("GET", "/calendars/", params={"locationId": loc})).get("calendars") or []
+            for c in cals[:25]:
+                res = await cal_http.request("GET", "/calendars/events", params={
+                    "locationId": loc, "calendarId": c.get("id"),
+                    "startTime": int((now - dt.timedelta(days=30)).timestamp() * 1000),
+                    "endTime": int((now + dt.timedelta(days=60)).timestamp() * 1000)})
+                for e in res.get("events") or []:
+                    sig = by_id.get(str(e.get("contactId") or ""))
+                    start = _parse_time(e.get("startTime"))
+                    if not sig or not start:
+                        continue
+                    status = str(e.get("appointmentStatus") or e.get("appoinmentStatus") or "").lower()
+                    if status in ("noshow", "no_show", "cancelled", "canceled") and start <= now:
+                        if not sig.missed_appt_at or start > sig.missed_appt_at:
+                            sig.missed_appt_at = start
+                    elif status not in ("noshow", "no_show", "cancelled", "canceled", "invalid") and start > now:
+                        if not sig.next_appt_at or start < sig.next_appt_at:
+                            sig.next_appt_at = start
+        except CrmError as exc:
+            warnings.append(f"Couldn't read GoHighLevel appointments ({exc.status or exc}). Reconnect with calendars "
+                            "and calendar events read access to see no-shows.")
+        try:
+            skip = 0
+            for _ in range(20):
+                res = await http.request("POST", f"/locations/{loc}/tasks/search",
+                                         json={"completed": False, "limit": 100, "skip": skip})
+                rows = res.get("tasks") or []
+                for t in rows:
+                    contact = str(t.get("contactId") or (t.get("contactDetails") or {}).get("id") or "")
+                    sig, due = by_id.get(contact), _parse_time(t.get("dueDate"))
+                    if not sig or not due or due > now or t.get("completed"):
+                        continue
+                    title = str(t.get("title") or t.get("body") or "").lower()
+                    if "call back" in title or "callback" in title:
+                        if not sig.callback_due_at or due < sig.callback_due_at:
+                            sig.callback_due_at = due
+                    elif not sig.task_overdue_at or due < sig.task_overdue_at:
+                        sig.task_overdue_at = due
+                if len(rows) < 100:
+                    break
+                skip += 100
+        except CrmError as exc:
+            warnings.append(f"Couldn't read GoHighLevel tasks ({exc.status or exc}). Overdue follow-ups aren't shown.")
 
 
 _GHL_CONNECTED = {"completed", "answered", "in-progress", "connected"}
+_GHL_INTERESTED = {"ai-interested", "ai-callback", "interested", "hot lead", "hot-lead", "warm lead"}
+_GHL_CONSENT = {"consent", "opt-in", "opted-in", "tcpa-consent", "tcpa consent", "call-consent", "ai-call-consent"}
 
 
 def _ghl_apply_opportunity(sig, o: dict, names: dict) -> None:
