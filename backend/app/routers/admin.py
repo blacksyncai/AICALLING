@@ -154,6 +154,19 @@ async def platform_overview(_: AdminDep, db: DbDep):
             "credits_used_30d": int(used or 0), "credits_outstanding": int(outstanding or 0)}
 
 
+@router.get("/call-review")
+async def call_review(_: AdminDep, db: DbDep, hours: int = Query(0, ge=0, le=24 * 14),
+                      org_id: uuid.UUID | None = None):
+    """The nightly call review (hours=0), or a fresh one for the last `hours`. Read-only."""
+    from app.services import call_review as cr
+
+    if not hours and not org_id:
+        saved = await cr.latest_report(db)
+        if saved:
+            return saved
+    return await cr.build_report(db, hours=hours or 24, org_id=org_id)
+
+
 @router.get("/orgs")
 async def list_orgs(_: AdminDep, db: DbDep, q: str = ""):
     orgs = (await db.execute(select(Organization).order_by(Organization.created_at.desc()))).scalars().all()

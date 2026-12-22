@@ -277,6 +277,26 @@ async def _set_call_result(db, call, outcome: str | None, summary: str | None, m
     await db.commit()
 
 
+@admin_tool("admin_call_review", "Call review: what went wrong on recent calls",
+            """Failure patterns across every account's recent calls, read from transcripts: hung up while the lead
+was talking, "can you hear me?" right after they answered, said booked but nothing was booked, failed transfers and
+bookings, tool errors, loops, slow replies. Each issue lists example calls with the line that shows it. Without
+hours it returns last night's saved report; with hours it scans that window now. Read-only.""",
+            {"hours": {"type": "integer", "description": "Scan the last N hours now (1-336). Omit for last night's "
+                                                         "report."},
+             "account_id": {**ACCOUNT_ID, "description": "Only this account (optional)."}})
+async def admin_call_review(s: Session, args: dict) -> dict:
+    from app.services import call_review as cr
+
+    hours = _int(args, "hours", 0, 0, 336)
+    org_id = _uuid(args, "account_id", False)
+    if not hours and not org_id:
+        saved = await cr.latest_report(s.db)
+        if saved:
+            return saved
+    return await cr.build_report(s.db, hours=hours or 24, org_id=org_id)
+
+
 @admin_tool("admin_correct_call", "Correct a call's transcript or recording",
             """Fix a call whose transcript was lost or garbled (for example a call cut off by a restart): replace
 its transcript with what was actually said, optionally trim the recording to the first keep_seconds (the untouched
