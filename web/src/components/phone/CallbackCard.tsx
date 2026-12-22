@@ -60,11 +60,11 @@ export function CallbackCard() {
             <Toggle checked={data.crm_updates} onChange={(v) => void save({ crm_updates: v })}
               label="Update your CRM after callbacks" description="Callback results sync like any other call." />
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Recognize callbacks for">
+              <Field label="Recognize callbacks for" hint="Counted from the last call we made to them.">
                 <Select value={String(data.window_days)} onChange={(e) => void save({ window_days: Number(e.target.value) as 7 | 30 | 90 })}>
-                  <option value="7">7 days after a call</option>
-                  <option value="30">30 days after a call</option>
-                  <option value="90">90 days after a call</option>
+                  <option value="7">7 days</option>
+                  <option value="30">30 days</option>
+                  <option value="90">90 days</option>
                 </Select>
               </Field>
               <Field label="Fallback agent" hint="Answers when the original agent can't, and unknown callers on your outbound numbers.">
