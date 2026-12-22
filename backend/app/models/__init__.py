@@ -1,5 +1,5 @@
 from app.models.account import (
-    ApiKey, AppSecret, CreditTransaction, Invite, Membership, Organization, User, WebhookEndpoint,
+    ApiKey, AppSecret, CreditTransaction, Invite, Membership, Organization, User, WebhookDelivery, WebhookEndpoint,
 )
 from app.models.agent import Agent
 from app.models.builder import AgentDraft, BusinessProfile, KnowledgeRevision
@@ -11,5 +11,5 @@ from app.models.prospector import Prospect, ProspectAgent  # noqa: F401
 
 __all__ = [
     "Agent", "AgentDraft", "ApiKey", "BusinessProfile", "KnowledgeRevision", "AppSecret", "Campaign", "CallLog", "CreditTransaction", "Invite", "Lead",
-    "Membership", "Organization", "User", "WebhookEndpoint",
+    "Membership", "Organization", "User", "WebhookDelivery", "WebhookEndpoint",
 ]

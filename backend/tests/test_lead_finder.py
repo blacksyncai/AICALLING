@@ -131,7 +131,8 @@ def test_credits_pay_for_matches_only_and_block_at_zero(client, make_client, pro
     assert c.post("/api/lead-finder/lookups", json=_addr(21)).status_code == 200
     assert _credits(c) == 0
     r = c.post("/api/lead-finder/lookups", json=_addr(22))
-    assert r.status_code == 402 and r.json()["code"] == "paid_disabled"  # no lookup price set yet
+    # Out of prepaid credits: a paid lookup (12¢ by default) must be confirmed first; nothing is looked up.
+    assert r.status_code == 402 and r.json()["code"] == "confirm_price" and r.json()["price_cents"] == 12
     assert len(provider.calls) == 5  # the blocked one never reached DataSkip
     assert c.post("/api/lead-finder/lookups", json=_addr(20)).json()["cached"] is True  # saved results stay free
 
@@ -294,7 +295,9 @@ def test_bulk_needs_enough_credits_and_refunds_failures(client, make_client, pro
     _, c = _account(client, make_client, name="Short Co", credits=1)
     b = c.post("/api/lead-finder/batches", json={"text": CSV}).json()
     r = c.post(f"/api/lead-finder/batches/{b['id']}/start")
-    assert r.status_code == 402 and "needs up to 3" in r.json()["detail"]
+    # Not enough prepaid credits for the file: the paid price for all 3 rows must be confirmed first.
+    assert r.status_code == 402 and r.json()["code"] == "confirm_price"
+    assert r.json()["price_cents"] == 12 and r.json()["total_cents"] == 36 and _credits(c) == 1
     client.post(f"/api/admin/orgs/{c.get('/api/auth/me').json()['org']['id']}/lead-credits", json={"amount": 9})
     provider.reply = 402  # provider out of balance mid-run
     c.post(f"/api/lead-finder/batches/{b['id']}/start")

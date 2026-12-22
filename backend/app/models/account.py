@@ -178,6 +178,26 @@ class ApiKey(Base):
 WEBHOOK_EVENTS = ("call.completed", "meeting.booked", "contact.created", "contact.qualified")
 
 
+class WebhookDelivery(Base):
+    """One event for one webhook, kept until it's delivered or out of retries, so a restart doesn't drop it."""
+
+    __tablename__ = "webhook_deliveries"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    endpoint_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("webhook_endpoints.id", ondelete="CASCADE"), nullable=False, index=True)
+    org_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    event: Mapped[str] = mapped_column(String(64), nullable=False)
+    event_id: Mapped[str] = mapped_column(String(64), nullable=False)  # same on every attempt
+    body: Mapped[str] = mapped_column(Text, nullable=False)  # the exact signed JSON
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")  # pending|delivered|failed
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, index=True)
+    last_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+
+
 class WebhookEndpoint(Base):
     __tablename__ = "webhook_endpoints"
 

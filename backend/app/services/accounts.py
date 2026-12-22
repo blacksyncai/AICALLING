@@ -11,15 +11,15 @@ import hmac
 import json
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import structlog
-from sqlalchemy import func, select, update
+from sqlalchemy import delete as sa_delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models.account import CreditTransaction, Membership, Organization, User, WebhookEndpoint
+from app.models.account import CreditTransaction, Membership, Organization, User, WebhookDelivery, WebhookEndpoint
 from app.models.agent import Agent
 from app.models.call_log import CallLog
 from app.models.campaign import Campaign
@@ -171,73 +171,167 @@ def is_public_url(url: str) -> bool:
 
 # Waits before each retry of a failed delivery (network error, 429 or 5xx): about 6 minutes in all.
 RETRY_DELAYS = (10, 60, 300)
+# A claimed delivery is left alone this long; if the process dies mid-send, the sweeper resends it after.
+CLAIM_SECONDS = 120
+# Finished deliveries are kept this long (for support), then deleted.
+KEEP_DAYS = 7
 
 
-async def deliver(endpoint_id: uuid.UUID, event: str, data: dict, retries: bool = False) -> tuple[int | None, str | None]:
-    """POST one event to one endpoint and record the result. With retries, a network error, 429 or 5xx is
-    retried after RETRY_DELAYS; every attempt carries the same event id (X-BlackSync-Delivery) so the
-    receiver can ignore repeats."""
+def _event_body(event: str, data: dict) -> tuple[str, bytes]:
+    event_id = f"evt_{uuid.uuid4().hex}"
+    return event_id, json.dumps({"id": event_id, "event": event, "created_at": datetime.now(timezone.utc).isoformat(),
+                                 "data": data}, default=str).encode()
+
+
+async def _post(ep: WebhookEndpoint, event: str, event_id: str, body: bytes, attempt: int) -> tuple[int | None, str | None, bool]:
+    """One HTTP attempt: (status, error, retryable)."""
+    if not await asyncio.to_thread(is_public_url, ep.url):
+        return None, "URL must point to a public internet address", False
+    try:
+        # No redirects: a public URL must not bounce the request somewhere internal.
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+            resp = await client.post(ep.url, content=body, headers={
+                "Content-Type": "application/json",
+                "User-Agent": "BlackSync-Webhooks/1.0",
+                "X-BlackSync-Event": event,
+                "X-BlackSync-Delivery": event_id,
+                "X-BlackSync-Attempt": str(attempt),
+                "X-BlackSync-Signature": sign(ep.secret, body),
+            })
+    except Exception as exc:
+        return None, str(exc)[:300] or exc.__class__.__name__, True
+    if resp.status_code >= 400:
+        code = resp.status_code
+        return code, resp.text[:300] or f"HTTP {code}", code == 429 or code >= 500
+    return resp.status_code, None, False
+
+
+async def deliver(endpoint_id: uuid.UUID, event: str, data: dict) -> tuple[int | None, str | None]:
+    """Send one event once, right now, and record the result (the "Send test" button). No queue, no retries."""
     from app.database import AsyncSessionLocal
 
-    event_id = f"evt_{uuid.uuid4().hex}"
-    body = json.dumps({
-        "id": event_id, "event": event,
-        "created_at": datetime.now(timezone.utc).isoformat(), "data": data,
-    }, default=str).encode()
-    delays = RETRY_DELAYS if retries else ()
-    status, error = None, None
-    for attempt in range(1, len(delays) + 2):
-        async with AsyncSessionLocal() as db:
-            ep = await db.get(WebhookEndpoint, endpoint_id)
-            if not ep:
-                return None, "Endpoint not found"
-            if attempt > 1 and not ep.active:
-                return status, error
-            status, error, retryable = None, None, False
-            if not await asyncio.to_thread(is_public_url, ep.url):
-                error = "URL must point to a public internet address"
-            else:
-                try:
-                    # No redirects: a public URL must not bounce the request somewhere internal.
-                    async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-                        resp = await client.post(ep.url, content=body, headers={
-                            "Content-Type": "application/json",
-                            "User-Agent": "BlackSync-Webhooks/1.0",
-                            "X-BlackSync-Event": event,
-                            "X-BlackSync-Delivery": event_id,
-                            "X-BlackSync-Attempt": str(attempt),
-                            "X-BlackSync-Signature": sign(ep.secret, body),
-                        })
-                    status = resp.status_code
-                    if status >= 400:
-                        error = resp.text[:300] or f"HTTP {status}"
-                        retryable = status == 429 or status >= 500
-                except Exception as exc:
-                    error = str(exc)[:300] or exc.__class__.__name__
-                    retryable = True
-            ep.last_status, ep.last_error, ep.last_sent_at = status, error, datetime.now(timezone.utc)
-            await db.commit()
-        log.info("webhook_delivered", endpoint=str(endpoint_id), webhook_event=event, status=status,
-                 error=error, attempt=attempt)
-        if not retryable or attempt > len(delays):
-            return status, error
-        await asyncio.sleep(delays[attempt - 1])
+    event_id, body = _event_body(event, data)
+    async with AsyncSessionLocal() as db:
+        ep = await db.get(WebhookEndpoint, endpoint_id)
+        if not ep:
+            return None, "Endpoint not found"
+        status, error, _ = await _post(ep, event, event_id, body, 1)
+        ep.last_status, ep.last_error, ep.last_sent_at = status, error, datetime.now(timezone.utc)
+        await db.commit()
+    log.info("webhook_test_sent", endpoint=str(endpoint_id), webhook_event=event, status=status, error=error)
     return status, error
 
 
-async def emit_event(org_id: uuid.UUID | None, event: str, data: dict) -> None:
-    """Fan an event out to the org's active endpoints subscribed to it (fire-and-forget)."""
-    if not org_id:
-        return
+async def attempt_delivery(delivery_id: uuid.UUID) -> str | None:
+    """Claim one due delivery and send it once. Returns its new status, or None if it wasn't due (or another
+    worker has it). Retryable failures are rescheduled after RETRY_DELAYS; the rest end as failed."""
     from app.database import AsyncSessionLocal
 
+    now = datetime.now(timezone.utc)
+    async with AsyncSessionLocal() as db:
+        claimed = await db.execute(
+            update(WebhookDelivery)
+            .where(WebhookDelivery.id == delivery_id, WebhookDelivery.status == "pending",
+                   WebhookDelivery.next_attempt_at <= now)
+            .values(next_attempt_at=now + timedelta(seconds=CLAIM_SECONDS)))
+        await db.commit()
+        if claimed.rowcount != 1:
+            return None
+        d = await db.get(WebhookDelivery, delivery_id)
+        ep = await db.get(WebhookEndpoint, d.endpoint_id)
+        if not ep or not ep.active:
+            d.status, d.last_error = "failed", "Webhook removed or turned off"
+            await db.commit()
+            return d.status
+        d.attempts += 1
+        status, error, retryable = await _post(ep, d.event, d.event_id, d.body.encode(), d.attempts)
+        done = datetime.now(timezone.utc)
+        d.last_status, d.last_error = status, error
+        if error is None:
+            d.status = "delivered"
+        elif retryable and d.attempts <= len(RETRY_DELAYS):
+            d.next_attempt_at = done + timedelta(seconds=RETRY_DELAYS[d.attempts - 1])
+        else:
+            d.status = "failed"
+        ep.last_status, ep.last_error, ep.last_sent_at = status, error, done
+        result = d.status
+        await db.commit()
+        log.info("webhook_delivered", endpoint=str(ep.id), webhook_event=d.event, status=status, error=error,
+                 attempt=d.attempts, result=result)
+        return result
+
+
+def _spawn(coro) -> None:
+    task = asyncio.create_task(coro)
+    _BACKGROUND.add(task)
+    task.add_done_callback(_BACKGROUND.discard)
+
+
+async def emit_event(org_id: uuid.UUID | None, event: str, data: dict) -> None:
+    """Queue an event for the org's active endpoints subscribed to it and try each right away.
+    Failed tries are retried by the sweeper (run_due_deliveries), which survives restarts."""
+    for did in await queue_event(org_id, event, data):
+        _spawn(attempt_delivery(did))
+
+
+async def queue_event(org_id: uuid.UUID | None, event: str, data: dict) -> list[uuid.UUID]:
+    """Store one pending delivery per subscribed, active endpoint (sent by attempt_delivery)."""
+    if not org_id:
+        return []
+    from app.database import AsyncSessionLocal
+
+    ids: list[uuid.UUID] = []
     async with AsyncSessionLocal() as db:
         endpoints = (await db.execute(
             select(WebhookEndpoint).where(WebhookEndpoint.org_id == org_id, WebhookEndpoint.active.is_(True))
         )).scalars().all()
-    for ep in endpoints:
-        if ep.events and event not in ep.events:
-            continue
-        task = asyncio.create_task(deliver(ep.id, event, data, retries=True))
-        _BACKGROUND.add(task)
-        task.add_done_callback(_BACKGROUND.discard)
+        for ep in endpoints:
+            if ep.events and event not in ep.events:
+                continue
+            event_id, body = _event_body(event, data)
+            d = WebhookDelivery(id=uuid.uuid4(), endpoint_id=ep.id, org_id=org_id, event=event, event_id=event_id,
+                                body=body.decode(), status="pending", attempts=0,
+                                next_attempt_at=datetime.now(timezone.utc))
+            db.add(d)
+            ids.append(d.id)
+        if ids:
+            await db.commit()
+    return ids
+
+
+async def run_due_deliveries(limit: int = 100) -> int:
+    """Send every pending delivery whose retry time has come (including ones a restart interrupted)."""
+    from app.database import AsyncSessionLocal
+
+    now = datetime.now(timezone.utc)
+    async with AsyncSessionLocal() as db:
+        due = (await db.execute(
+            select(WebhookDelivery.id)
+            .where(WebhookDelivery.status == "pending", WebhookDelivery.next_attempt_at <= now)
+            .order_by(WebhookDelivery.next_attempt_at).limit(limit))).scalars().all()
+        await db.execute(sa_delete(WebhookDelivery).where(
+            WebhookDelivery.status != "pending", WebhookDelivery.created_at < now - timedelta(days=KEEP_DAYS)))
+        await db.commit()
+    sent = 0
+    for did in due:
+        if await attempt_delivery(did) is not None:
+            sent += 1
+    return sent
+
+
+async def _webhook_loop(interval: float) -> None:
+    while True:
+        try:
+            await run_due_deliveries()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("webhook_sweep_failed", error=str(exc)[:300])
+        await asyncio.sleep(interval)
+
+
+def start_webhook_worker(interval: float = 15.0) -> asyncio.Task:
+    task = asyncio.create_task(_webhook_loop(interval))
+    _BACKGROUND.add(task)
+    task.add_done_callback(_BACKGROUND.discard)
+    return task
