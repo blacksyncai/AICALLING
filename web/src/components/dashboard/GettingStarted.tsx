@@ -8,8 +8,10 @@ import { Card } from "@/components/ui";
 import { fetcher } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
+import { RecommendedForYou } from "./RecommendedForYou";
+import { WelcomeDemo } from "./WelcomeDemo";
 
-type AgentLite = { id: string; created_at?: string | null; updated_at?: string | null };
+type AgentLite = { id: string; template?: string | null; created_at?: string | null; updated_at?: string | null };
 type Paged = { total: number };
 type CampaignsLite = { campaigns: { id: string; status: string }[] };
 type TeamLite = { members: unknown[]; invites: unknown[] };
@@ -47,42 +49,64 @@ export function GettingStarted({ className }: { className?: string }) {
   const { session } = useSession();
   const orgId = session?.org?.id;
   const [hidden, setHidden] = useState<boolean | null>(null);
+  const [demoSkipped, setDemoSkipped] = useState(false);
 
   useEffect(() => {
-    if (orgId) setHidden(readHidden(orgId));
+    if (!orgId) return;
+    setHidden(readHidden(orgId));
+    try {
+      setDemoSkipped(window.localStorage.getItem(`blacksync:demo-skipped:${orgId}`) === "1");
+    } catch {
+      /* storage blocked */
+    }
   }, [orgId]);
 
   const on = !!orgId && hidden === false;
   const opts = { revalidateOnFocus: true, shouldRetryOnError: false };
   const agents = useSWR<AgentLite[]>(on ? "/api/agents/" : null, fetcher, opts);
   const webCalls = useSWR<Paged>(on ? "/api/calls/?call_type=web&page_size=1" : null, fetcher, opts);
+  const demo = agents.data?.find((a) => a.template === "welcome_demo");
+  const own = agents.data?.find((a) => a.template !== "welcome_demo");
+  // Their own agent counts as tested once it has any call (browser or phone test).
+  const ownCalls = useSWR<Paged>(on && own ? `/api/calls/?agent_id=${own.id}&page_size=1` : null, fetcher, opts);
   const contacts = useSWR<Paged>(on ? "/api/contacts?page_size=1" : null, fetcher, opts);
   const campaigns = useSWR<CampaignsLite>(on ? "/api/campaigns/" : null, fetcher, opts);
   const team = useSWR<TeamLite>(on ? "/api/account/org" : null, fetcher, opts);
 
-  const all = [agents, webCalls, contacts, campaigns, team];
+  const all = [agents, webCalls, contacts, campaigns, team, ...(own ? [ownCalls] : [])];
   // Wait until every check has answered (or failed) so the card doesn't flicker in and out.
   const settled = all.every((r) => r.data !== undefined || r.error !== undefined);
   if (!on || !settled) return null;
 
   const steps: Step[] = [
+    ...(demo
+      ? [{
+          key: "demo",
+          title: "Hear a demo agent",
+          body: "Pick a voice and talk to the demo agent right here. Browser test calls are free.",
+          cta: "Open the demo",
+          href: `/agents/${demo.id}`,
+          icon: Headphones,
+          done: demoSkipped || (webCalls.data?.total ?? 0) > 0,
+        }]
+      : []),
     {
       key: "agent",
-      title: "Create or customize an agent",
-      body: "Give your AI caller a name, a voice and a script that sounds like your team.",
-      cta: "Open agents",
-      href: "/agents",
+      title: "Build your own agent",
+      body: "Tell us what it should do and AI writes the script. Pick a name and a voice that sound like your team.",
+      cta: "Build an agent",
+      href: "/agents/new",
       icon: Bot,
-      done: (agents.data?.length ?? 0) > 0,
+      done: !!own,
     },
     {
       key: "test",
       title: "Test your agent",
-      body: "Talk to it from your browser to hear exactly what your prospects will hear.",
+      body: "Talk to it from your browser, or have it call your own phone, before it calls anyone else.",
       cta: "Try a test call",
-      href: agents.data?.[0] ? `/agents/${agents.data[0].id}` : "/agents",
+      href: own ? `/agents/${own.id}` : "/agents",
       icon: Headphones,
-      done: (webCalls.data?.total ?? 0) > 0,
+      done: !!own && (ownCalls.data?.total ?? 0) > 0,
     },
     {
       key: "contacts",
@@ -188,7 +212,33 @@ export function GettingStarted({ className }: { className?: string }) {
                   {!s.done && <p className="mt-0.5 text-xs text-zinc-500">{s.body}</p>}
                 </div>
               </div>
-              {!s.done && (
+              {isNext && s.key === "demo" && (
+                <div className="order-last w-full pl-9">
+                  <WelcomeDemo embedded />
+                </div>
+              )}
+              {isNext && s.key === "agent" && (
+                <div className="order-last w-full pl-9">
+                  <RecommendedForYou embedded />
+                </div>
+              )}
+              {isNext && s.key === "demo" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      if (orgId) window.localStorage.setItem(`blacksync:demo-skipped:${orgId}`, "1");
+                    } catch {
+                      /* storage blocked — skips for this visit */
+                    }
+                    setDemoSkipped(true);
+                  }}
+                  className="ml-9 inline-flex h-8 shrink-0 items-center rounded-lg px-3 text-xs font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 sm:ml-0"
+                >
+                  Skip
+                </button>
+              )}
+              {!s.done && !(isNext && s.key === "demo") && (
                 <Link
                   href={s.href}
                   className={cn(

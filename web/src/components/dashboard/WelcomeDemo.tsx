@@ -26,7 +26,8 @@ const DEMO_HOUSE = [
   "26def8d4-b397-4d79-b5f1-d554d16ba4fe",
 ];
 
-export function WelcomeDemo() {
+/** embedded: shown inside the getting-started checklist, without its own card and header. */
+export function WelcomeDemo({ embedded = false }: { embedded?: boolean } = {}) {
   const { session } = useSession();
   const toast = useToast();
   const orgId = session?.org?.id;
@@ -72,6 +73,25 @@ export function WelcomeDemo() {
     setHidden(true);
   }
 
+  const body = (
+    <div className={embedded ? "grid gap-5 pt-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" : "grid gap-5 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"}>
+      <div className="min-w-0">
+        <p className="mb-2 text-xs font-medium text-zinc-700">1. Choose a voice</p>
+        <VoiceCards voices={voices} value={voice ?? demo.voice_id} language={demo.language || "en"} onChange={(id) => void pickVoice(id)} pinned={DEMO_PINNED} house={DEMO_HOUSE} />
+      </div>
+      <div className="min-w-0">
+        <p className="mb-2 text-xs font-medium text-zinc-700">2. Say hi</p>
+        <WebCallPanel agentId={demo.id} enabled={!!status?.capabilities.web_call} variables={{}} beforeStart={async () => true} />
+        {!embedded && (
+          <p className="mt-2 text-[11px] text-zinc-500">
+            Want to change what it says? <Link href={`/agents/${demo.id}`} className="font-medium text-brand-700 hover:text-brand-800">Open it in the editor</Link>
+          </p>
+        )}
+      </div>
+    </div>
+  );
+  if (embedded) return body;
+
   return (
     <Card className="overflow-hidden">
       <div className="flex items-start gap-3 px-5 pt-5">
@@ -93,19 +113,7 @@ export function WelcomeDemo() {
           <X className="h-4 w-4" />
         </button>
       </div>
-      <div className="grid gap-5 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <div className="min-w-0">
-          <p className="mb-2 text-xs font-medium text-zinc-700">1. Choose her voice</p>
-          <VoiceCards voices={voices} value={voice ?? demo.voice_id} language={demo.language || "en"} onChange={(id) => void pickVoice(id)} pinned={DEMO_PINNED} house={DEMO_HOUSE} />
-        </div>
-        <div className="min-w-0">
-          <p className="mb-2 text-xs font-medium text-zinc-700">2. Say hi</p>
-          <WebCallPanel agentId={demo.id} enabled={!!status?.capabilities.web_call} variables={{}} beforeStart={async () => true} />
-          <p className="mt-2 text-[11px] text-zinc-500">
-            Want to change what she says? <Link href={`/agents/${demo.id}`} className="font-medium text-brand-700 hover:text-brand-800">Open her in the editor</Link>
-          </p>
-        </div>
-      </div>
+      {body}
     </Card>
   );
 }

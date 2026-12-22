@@ -6,8 +6,6 @@ import { useState } from "react";
 import useSWR from "swr";
 import { ActivityHeatmap } from "@/components/dashboard/ActivityHeatmap";
 import { GettingStarted } from "@/components/dashboard/GettingStarted";
-import { RecommendedForYou } from "@/components/dashboard/RecommendedForYou";
-import { WelcomeDemo } from "@/components/dashboard/WelcomeDemo";
 import { ScoreCards } from "@/components/ui/score-gauge";
 import { StatsBento } from "@/components/ui/stats-bento";
 import { Badge, Button, Card, EmptyState, Notice, Spinner } from "@/components/ui";
@@ -141,9 +139,7 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* New accounts: talk to the welcome demo agent, then the getting-started checklist */}
-      <WelcomeDemo />
-      <RecommendedForYou />
+      {/* New accounts: one getting-started path (demo agent → own agent → test → contacts → campaign) */}
       <GettingStarted />
 
       {/* Setup strip */}

@@ -12,7 +12,8 @@ import { useSession } from "@/lib/session";
 const key = (orgId: string) => `blacksync:recommended-hidden:${orgId}`;
 
 /** From the free-trial answers: agents to build for their industry, Lead Finder where it fits, and expert help. */
-export function RecommendedForYou() {
+/** embedded: shown inside the getting-started checklist (no card, header or hide button). */
+export function RecommendedForYou({ embedded = false }: { embedded?: boolean } = {}) {
   const { session } = useSession();
   const org = session?.org;
   const [hidden, setHidden] = useState<boolean | null>(null);
@@ -24,7 +25,7 @@ export function RecommendedForYou() {
       setHidden(false);
     }
   }, [org?.id]);
-  const on = hidden === false && !!org?.industry;
+  const on = (embedded || hidden === false) && !!org?.industry;
   const { data: catalog } = useSWR<BuilderCatalog>(on ? "/api/agent-builder/catalog" : null, fetcher, { revalidateOnFocus: false });
   if (!on || !org || !catalog) return null;
 
@@ -44,18 +45,8 @@ export function RecommendedForYou() {
   }
 
   const tile = "group flex min-w-0 flex-col justify-between gap-3 rounded-2xl p-4 ring-1 ring-inset transition";
-  return (
-    <Card className="overflow-hidden">
-      <div className="flex items-start justify-between gap-3 px-5 pt-5">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-zinc-900">Recommended for {industry?.label ?? "you"}</h2>
-          <p className="mt-0.5 text-xs text-zinc-500">Based on what you told us. Each one builds in a few minutes with AI.</p>
-        </div>
-        <button type="button" onClick={hide} className="-mr-1 -mt-1 rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700" aria-label="Hide recommendations">
-          <X className="h-4 w-4" />
-        </button>
-      </div>
-      <div className="grid gap-3 p-5 sm:grid-cols-2 xl:grid-cols-4">
+  const grid = (
+      <div className={embedded ? "grid gap-3 sm:grid-cols-2 xl:grid-cols-4" : "grid gap-3 p-5 sm:grid-cols-2 xl:grid-cols-4"}>
         {picks.map((s) => (
           <Link key={s.key} href={`/agents/new?specialty=${encodeURIComponent(s.key)}`} className={`${tile} bg-brand-50/50 ring-brand-100 hover:ring-brand-300`}>
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-brand-600 shadow-sm">
@@ -95,6 +86,25 @@ export function RecommendedForYou() {
           </Link>
         )}
       </div>
+  );
+  if (embedded) return (
+    <div>
+      <p className="mb-2 text-xs text-zinc-500">Recommended for {industry?.label ?? "you"}, based on what you told us:</p>
+      {grid}
+    </div>
+  );
+  return (
+    <Card className="overflow-hidden">
+      <div className="flex items-start justify-between gap-3 px-5 pt-5">
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold text-zinc-900">Recommended for {industry?.label ?? "you"}</h2>
+          <p className="mt-0.5 text-xs text-zinc-500">Based on what you told us. Each one builds in a few minutes with AI.</p>
+        </div>
+        <button type="button" onClick={hide} className="-mr-1 -mt-1 rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700" aria-label="Hide recommendations">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      {grid}
     </Card>
   );
 }

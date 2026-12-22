@@ -202,6 +202,7 @@ export default function IntegrationSetupPage({ params }: { params: Promise<{ key
         s.only_outcomes.length ? `${s.only_outcomes.length} result${s.only_outcomes.length > 1 ? "s" : ""}` : s.only_connected ? "Answered calls" : "Every call",
         s.min_seconds ? `${s.min_seconds}s+` : "",
         s.only_sentiments.length ? s.only_sentiments.join("/") : "",
+        isCrm && s.create_contacts ? "adds new people" : "",
       ].filter(Boolean).join(" · ");
   const triggers = [s.speed_to_lead_agent_id && "Speed to lead", s.activity_agent_id && "Interest calls", c.installs.length && `${c.installs.length} AI pipeline${c.installs.length > 1 ? "s" : ""}`].filter(Boolean);
 
@@ -415,7 +416,22 @@ function PushCalls({ p, c, isCrm, onSaved }: { p: Provider; c: Connection; isCrm
                 })}
               </div>
             </RuleRow>
-            <Toggle checked={s.only_connected} onChange={(v) => void save({ only_connected: v })} label="Only answered calls" description="Skip no-answers, voicemails and failed calls." />
+            <Toggle checked={s.only_connected} onChange={(v) => void save({ only_connected: v })} label="Only calls someone picked up" description="Skip no-answers, voicemails and calls that couldn't be placed." />
+            {isCrm && (
+              <div className="rounded-xl bg-zinc-50 p-3 ring-1 ring-inset ring-zinc-100">
+                <Toggle
+                  checked={s.create_contacts}
+                  onChange={(v) => void save({ create_contacts: v })}
+                  label={`Add new people to ${p.name}`}
+                  description={`When someone we call isn't in ${p.name} yet, add them as a contact and log the call there (quietly, with no new-lead alerts). When off, those calls are skipped. Leave it off while you test with your own phone.`}
+                />
+                {s.create_contacts && !s.only_connected && (
+                  <p className="mt-2 text-xs text-amber-700">
+                    Tip: also turn on &ldquo;Only calls someone picked up&rdquo; so numbers that never answer don&rsquo;t become contacts.
+                  </p>
+                )}
+              </div>
+            )}
             {s.skip_outcomes.length > 0 && (
               <p className="text-xs text-zinc-500">
                 Also never sent: {s.skip_outcomes.map((k) => OUTCOMES.find((o) => o.key === k)?.label ?? k).join(", ")}.{" "}
@@ -441,16 +457,6 @@ function PushCalls({ p, c, isCrm, onSaved }: { p: Provider; c: Connection; isCrm
           </div>
         </Card>
 
-        {isCrm && (
-          <Card className="p-5">
-            <Toggle
-              checked={s.create_contacts}
-              onChange={(v) => void save({ create_contacts: v })}
-              label={`Create people who aren't in ${p.name}`}
-              description={`Off by default. When on, a called number that isn't in ${p.name} is added quietly (no new-lead alerts). Leave off while testing with your own phone.`}
-            />
-          </Card>
-        )}
         {p.key === "followupboss" && (
           <Card className="p-5">
             <Toggle

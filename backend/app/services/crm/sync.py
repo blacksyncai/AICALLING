@@ -151,7 +151,8 @@ async def push_call_to(db, conn: CrmConnection, data: dict, *, raise_errors: boo
         if not ref:
             ref = await p.find_or_create(http, conn.config or {}, c, create=cfg["create_contacts"])
         if not ref:
-            await add_log(db, conn, "call", "ok", f"Skipped {c.phone}: not in {p.name} (creating contacts is off).",
+            await add_log(db, conn, "call", "ok", f"Skipped {c.phone}: not in {p.name} yet. Turn on \"Add new people to {p.name}\" "
+                          f"in this integration's settings to add them and log their calls.",
                           call_id=uuid.UUID(call.call_id) if call.call_id else None)
             return
         await p.log_call(http, conn.config or {}, ref, call)
