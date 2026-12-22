@@ -69,7 +69,7 @@ def test_catalog_shape(client):
     cat = client.get("/api/agent-builder/catalog").json()
     keys = [i["key"] for i in cat["industries"]]
     assert keys == ["real_estate", "mortgage", "home_services", "healthcare", "insurance", "financial_services",
-                    "recruiting", "logistics", "automotive", "professional_services", "funeral_services", "other"]
+                    "recruiting", "logistics", "automotive", "marketing", "professional_services", "funeral_services", "other"]
     for key in keys:
         ucs = cat["use_cases"][key]
         directions = {u["direction"] for u in ucs}
@@ -104,7 +104,7 @@ def test_catalog_shape(client):
     assert integ["calcom"]["status"] == "needs_setup"  # no Cal.com key in tests
     assert integ["transfer"]["status"] == integ["webhooks"]["status"] == integ["csv"]["status"] == "available"
     crms = [i for i in cat["integrations"] if i["category"] == "crm"]
-    assert len(crms) == 10 and all(i["status"] == "available" and i["industries"] for i in crms)
+    assert len(crms) == 12 and all(i["status"] == "available" and i["industries"] for i in crms)
     assert integ["follow_up_boss"]["detail"].startswith("Connect it under Integrations")
     assert integ["google_calendar"]["status"] == integ["calendly"]["status"] == "coming_soon"
 
