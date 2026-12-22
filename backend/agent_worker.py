@@ -2245,13 +2245,16 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
 
     # Phone calls: hang up after a long silence (a voicemail that's recording, or a dead line) instead of
     # sitting on the line — and billing — until the carrier cuts it off.
-    silence = {"agent": "", "user": "", "since": _time.monotonic(), "checked_in": False, "nudges": 0}
+    silence = {"agent": "", "user": "", "since": _time.monotonic(), "checked_in": False, "nudges": 0,
+               "agent_done": 0.0}  # when the agent last finished speaking (line noise can't move it)
     words = {"any": False}
 
     def _activity(kind: str):
         def _on(ev) -> None:
             state = getattr(ev, "new_state", "")
             prev, silence[kind] = silence[kind], state
+            if kind == "agent" and prev == "speaking" and state != "speaking":
+                silence["agent_done"] = _time.monotonic()
             # Only speech (or the agent working on a reply) counts as activity. The contact going "away"
             # after a quiet spell is not activity — counting it restarted the clock and left ~40 s of dead air.
             if state in ("speaking", "thinking") or prev in ("speaking", "thinking"):
@@ -2312,8 +2315,9 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     CHECK_IN_AFTER, HANG_UP_AFTER = 7.0, 8.0  # quiet seconds: check in once, then hang up
     # A pickup where the line never says a word. Line noise keeps the voice detector "hearing" something, which
     # restarted the quiet clock above and left silent pickups on for 47-49 s with no check-in (PorchLight, Dec 8).
-    # Judged on words instead: check in once at 8 s after pickup, hang up at 15 s.
-    SILENT_PICKUP_CHECK_IN, SILENT_PICKUP_HANG_UP = 8.0, 15.0
+    # Judged on words instead, and counted from when the AGENT stopped talking, not from pickup: a 9 s opening
+    # used to hit the 8 s check-in the instant it ended and hang up ~5 s later (Dec 22, Marissa test call).
+    SILENT_PICKUP_CHECK_IN, SILENT_PICKUP_HANG_UP = 6.0, 7.0  # quiet seconds after the opening / after the check-in
     OWED_REPLY_AFTER = 3.5  # the contact spoke and the agent has said nothing back for this long
     OWED_GIVE_UP = 15.0  # still no reply after two retries: fall back to the normal check-in and hang-up
     from app.agent.runtime import (asked_to_hold, check_in_line, in_booking, quiet_plan, still_there_line,
@@ -2354,7 +2358,8 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             if (call_type == "outbound" and run.t0 and not words["any"] and not opening.get("pending")
                     and not _contact_said_anything() and silence["agent"] != "speaking"):
                 since_pickup = _time.monotonic() - run.t0
-                if not silence["checked_in"] and since_pickup > SILENT_PICKUP_CHECK_IN:
+                quiet_for = _time.monotonic() - (silence["agent_done"] or run.t0)
+                if not silence["checked_in"] and quiet_for > SILENT_PICKUP_CHECK_IN and since_pickup > 8.0:
                     silence["checked_in"] = True
                     log.info("silent_pickup_check_in", room=ctx.room.name, seconds=round(since_pickup, 1))
                     try:
@@ -2362,7 +2367,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                     except Exception as exc:
                         log.warning("silence_check_in_failed", error=str(exc)[:120])
                     continue
-                if silence["checked_in"] and since_pickup > SILENT_PICKUP_HANG_UP:
+                if silence["checked_in"] and quiet_for > SILENT_PICKUP_HANG_UP and since_pickup > 15.0:
                     log.info("silent_pickup_hangup", room=ctx.room.name, seconds=round(since_pickup, 1))
                     run.outcome = run.outcome or "no_answer"
                     run.transcript.append({"role": "tool", "tool": "end_call", "args": {"reason": "silent_pickup"},
