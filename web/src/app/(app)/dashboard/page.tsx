@@ -84,6 +84,8 @@ export default function DashboardPage() {
   const { data: calls } = useSWR<{ items: Call[] }>("/api/calls/?page_size=7", fetcher, { refreshInterval: 15000 });
   const { data: campaigns } = useSWR<{ campaigns: Campaign[] }>("/api/campaigns/", fetcher, { refreshInterval: 15000 });
   const { data: agents } = useSWR<Agent[]>("/api/agents/", fetcher);
+  // No call has ever been placed: a fresh account, so "out of credits" would read like something broke.
+  const brandNew = !!calls && calls.items.length === 0;
   const { data: status } = useSWR<SettingsStatus>("/api/settings/status", fetcher);
   const { session } = useSession();
   // Platform keys are configured by the BlackSync admin, so only they see the setup checklist.
@@ -162,13 +164,15 @@ export default function DashboardPage() {
       )}
 
       {overview && !overview.unlimited_credits && overview.credits_balance <= 10 && (
-        <Notice tone={overview.credits_balance <= 0 ? "red" : "amber"}>
+        <Notice tone={overview.credits_balance <= 0 && !brandNew ? "red" : "amber"}>
           <span className="flex items-center gap-2 text-sm">
             <Coins className="h-4 w-4 shrink-0" />
-            {overview.credits_balance <= 0
+            {overview.credits_balance <= 0 && brandNew
+              ? "Add calling credits to start phone calls and campaigns. Browser test calls are free."
+              : overview.credits_balance <= 0
               ? "You're out of calling credits — phone calls and campaigns are paused until more are added."
               : `Only ${overview.credits_balance.toLocaleString(undefined, { maximumFractionDigits: 2 })} calling credit${overview.credits_balance === 1 ? "" : "s"} left.`}{" "}
-            <Link href="/billing?tab=credits" className="font-medium underline">View credits</Link>
+            <Link href="/billing?tab=credits" className="font-medium underline">{brandNew ? "Add credits" : "View credits"}</Link>
           </span>
         </Notice>
       )}

@@ -263,6 +263,14 @@ export function Sidebar() {
     try {
       setShowHint(localStorage.getItem(MENU_HINT_KEY) !== "1");
     } catch {}
+    // It covers the page title, so it shows once for a few seconds, not on every page until tapped.
+    const t = setTimeout(() => {
+      setShowHint(false);
+      try {
+        localStorage.setItem(MENU_HINT_KEY, "1");
+      } catch {}
+    }, 8000);
+    return () => clearTimeout(t);
   }, []);
   const openMobileMenu = () => {
     setOpen((v) => !v);
@@ -289,6 +297,21 @@ export function Sidebar() {
 
   // Sliding highlights: a soft pill follows the pointer, the glowing bar follows the active page.
   const listRef = useRef<HTMLDivElement>(null);
+  // More links below the fold (short laptop screens hide Billing): show a fade + "More" hint.
+  const [moreBelow, setMoreBelow] = useState(false);
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const check = () => setMoreBelow(el.scrollHeight - el.scrollTop - el.clientHeight > 8);
+    check();
+    el.addEventListener("scroll", check, { passive: true });
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", check);
+      ro.disconnect();
+    };
+  }, []);
   const [hover, setHover] = useState<{ top: number; height: number } | null>(null);
   const [activeBox, setActiveBox] = useState<{ top: number; height: number } | null>(null);
   const [tip, setTip] = useState<{ label: string; top: number; left: number } | null>(null);
@@ -397,6 +420,18 @@ export function Sidebar() {
           );
         })}
       </div>
+      {moreBelow && (
+        <div className="flex justify-center py-1">
+          <button
+            type="button"
+            onClick={() => listRef.current?.scrollBy({ top: 240, behavior: "smooth" })}
+            className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-zinc-300 ring-1 ring-white/10 hover:bg-white/15"
+            aria-label="Show more menu items"
+          >
+            {collapsed ? "↓" : "More ↓"}
+          </button>
+        </div>
+      )}
       <div className={cn("space-y-1 border-t border-white/[0.06] p-3", collapsed && "px-2")}>
         <CreditsPill onClick={close} collapsed={collapsed} />
         <AccountMenu onNavigate={close} collapsed={collapsed} />
