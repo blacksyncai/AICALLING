@@ -141,8 +141,11 @@ def test_sparky_chats_are_scoped_to_account_and_person(client):
     assert cfg["scope"].count(":") == 1 and cfg["org"]
 
 
-def test_saved_chats_are_private_but_admins_can_read_them_in_the_account(client, make_client):
+def test_saved_chats_are_private_but_admins_can_read_them_in_the_account(client, make_client, monkeypatch):
     import uuid as _uuid
+
+    from app.routers import sparky
+    monkeypatch.setattr(sparky, "ADMIN_ONLY", False)
 
     from tests.test_lead_finder import _account
 
@@ -186,3 +189,12 @@ def test_sparky_uses_the_strongest_model_it_has(monkeypatch):
     monkeypatch.setattr(sparky.settings, "anthropic_api_key", "x")
     monkeypatch.setattr(sparky.settings, "openai_api_key", "x")
     assert sparky.models()[:2] == ["claude-sonnet-5-5", "gpt-4.1"]
+
+
+def test_sparky_is_admin_only_for_now(client, make_client):
+    from tests.test_lead_finder import _account
+
+    _, owner = _account(client, make_client, name="No Sparky Yet Co", credits=0)
+    assert owner.get("/api/sparky/config").status_code == 403
+    assert owner.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "hi"}]}).status_code == 403
+    assert client.get("/api/sparky/config").status_code == 200

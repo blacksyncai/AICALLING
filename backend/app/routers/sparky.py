@@ -18,7 +18,7 @@ import uuid
 from collections import defaultdict, deque
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -26,7 +26,16 @@ from app.connector.tools import TOOLS, Session, ToolError
 from app.services.auth import CtxDep, DbDep
 
 log = structlog.get_logger(__name__)
-router = APIRouter(prefix="/api/sparky", tags=["sparky"])
+# Sparky is admin-only while it's being finished: client accounts don't see it or reach it.
+ADMIN_ONLY = True
+
+
+async def _admins_only(ctx: CtxDep) -> None:
+    if ADMIN_ONLY and not ctx.user.is_superadmin:
+        raise HTTPException(403, "Sparky isn't available on this account yet.")
+
+
+router = APIRouter(prefix="/api/sparky", tags=["sparky"], dependencies=[Depends(_admins_only)])
 
 # What Sparky may use. Everything else the connector offers (account creation, CRM setup, ...) stays out.
 SPARKY_TOOLS = (

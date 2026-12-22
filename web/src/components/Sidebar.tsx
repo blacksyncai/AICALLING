@@ -15,13 +15,13 @@ import { Logo, LogoMark } from "./Logo";
 import { BrandName, useBranding } from "@/lib/branding";
 import { WebsiteLink } from "./WebsiteLink";
 
-type NavItem = { href: string; label: string; icon: typeof Bot; managersOnly?: boolean; leadFinder?: boolean; trackDesk?: boolean; badge?: string; badgeTone?: "red";
+type NavItem = { href: string; label: string; icon: typeof Bot; managersOnly?: boolean; adminOnly?: boolean; leadFinder?: boolean; trackDesk?: boolean; badge?: string; badgeTone?: "red";
   /** A plan feature: shown to everyone, with a lock when the account's plan doesn't include it. */
   feature?: "radar" };
 
 const NAV: { title: string | null; items: NavItem[] }[] = [
   { title: null, items: [{ href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-    { href: "/sparky", label: "Sparky", icon: Sparkles, badge: "New" }] },
+    { href: "/sparky", label: "Sparky", icon: Sparkles, badge: "New", adminOnly: true }] },
   {
     title: "Build",
     items: [
@@ -372,7 +372,7 @@ export function Sidebar() {
         {NAV.map((section, i) => {
           // Lead Finder only where it's on for the account (real estate and home services trials).
           const items = section.items.filter(
-            (n) => (!n.managersOnly || manager) && (!n.leadFinder || session?.org?.lead_finder_enabled !== false || session?.user.is_superadmin)
+            (n) => (!n.managersOnly || manager) && (!n.adminOnly || !!session?.user.is_superadmin) && (!n.leadFinder || session?.org?.lead_finder_enabled !== false || session?.user.is_superadmin)
               && (!n.trackDesk || !!trackDesk?.enabled),
           );
           if (!items.length) return null;
