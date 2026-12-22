@@ -144,7 +144,7 @@ def agent_to_runtime(agent, *, secrets: bool = False) -> dict:
         "calcom_key_set": bool(getattr(agent, "calcom_api_key_enc", None))
         or getattr(agent, "calendar_provider", None) == "ghl",
         "transfer_number": agent.transfer_number or "",
-        "transfer_mode": getattr(agent, "transfer_mode", None) or "cold",
+        "transfer_mode": getattr(agent, "transfer_mode", None) or "warm",
         "transfer_handoff": getattr(agent, "transfer_handoff", None) or "",
         "transfer_ring_seconds": getattr(agent, "transfer_ring_seconds", None) or 0,
         "voicemail_action": getattr(agent, "voicemail_action", None) or "hang_up",

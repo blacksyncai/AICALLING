@@ -537,6 +537,8 @@ pass only keys to change (they merge with saved tuning). list_voices lists deliv
        "system_prompt": {"type": "string", "description": "The full call script/instructions."},
        "voice_tuning": VOICE_TUNING_SCHEMA,
        "voice_id": STR, "transfer_number": {"type": "string", "description": "\"\" removes it."},
+       "transfer_mode": {"type": "string", "enum": ["warm", "cold"],
+                         "description": "warm: hold the caller, brief the teammate, then connect. cold: ring straight through."},
        "voicemail_action": {"type": "string", "enum": ["hang_up", "leave_message", "ignore"]},
        "voicemail_message": STR,
        "enable_booking": {"type": "boolean", "description": "Book meetings on the agent's connected calendar "

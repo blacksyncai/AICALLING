@@ -165,7 +165,7 @@ def agent_to_dict(a: Agent, stats: dict | None = None) -> dict:
         "voicemail_action": a.voicemail_action or "hang_up",
         "voicemail_message": a.voicemail_message or "",
         "screener_action": a.screener_action or "answer",
-        "transfer_mode": a.transfer_mode or "cold",
+        "transfer_mode": a.transfer_mode or "warm",
         "transfer_handoff": a.transfer_handoff or "",
         "transfer_ring_seconds": a.transfer_ring_seconds or 20,
         "pinned": bool(a.pinned),

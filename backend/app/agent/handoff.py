@@ -18,7 +18,7 @@ def handoff_line(cfg: dict, variables: dict | None) -> str:
     company = (cfg.get("business_name") or "").strip() or "the team"
     values = {**(variables or {}), "agent_name": persona, "business_name": company}
     if not (values.get("full_name") or values.get("name") or values.get("first_name")):
-        values["full_name"] = "a caller"
+        values["full_name"] = "someone"
     return render_vars(template, values).strip()
 
 

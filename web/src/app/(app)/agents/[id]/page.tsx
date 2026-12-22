@@ -999,7 +999,7 @@ const SCREENER_OPTIONS: { value: NonNullable<Agent["screener_action"]>; label: s
 ];
 
 const TRANSFER_OPTIONS: { value: NonNullable<Agent["transfer_mode"]>; label: string; hint: string }[] = [
-  { value: "warm", label: "Introduce the call first", hint: "The caller holds while the agent calls you, tells you who it is and what they want, then connects you. If you don’t pick up, it books a time instead." },
+  { value: "warm", label: "Introduce the call first (recommended)", hint: "The caller holds while the agent calls you, tells you who it is and what they want, then connects you. If you don’t pick up, it books a time instead." },
   { value: "cold", label: "Send it straight through", hint: "The caller hears ringing while we call your number, then you're connected. If nobody answers, the agent offers a callback." },
 ];
 
@@ -1008,7 +1008,7 @@ const DEFAULT_HANDOFF =
 
 /** Handing a phone call to a person on the team. */
 function TransferSettings({ draft, set }: { draft: Agent; set: <K extends keyof Agent>(key: K, value: Agent[K]) => void }) {
-  const mode = draft.transfer_mode ?? "cold";
+  const mode = draft.transfer_mode ?? "warm";
   return (
     <Card className="space-y-4 p-4">
       <Field label="Transfer to a person (phone calls)" hint="Phone calls only; browser tests can’t transfer. Enter a full number, e.g. +14155550123.">

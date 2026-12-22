@@ -17,7 +17,7 @@ def test_custom_handoff_fills_variables_and_handles_unknown_callers():
     assert handoff.handoff_line(cfg, {"full_name": "Mark Ellis", "property_street": "214 Asheville St"}) == \
         "Hey team, Mark Ellis is on the line about Asheville Street."
     assert handoff.handoff_line({"business_name": "X"}, {}).startswith(
-        "Hey, it's the assistant from X. I've got a caller on the line.")
+        "Hey, it's the assistant from X. I've got someone on the line.")
 
 
 def test_briefing_includes_handoff_tools_and_history():
