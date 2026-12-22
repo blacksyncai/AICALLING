@@ -1595,8 +1595,8 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             # Keep what the dispatcher set for this call: the cap (credits / trial) and, for a recognized
             # callback, its brief and opening line (the stored agent's opening is written for outbound calls).
             keep = {k: cfg[k] for k in ("max_duration_seconds", "callback") if cfg.get(k)}
-            if cfg.get("callback") and cfg.get("first_message"):
-                keep["first_message"] = cfg["first_message"]
+            if (cfg.get("callback") or cfg.get("opener_variant") is not None) and cfg.get("first_message"):
+                keep["first_message"] = cfg["first_message"]  # a callback's opening, or this call's A/B opener
             cfg = {**fetched, **keep}
     variables = metadata.get("variables") or {}
     call_type = metadata.get("call_type", "outbound")

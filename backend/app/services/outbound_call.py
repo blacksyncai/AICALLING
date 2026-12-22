@@ -147,6 +147,15 @@ def _build_metadata(call_log: CallLog, agent: Agent | None, variables: dict, cal
         meta["agent"] = with_pronunciations(agent_to_runtime(agent), pronunciations)
         if text_tools:
             meta["agent"]["text_tools"] = text_tools
+        variants = [v for v in (agent.opener_variants or []) if isinstance(v, str) and v.strip()]
+        if variants and call_type == "outbound" and (agent.first_message or "").strip():
+            # Opener A/B test: this call opens with one line picked at random; the call remembers which.
+            import random
+
+            pick = random.randrange(len(variants) + 1)
+            call_log.opener_variant = pick
+            meta["agent"]["first_message"] = ([agent.first_message] + variants)[pick]
+            meta["agent"]["opener_variant"] = pick
         if max_seconds:
             meta["agent"]["max_duration_seconds"] = min(meta["agent"].get("max_duration_seconds") or 600, max_seconds)
     raw = json.dumps(meta)

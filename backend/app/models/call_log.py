@@ -118,6 +118,8 @@ class CallLog(Base):
     # ("dialed_number", "recent_call", "ambiguous").
     callback_of: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     callback_match: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Which opener this call used (0 = the agent's first message, 1+ = its opener_variants), when testing openers.
+    opener_variant: Mapped[int | None] = mapped_column(Integer, nullable=True)
     events_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # ── Relationships ─────────────────────────────────────────────────────────

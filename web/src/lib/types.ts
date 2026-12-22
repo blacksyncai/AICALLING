@@ -13,6 +13,8 @@ export interface Agent {
   status: "active" | "paused";
   system_prompt: string;
   first_message: string;
+  /** Opener A/B test: alternate first lines, one picked at random per outbound call. */
+  opener_variants?: string[];
   knowledge_base: string;
   language: string;
   llm_model: string;

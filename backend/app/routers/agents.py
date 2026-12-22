@@ -33,7 +33,9 @@ _EDITABLE = (
     "voicemail_action", "voicemail_message", "screener_action",
     "transfer_mode", "transfer_handoff", "transfer_ring_seconds",
     "extraction_fields", "success_criteria", "builder", "ai_disclosure", "caller_number", "record_calls",
+    "opener_variants",
 )
+MAX_OPENER_VARIANTS = 3
 
 
 # ── Schemas ───────────────────────────────────────────────────────────────────
@@ -90,6 +92,7 @@ class AgentUpdate(BaseModel):
     status: str | None = None
     system_prompt: str | None = None
     first_message: str | None = None
+    opener_variants: list[str] | None = None
     knowledge_base: str | None = None
     language: str | None = None
     llm_model: str | None = None
@@ -160,6 +163,7 @@ def agent_to_dict(a: Agent, stats: dict | None = None) -> dict:
         "template": a.template,
         **{k: getattr(a, k) for k in _EDITABLE},
         "extraction_fields": a.extraction_fields or [],
+        "opener_variants": a.opener_variants or [],
         "voice_tuning": a.voice_tuning or {},
         "calendar_timezone": a.calendar_timezone or "",
         "voicemail_action": a.voicemail_action or "hang_up",
@@ -299,6 +303,12 @@ async def update_agent(agent_id: uuid.UUID, body: AgentUpdate, ctx: CtxDep, db: 
 
         if agent.template not in entitlements.EXEMPT_TEMPLATES:
             await entitlements.check_agent_activation(db, ctx.org, agent.id)
+    if "opener_variants" in changes:
+        lines = [" ".join(str(x or "").split())[:600] for x in changes["opener_variants"]]
+        lines = [x for x in lines if x]
+        if len(lines) > MAX_OPENER_VARIANTS:
+            raise HTTPException(status_code=422, detail=f"Test up to {MAX_OPENER_VARIANTS} other openers at a time.")
+        changes["opener_variants"] = lines or None
     if {"system_prompt", "first_message", "builder"} & changes.keys():
         await ensure_baseline(db, agent)
     if "builder" in changes and isinstance(agent.builder, dict):
@@ -405,6 +415,46 @@ async def calcom_event_types(agent_id: uuid.UUID, body: CalendlyIn, ctx: CtxDep,
         raise HTTPException(status_code=502, detail="Couldn't reach Cal.com. Try again.") from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Couldn't reach Cal.com. Try again.") from exc
+
+
+_NOT_REACHED = {"no_answer", "voicemail", "failed", "busy", "screened", None}
+
+
+@router.get("/{agent_id}/openers")
+async def opener_results(agent_id: uuid.UUID, ctx: CtxDep, db: DbDep, days: int = 30):
+    """Opener A/B test results: how each first line did on outbound calls that reached a person."""
+    from datetime import datetime, timedelta, timezone
+
+    agent = await _get_agent(db, ctx, agent_id)
+    since = datetime.now(timezone.utc) - timedelta(days=max(1, min(days, 365)))
+    rows = (await db.execute(select(CallLog.opener_variant, CallLog.outcome, CallLog.duration_seconds).where(
+        CallLog.agent_id == agent.id, CallLog.opener_variant.is_not(None), CallLog.started_at >= since).limit(20000))).all()
+    lines = [agent.first_message or ""] + list(agent.opener_variants or [])
+    out = [{"variant": i, "line": line, "placed": 0, "reached": 0, "hung_up_early": 0, "conversations": 0,
+            "meetings": 0} for i, line in enumerate(lines)]
+    for variant, outcome, secs in rows:
+        if variant is None or variant >= len(out):
+            continue  # an opener that has since been removed
+        r = out[variant]
+        r["placed"] += 1
+        if outcome in _NOT_REACHED:
+            continue
+        r["reached"] += 1
+        secs = secs or 0
+        if secs < 15:
+            r["hung_up_early"] += 1
+        if secs >= 30:
+            r["conversations"] += 1
+        if outcome == "meeting_booked":
+            r["meetings"] += 1
+    for r in out:
+        n = r["reached"]
+        r["conversation_rate"] = round(r["conversations"] / n, 3) if n else None
+        r["early_hangup_rate"] = round(r["hung_up_early"] / n, 3) if n else None
+    ready = [r for r in out if r["reached"] >= 30]
+    leader = max(ready, key=lambda r: r["conversation_rate"]) if len(ready) >= 2 else None
+    return {"days": days, "variants": out, "leader": leader["variant"] if leader else None,
+            "note": None if leader else "Results firm up after about 30 answered calls per opener."}
 
 
 @router.get("/{agent_id}/versions")

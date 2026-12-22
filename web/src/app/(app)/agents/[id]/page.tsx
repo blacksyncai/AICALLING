@@ -1,5 +1,6 @@
 "use client";
 
+import { OpenerTest } from "@/components/agents/OpenerTest";
 import { ArrowLeft, ArrowUpRight, BookOpen, Brain, Check, Eye, FlaskConical, MessageSquare, Mic, Pause, Phone, Plus, Power, Sparkles, Trash2, Upload, Wrench, Zap } from "lucide-react";
 import MatteAlertFeedback from "@/components/ui/matte-alert-feedback";
 import { AnimatedTabList, AnimatedTabPanel } from "@/components/ui/animated-tabs";
@@ -45,7 +46,7 @@ const SECTIONS: { value: Section; label: string; icon: typeof Brain }[] = [
 const VARIABLES = ["name", "full_name", "company", "email", "phone", "role"];
 
 const EDITABLE: (keyof Agent)[] = [
-  "name", "description", "status", "system_prompt", "first_message", "knowledge_base", "language",
+  "name", "description", "status", "system_prompt", "first_message", "opener_variants", "knowledge_base", "language",
   "llm_model", "temperature", "voice_id", "voice_speed", "voice_tuning", "background_audio", "enable_booking",
   "calendar_provider", "calcom_event_type_id", "calcom_api_key", "calendar_timezone", "voicemail_action", "voicemail_message", "screener_action", "transfer_number", "transfer_mode", "transfer_handoff", "transfer_ring_seconds", "max_duration_seconds", "extraction_fields", "success_criteria",
   "ai_disclosure", "builder", "caller_number", "record_calls", "specialty",
@@ -417,6 +418,12 @@ export default function AgentEditorPage({ params }: { params: Promise<{ id: stri
                 <ExpressionTextarea rows={2} aria-label="First message" value={draft.first_message}
                   onTextChange={(value) => set("first_message", value)} supported={expressionSupported} enabled={!!draft.voice_tuning?.expressions_enabled} onExpressionAdded={enablePromptExpressions} />
               </Field>
+              <OpenerTest
+                agentId={draft.id}
+                firstMessage={draft.first_message}
+                variants={draft.opener_variants ?? []}
+                onChange={(next) => set("opener_variants", next)}
+              />
               {crmProvider && /\{\{/.test(draft.first_message) && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-brand-50 px-4 py-3 text-sm">
                   <span className="text-brand-900">

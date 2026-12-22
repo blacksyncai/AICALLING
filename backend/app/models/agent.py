@@ -44,6 +44,8 @@ class Agent(Base):
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False, default="")
     # Spoken verbatim when the call connects. Supports {{name}}, {{company}} … vars.
     first_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # Opener A/B test: alternate first lines. Each outbound call picks one of first_message + these at random.
+    opener_variants: Mapped[list | None] = mapped_column(JSON, nullable=True)
     knowledge_base: Mapped[str] = mapped_column(Text, nullable=False, default="")
     language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
 
