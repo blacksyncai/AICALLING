@@ -221,6 +221,14 @@ async def _dial_health(db, start, org_id, orgs: dict) -> dict:
         elif outcome not in ("no_answer", "voicemail", "busy", "screened", None):
             answered += n
             per[key]["answered"] += n
+    dq = (select(CallLog.extracted_data).where(CallLog.started_at >= start, CallLog.outcome == "failed",
+                                               CallLog.extracted_data.is_not(None)).limit(2000))
+    if org_id:
+        dq = dq.where(CallLog.org_id == org_id)
+    carrier: Counter = Counter()
+    for (data,) in (await db.execute(dq)).all():
+        if isinstance(data, dict) and data.get("dial_error"):
+            carrier[re.sub(r"\+?\d{7,}", "…", _norm(data["dial_error"]))[:160]] += 1
     camp_ids = {c for _, c in per if c}
     names = {c.id: c.name for c in (await db.execute(select(Campaign).where(Campaign.id.in_(camp_ids)))).scalars()
              } if camp_ids else {}
@@ -236,6 +244,7 @@ async def _dial_health(db, start, org_id, orgs: dict) -> dict:
             "failed_rate": round(failed / total, 3) if total else 0.0,
             "answer_rate": round(answered / total, 3) if total else 0.0,
             "top_failure_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
+            "carrier_errors": [{"reason": r, "count": n} for r, n in carrier.most_common(6)],
             "campaigns": campaigns[:15]}
 
 

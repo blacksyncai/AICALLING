@@ -149,11 +149,26 @@ async def place_call(call_id: str, to: str, from_number: str, metadata: str, rec
         "disconnectUrl": _callback_url("disconnect", call_id), "disconnectMethod": "POST",
         "callTimeout": RING_SECONDS, "tag": call_id,
     }
-    try:
-        resp = await _request("POST", f"{VOICE_API}/accounts/{settings.bandwidth_account_id}/calls", json=body)
-    except httpx.HTTPError as exc:
-        _PENDING.pop(call_id, None)
-        raise BandwidthError("Couldn't reach Bandwidth to place the call.") from exc
+    resp = None
+    for attempt in range(3):
+        # A campaign burst can hit Bandwidth's calls-per-second limit (429) or a brief 5xx: wait and try again
+        # instead of failing the lead (Dec 22: a third of one campaign's dials failed this way).
+        try:
+            resp = await _request("POST", f"{VOICE_API}/accounts/{settings.bandwidth_account_id}/calls", json=body)
+        except httpx.HTTPError as exc:
+            if attempt < 2:
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+            _PENDING.pop(call_id, None)
+            raise BandwidthError("Couldn't reach Bandwidth to place the call.") from exc
+        if resp.status_code != 429 and resp.status_code < 500 or attempt == 2:
+            break
+        try:
+            wait = min(5.0, float(resp.headers.get("Retry-After") or 0)) or 1.5 * (attempt + 1)
+        except ValueError:
+            wait = 1.5 * (attempt + 1)
+        log.info("bandwidth_call_retry", status=resp.status_code, attempt=attempt + 1, wait=wait)
+        await asyncio.sleep(wait)
     if resp.status_code not in (200, 201):
         _PENDING.pop(call_id, None)
         detail = ""

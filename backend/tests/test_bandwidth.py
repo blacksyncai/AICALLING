@@ -169,3 +169,36 @@ def test_existing_bridge_reapplies_password_without_replacing_numbers(monkeypatc
         assert fields["numbers"] is None
     assert list(trunk.numbers) == [BW_NUMBER]
     assert closed == [True]
+
+
+def test_rate_limited_dial_is_retried_and_a_final_failure_keeps_the_reason(monkeypatch, bw):
+    import asyncio
+
+    calls = []
+
+    class _R:
+        def __init__(self, status, body=None, headers=None):
+            self.status_code, self._body, self.headers = status, body or {}, headers or {}
+
+        def json(self):
+            return self._body
+
+    seq = [_R(429, {"description": "Too many requests"}, {"Retry-After": "0.01"}), _R(201, {"callId": "ok-1"})]
+
+    async def fake_request(method, url, **kw):
+        calls.append(url)
+        return seq.pop(0)
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(bandwidth, "_request", fake_request)
+    monkeypatch.setattr(bandwidth.asyncio, "sleep", no_sleep)
+    assert asyncio.run(bandwidth.place_call("c1", "+14155550123", BW_NUMBER, "{}")) == "ok-1"
+    assert len(calls) == 2
+
+    # A 4xx that isn't a rate limit fails at once, and the reason is kept.
+    seq[:] = [_R(403, {"description": "Caller ID not allowed"})]
+    with pytest.raises(bandwidth.BandwidthError, match="403: Caller ID not allowed"):
+        asyncio.run(bandwidth.place_call("c2", "+14155550123", BW_NUMBER, "{}"))
+    assert len(calls) == 3

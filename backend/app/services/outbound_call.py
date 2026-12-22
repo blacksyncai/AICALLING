@@ -292,7 +292,7 @@ async def _drop_refused_call(call_id: uuid.UUID) -> None:
 
 
 async def _mark_call_failed(call_id: uuid.UUID, lead_id: uuid.UUID | None, outcome: str, reason: str,
-                            number: str | None = None, sip_code: int | None = None) -> None:
+                            number: str | None = None, sip_code: int | None = None, detail: str | None = None) -> None:
     from app.database import AsyncSessionLocal
 
     now = datetime.now(timezone.utc)
@@ -317,6 +317,8 @@ async def _mark_call_failed(call_id: uuid.UUID, lead_id: uuid.UUID | None, outco
         await db.execute(update(CallLog).where(CallLog.id == call_id).values(
             status="no_answer" if outcome == "no_answer" else "failed",
             outcome=outcome, summary=reason, duration_seconds=0, ended_at=now,
+            # The carrier's own reason, for admins (Call review); the customer sees `reason`.
+            **({"extracted_data": {"dial_error": str(detail)[:300]}} if detail else {}),
         ))
         await db.execute(update(CallLog).where(CallLog.id == call_id,
                                                CallLog.recording_status == "worker_pending")
@@ -644,7 +646,7 @@ class CallService:
             except bandwidth.BandwidthError as exc:
                 log.error("bandwidth_dial_failed", call_log_id=str(call_log.id), error=str(exc))
                 await _mark_call_failed(call_log.id, lead.id if lead else None, "failed",
-                                        "Call failed — the call couldn't be placed.")
+                                        "Call failed — the call couldn't be placed.", detail=str(exc))
                 raise CallSetupError("The call couldn't be placed. If this keeps happening, message us in the chat.") from exc
             return call_log
 
@@ -653,7 +655,8 @@ class CallService:
             await self._create_room_and_dispatch(lk, room_name, metadata)
         except Exception as exc:
             log.error("dispatch_call_failed", error=str(exc), room=room_name)
-            await _mark_call_failed(call_log.id, lead.id if lead else None, "failed", "Call failed — the call couldn't be started.")
+            await _mark_call_failed(call_log.id, lead.id if lead else None, "failed", "Call failed — the call couldn't be started.",
+                                    detail=str(exc))
             raise
         finally:
             await lk.aclose()

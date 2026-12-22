@@ -51,6 +51,7 @@ interface DialHealth {
   failed_rate: number;
   answer_rate: number;
   top_failure_reasons: { reason: string; count: number }[];
+  carrier_errors?: { reason: string; count: number }[];
   campaigns: {
     account: string;
     campaign: string;
@@ -98,6 +99,17 @@ function DialHealthCard({ d }: { d: DialHealth }) {
             <Badge key={r.reason} tone="gray">
               {r.reason} · {r.count}
             </Badge>
+          ))}
+        </div>
+      )}
+      {(d.carrier_errors ?? []).length > 0 && (
+        <div className="mt-2 space-y-0.5 text-xs text-zinc-500">
+          {(d.carrier_errors ?? []).map((r) => (
+            <div key={r.reason}>
+              Carrier said:{" "}
+              <span className="font-mono text-zinc-700">{r.reason}</span> ·{" "}
+              {r.count}
+            </div>
           ))}
         </div>
       )}
