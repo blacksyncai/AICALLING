@@ -238,7 +238,7 @@ MISTRAL_MODELS = {"ministral-8b-latest", "ministral-3b-latest", "ministral-14b-l
                   "mistral-medium-latest", "mistral-5-nano", "mistral-5-flash"}
 # Mistral 5 (preview) reason before replying; live calls ask for as little as the API allows.
 MISTRAL_REASONING_MODELS = {"mistral-5-nano", "mistral-5-flash"}
-MISTRAL_REASONING_EFFORT = "none"
+MISTRAL_REASONING_EFFORT = "low"  # the lowest these accept (low | high | max)
 
 
 # Claude ("At least one non-system message is required") and Mistral ("Expected last role User") refuse an

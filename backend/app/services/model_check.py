@@ -36,7 +36,7 @@ async def _one(client: httpx.AsyncClient, model: str, effort: str | None = None)
     if effort:
         body["reasoning_effort"] = effort
     t0 = time.perf_counter()
-    first, text = None, ""
+    first, first_any, text, thinking, sample = None, None, "", 0, []
     try:
         async with client.stream("POST", f"{base}/chat/completions", json=body,
                                  headers={"Authorization": f"Bearer {key}"}) as r:
@@ -49,15 +49,27 @@ async def _one(client: httpx.AsyncClient, model: str, effort: str | None = None)
                     delta = json.loads(line[5:])["choices"][0]["delta"]
                 except (ValueError, KeyError, IndexError):
                     continue
-                piece = delta.get("content") or ""
+                content = delta.get("content")
+                if len(sample) < 4 and content:
+                    sample.append(content if isinstance(content, str) else [
+                        {k: (v[:40] if isinstance(v, str) else v) for k, v in part.items()}
+                        if isinstance(part, dict) else part for part in content])
+                if content and first_any is None:
+                    first_any = time.perf_counter()
+                if isinstance(content, list):  # Mistral 5: [{"type": "thinking", ...}, {"type": "text", "text": ...}]
+                    piece = "".join(p.get("text") or "" for p in content if isinstance(p, dict) and p.get("type") == "text")
+                    thinking += sum(1 for p in content if isinstance(p, dict) and p.get("type") == "thinking")
+                else:
+                    piece = content or ""
                 if piece and first is None:
                     first = time.perf_counter()
                 text += piece
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
     end = time.perf_counter()
-    return {"ok": bool(text), "first_token_ms": round((first - t0) * 1000) if first else None,
-            "total_ms": round((end - t0) * 1000), "reply": text[:200]}
+    return {"ok": bool(text), "first_spoken_word_ms": round((first - t0) * 1000) if first else None,
+            "first_chunk_ms": round((first_any - t0) * 1000) if first_any else None,
+            "total_ms": round((end - t0) * 1000), "thinking_chunks": thinking, "reply": text[:200], "sample": sample}
 
 
 async def run() -> dict:
@@ -68,7 +80,7 @@ async def run() -> dict:
     async with httpx.AsyncClient(timeout=30) as client:
         for model in MODELS:
             out[model] = {}
-            for effort in ("none", "minimal", "low"):
+            for effort in ("low",):
                 runs = [await _one(client, model, effort) for _ in range(3)]  # the first warms the connection
                 out[model][effort] = runs
     async with AsyncSessionLocal() as db:
