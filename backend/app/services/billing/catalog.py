@@ -100,14 +100,12 @@ def self_serve(plan_key: str) -> bool:
 # One-time calling-credit packs (these exist in the live Stripe account).
 CREDIT_PACKS: dict[str, dict] = {
     "credits_75": {"key": "credits_75", "name": "Quick Top-Up", "credits": 75, "amount_cents": 2900,
-                   "lookup_key": "credits_75_one_time", "price_id": "price_1UPKcKR0Rid8tnhHK5Hgkfc5",
-                    "blurb": "Runs up to 225–300 dials."},
+                   "lookup_key": "credits_75_one_time", "price_id": "price_1UPKcKR0Rid8tnhHK5Hgkfc5"},
     "credits_500": {"key": "credits_500", "name": "Standard", "credits": 500, "amount_cents": 13900,
                     "lookup_key": "credits_500_one_time", "price_id": "price_1UPKcPR0Rid8tnhHKkgMDP69",
-                    "blurb": "Runs up to 1,500–2,000 dials.", "suggested": True},
+                    "suggested": True},
     "credits_1000": {"key": "credits_1000", "name": "Volume", "credits": 1000, "amount_cents": 26000,
-                     "lookup_key": "credits_1000_one_time", "price_id": "price_1UPKcRR0Rid8tnhHrol6d9g3",
-                     "blurb": "Runs up to 3,000–4,000 dials."},
+                     "lookup_key": "credits_1000_one_time", "price_id": "price_1UPKcRR0Rid8tnhHrol6d9g3"},
 }
 PACK_ORDER = ["credits_75", "credits_500", "credits_1000"]
 

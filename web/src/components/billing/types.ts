@@ -70,7 +70,7 @@ export interface Pack {
   name: string;
   credits: number;
   amount_cents: number;
-  blurb: string;
+  blurb?: string;
   suggested?: boolean;
   available: boolean;
   cents_per_credit: number;

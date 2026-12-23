@@ -163,7 +163,7 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
               cents={offer?.percent[p.key] ? Math.round((p.amount_cents * (100 - offer.percent[p.key])) / 100) : p.amount_cents}
               highlighted={p.suggested}
               badge={offer?.percent[p.key] ? <PillBadge>{offer.percent[p.key]}% off</PillBadge> : p.suggested ? <PillBadge>Popular</PillBadge> : null}
-              features={[p.blurb, "Never expire", "Used after your included credits"]}
+              features={["Never expire", "Used after your included credits"]}
               footer={
                 <PricingButton
                   tone={p.suggested ? "brand" : "dark"}

@@ -12,7 +12,7 @@ import { fetcher } from "@/lib/api";
 
 interface PublicPlans {
   plans: Plan[];
-  packs: { key: string; name: string; credits: number; amount_cents: number; blurb: string }[];
+  packs: { key: string; name: string; credits: number; amount_cents: number; blurb?: string }[];
   agent_addon: { amount_cents: number };
   phone_addon: { amount_cents: number };
   links: BookingLinks;
