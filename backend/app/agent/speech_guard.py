@@ -33,7 +33,8 @@ _NOTES = re.compile(r"(?:^|(?<=[.!?]\s)|(?<=\n))(?:Call )?(?:[Ss]ummary|Outcome|
                     r"Next action|Lead intent|Booking status)\s*[:\-–—]\s")
 # Internal names that must never be read out (tool calls / outcome codes written as text).
 _INTERNAL_NAMES = re.compile(r"\b(?:end_call|check_availability|book_appointment|transfer_call|meeting_booked|"
-                             r"not_interested|not_qualified|no_answer|do_not_call|wrong_number)\b|\bfunctions\.")
+                             r"not_interested|not_qualified|no_answer|do_not_call|wrong_number|connect_to_caller|decline_transfer|"
+                             r"voicemail_detected|connect[ _]underscore)\b|\bfunctions\.")
 _HOLD = 24  # keep this much unspoken until more arrives, so a marker split across chunks is still caught
 
 

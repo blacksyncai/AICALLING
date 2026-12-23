@@ -1246,6 +1246,13 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
             """Transfer the caller to a human teammate. Tell them you're connecting them first."""
             from livekit import api as _lkapi
             from app.agent import call_transfer
+            from app.agent import handoff as _handoff
+            _sess = session_ref.get("session")
+            _last = next((m.text_content or "" for m in reversed(_sess.history.messages()) if m.role == "user"), "") if _sess else ""
+            if _handoff.caller_refused(_last):
+                log.info("transfer_refused_by_caller", call_log_id=run.call_log_id, said=_last[:80])
+                return ("Not transferred: the caller just turned the call down or said goodbye. Don't transfer. "
+                        "Thank them briefly and end the call.")
             if (session_ref.get("dial") or {}).get("trunk_id"):
                 # Every transfer introduces the caller first: hold, brief the teammate, then connect (Dec 22).
                 # A carrier REFER can be "accepted" and never ring anyone, so we dial the teammate ourselves on the
@@ -1418,7 +1425,7 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
         async def _warm_transfer(context: RunContext) -> str:
             """Hold the caller, call the teammate and brief them, then put the caller through. If nobody takes
             it, the caller is back with the agent, which sets up the next step instead."""
-            from livekit.agents.beta.workflows import WarmTransferTask
+            from app.agent.guarded_transfer import GuardedWarmTransferTask as WarmTransferTask
             from livekit import rtc
             from livekit.agents.llm import StopResponse as _Stop, ToolError
             from app.agent import handoff
@@ -1445,6 +1452,7 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                     sip_call_to=number, sip_trunk_id=dial["trunk_id"], sip_number=dial.get("from") or "",
                     ringing_timeout=ring,
                     instructions=handoff.briefing_instructions(cfg, cfg_vars, handoff.history_text(session.history)),
+                    **({"llm": _briefing_llm()} if _briefing_llm() else {}),
                 )
             except Exception as exc:  # the briefing can't start: still get them to a person, straight through
                 log.warning("warm_transfer_setup_failed", call_log_id=run.call_log_id, error=str(exc)[:160])
@@ -2661,6 +2669,18 @@ def _live_llm(model: str, llm_kwargs: dict, fallback: str | None = None):
                                 temperature=llm_kwargs.get("temperature", 0.5))
             return FallbackAdapter([primary, backup], attempt_timeout=4.0, max_retry_per_llm=0)
     return primary
+
+
+def _briefing_llm():
+    """The model that briefs the teammate on a warm transfer: a plain (non-reasoning) model with dependable tool
+    calls, so private notes never reach the teammate (Dec 23: gpt-oss read out "connect_to_caller" and its JSON)."""
+    from app.agent.models import llm_endpoint
+
+    for model in ("gpt-4.1-mini", "mistral-small-latest"):
+        key, base_url, _ = llm_endpoint(model)
+        if key:
+            return openai.LLM(model=model, api_key=key, base_url=base_url, temperature=0.4)
+    return None
 
 
 def _amd_llm():

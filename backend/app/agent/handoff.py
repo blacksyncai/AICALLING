@@ -1,5 +1,7 @@
 """Warm transfer: what the agent says to the teammate before putting the caller through, and what it tells
 the caller when nobody takes the call."""
+import re
+
 from app.agent.runtime import render_vars
 
 DEFAULT_RING_SECONDS = 20
@@ -61,3 +63,19 @@ def not_connected(reason: str, booking: bool) -> str:
     return (f"Transfer not connected: {why} The caller is back on the line with you now. Tell them in one short, "
             f"friendly line that the team just stepped away (don't mention voicemail or the teammate's reason), "
             f"then {offer[0].lower()}{offer[1:]} Don't end the call or try the transfer again unless they ask.")
+
+
+# The caller's last words refuse the call or say goodbye: no transfer (Dec 23: "I don't talk to machines." /
+# "Bye." and the agent rang Steve anyway).
+_REFUSAL = re.compile(
+    r"\b(?:bye|goodbye|good bye|hang(?:ing)? up|don'?t (?:talk|speak) to (?:machines?|robots?|bots?|ai)"
+    r"|not interested|no thanks?|no thank you|stop calling|take me off|remove me|leave me alone"
+    r"|don'?t call|do not call|i'?m (?:not|no longer) (?:selling|interested)|wrong number)\b", re.IGNORECASE)
+_CONSENT = re.compile(r"\b(?:yes|yeah|yep|sure|ok(?:ay)?|please|connect|put me through|transfer|go ahead|"
+                      r"talk to (?:him|her|them|steve|someone|a person|a human))\b", re.IGNORECASE)
+
+
+def caller_refused(last_caller_text: str) -> bool:
+    """True when the caller's latest turn turns the call down or says bye, with no request to be connected."""
+    text = (last_caller_text or "").strip()
+    return bool(text) and bool(_REFUSAL.search(text)) and not _CONSENT.search(text)
