@@ -236,6 +236,9 @@ MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
 # Mistral models, branded "BlackSync Flash" (Ministral 3B/8B/14B, Mistral Small, Mistral Medium).
 MISTRAL_MODELS = {"ministral-8b-latest", "ministral-3b-latest", "ministral-14b-latest", "mistral-small-latest",
                   "mistral-medium-latest", "mistral-5-nano", "mistral-5-flash"}
+# Mistral 5 (preview) reason before replying; live calls ask for as little as the API allows.
+MISTRAL_REASONING_MODELS = {"mistral-5-nano", "mistral-5-flash"}
+MISTRAL_REASONING_EFFORT = "none"
 
 
 # Claude ("At least one non-system message is required") and Mistral ("Expected last role User") refuse an
@@ -254,6 +257,8 @@ def reasoning_effort_for(model_id: str | None) -> str | None:
         return "none"  # Gemini 2.5 Flash thinks by default; "none" turns it off for live calls
     if model_id.startswith("gpt-oss"):
         return "low"
+    if model_id in MISTRAL_REASONING_MODELS:
+        return MISTRAL_REASONING_EFFORT
     return None
 
 
@@ -269,7 +274,8 @@ def llm_endpoint(model_id: str | None) -> tuple[str, str, bool]:
     if model_id in CEREBRAS_MODELS:
         return settings.cerebras_api_key, CEREBRAS_BASE_URL, True
     if model_id in MISTRAL_MODELS:
-        return settings.mistral_api_key, MISTRAL_BASE_URL, True
+        # Mistral 5 models set temperature through reasoning_effort and refuse a temperature value.
+        return settings.mistral_api_key, MISTRAL_BASE_URL, model_id not in MISTRAL_REASONING_MODELS
     if model_id in GROQ_MODELS:
         return settings.groq_api_key, GROQ_BASE_URL, True
     if model_id in GEMINI_MODELS:

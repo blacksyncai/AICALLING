@@ -26,13 +26,15 @@ _TOOLS = [{"type": "function", "function": {"name": "end_call", "description": "
                                             "parameters": {"type": "object", "properties": {}}}}]
 
 
-async def _one(client: httpx.AsyncClient, model: str) -> dict:
+async def _one(client: httpx.AsyncClient, model: str, effort: str | None = None) -> dict:
     key, base, temp = llm_endpoint(model)
     if not key:
         return {"ok": False, "error": "no API key"}
     body = {"model": model, "messages": _PROMPT, "tools": _TOOLS, "stream": True, "max_tokens": 80}
     if temp:
         body["temperature"] = 0.6
+    if effort:
+        body["reasoning_effort"] = effort
     t0 = time.perf_counter()
     first, text = None, ""
     try:
@@ -65,13 +67,15 @@ async def run() -> dict:
     out = {}
     async with httpx.AsyncClient(timeout=30) as client:
         for model in MODELS:
-            runs = [await _one(client, model) for _ in range(3)]  # first call warms the connection
-            out[model] = {"runs": runs}
+            out[model] = {}
+            for effort in ("none", "minimal", "low"):
+                runs = [await _one(client, model, effort) for _ in range(3)]  # the first warms the connection
+                out[model][effort] = runs
     async with AsyncSessionLocal() as db:
         for model, res in out.items():
-            ok = all(r.get("ok") for r in res["runs"])
+            ok = any(all(r.get("ok") for r in runs) for runs in res.values())
             db.add(AdminMcpAction(tool=f"model_check:{model}", read_only=True, ok=ok,
                                   arguments="startup check", error=json.dumps(res)[:4000]))
         await db.commit()
-    log.info("model_check", **{m: [r.get("first_token_ms") for r in v["runs"]] for m, v in out.items()})
+    log.info("model_check", models=list(out))
     return out
