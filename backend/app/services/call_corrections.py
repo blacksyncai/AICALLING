@@ -525,3 +525,22 @@ async def unlock_models_for_blacksync() -> None:
         db.add(PlatformSetting(key=marker, value=True))
         await db.commit()
         log.info("blacksync_models_unlocked")
+
+
+async def relock_models_for_blacksync() -> None:
+    """Zee (Dec 23): lock the on-request models on the BlackSync account again; BlackSync Mini is open to all now.
+    Runs once (a platform marker), so a later unlock from Admin sticks."""
+    from app.database import AsyncSessionLocal
+    from app.models.account import Organization
+    from app.models.billing import PlatformSetting
+
+    marker = "oneoff:blacksync_models_relocked"
+    async with AsyncSessionLocal() as db:
+        if await db.get(PlatformSetting, marker) is not None:
+            return
+        org = await db.get(Organization, uuid.UUID("ad71a442-957f-4dfc-83ce-d34a07570869"))
+        if org is None:
+            return
+        org.models_unlocked = False
+        db.add(PlatformSetting(key=marker, value=True))
+        await db.commit()

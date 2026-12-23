@@ -63,6 +63,6 @@ def test_blacksync_mini_is_second_with_green_badge_and_rate():
     from app.services.billing.settings_store import DEFAULT_MODEL_RATES
 
     mini = LLM_MODELS[1]
-    assert mini["id"] == "mistral-5-nano" and mini["name"] == "BlackSync Mini" and mini["locked"]
+    assert mini["id"] == "mistral-5-nano" and mini["name"] == "BlackSync Mini" and not mini.get("locked")
     assert mini["badge"] == '"NVIDIA"' and mini["badge_color"] == "green" and mini["group"] == "recommended"
     assert DEFAULT_MODEL_RATES["mistral-5-nano"] == 0.9

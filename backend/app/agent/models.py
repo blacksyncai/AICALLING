@@ -46,8 +46,7 @@ LLM_MODELS: list[dict] = [
     },
     {
         "id": "mistral-5-nano",
-        "group": "recommended",  # pinned second even while locked (shows "On request" where not unlocked)
-        "locked": True,
+        "group": "recommended",
         "name": "BlackSync Mini",
         "provider": "BlackSync",
         "badge": '"NVIDIA"',
