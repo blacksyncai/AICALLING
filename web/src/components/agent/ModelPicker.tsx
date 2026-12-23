@@ -252,7 +252,9 @@ export function ModelPicker({
                               <CostPill rate={rateOf(m.id)} />
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                              {isBlackSync(m) && <span className="font-medium text-violet-500">{m.provider}</span>}
+                              {m.badge ? (
+                                <span className={cn("font-semibold", m.badge_color === "green" ? "text-emerald-600" : "text-violet-500")}>{m.badge}</span>
+                              ) : isBlackSync(m) && <span className="font-medium text-violet-500">{m.provider}</span>}
                               {m.speed && <span className="text-zinc-500">{isBlackSync(m) ? "· " : ""}{m.speed === "fast" ? "Fast" : "Standard speed"}</span>}
                               {m.tags.includes("recommended") && (
                                 <span className="rounded bg-brand-50 px-1.5 text-[10px] font-semibold text-brand-700 ring-1 ring-brand-100">Recommended</span>

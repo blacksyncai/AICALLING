@@ -56,3 +56,13 @@ def test_voice_llm_reads_only_spoken_text():
                     text += chunk.delta.content
         return text
     assert asyncio.run(go()) == "Hi, this is Sam, calling about your report."
+
+
+def test_blacksync_mini_is_second_with_green_badge_and_rate():
+    from app.agent.models import LLM_MODELS
+    from app.services.billing.settings_store import DEFAULT_MODEL_RATES
+
+    mini = LLM_MODELS[1]
+    assert mini["id"] == "mistral-5-nano" and mini["name"] == "BlackSync Mini" and mini["locked"]
+    assert mini["badge"] == '"NVIDIA"' and mini["badge_color"] == "green" and mini["group"] == "recommended"
+    assert DEFAULT_MODEL_RATES["mistral-5-nano"] == 0.9

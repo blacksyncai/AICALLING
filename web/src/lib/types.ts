@@ -341,6 +341,9 @@ export interface ModelOption {
   group: "recommended" | "fast" | "advanced" | "other" | "request";
   /** Available on request: the account needs it unlocked by the team (Organization.models_unlocked). */
   locked?: boolean;
+  /** Optional label shown in place of the provider (e.g. "NVIDIA"), and its color. */
+  badge?: string;
+  badge_color?: "green" | "violet";
 }
 
 export interface ModelCatalog {

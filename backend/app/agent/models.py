@@ -45,6 +45,19 @@ LLM_MODELS: list[dict] = [
         "recommended_for": ["general", "booking", "complex_scripts"],
     },
     {
+        "id": "mistral-5-nano",
+        "group": "recommended",  # pinned second even while locked (shows "On request" where not unlocked)
+        "locked": True,
+        "name": "BlackSync Mini",
+        "provider": "BlackSync",
+        "badge": '"NVIDIA"',
+        "badge_color": "green",
+        "description": "Ultra-fast replies that handle interruptions well, at a low cost.",
+        "speed": "fast",
+        "tags": ["fast"],
+        "recommended_for": ["general"],
+    },
+    {
         "id": "qwen-3.8-27b",
         "group": "recommended",
         "name": "BlackSync Super Intelligence · Flash",
@@ -185,16 +198,6 @@ LLM_MODELS: list[dict] = [
         "speed": "fast",
         "tags": ["fast"],
         "recommended_for": ["general", "booking", "transfer", "complex_scripts"],
-    },
-    {
-        "id": "mistral-5-nano",
-        "locked": True,
-        "name": "Mistral Nano",
-        "provider": "BlackSync",
-        "description": "Mistral's newest small model (preview): very low cost, quick replies for simple scripts.",
-        "speed": "fast",
-        "tags": ["fast"],
-        "recommended_for": [],
     },
     {
         "id": "mistral-5-flash",
@@ -353,7 +356,7 @@ def model_catalog() -> list[dict]:
     """
     models = [
         {"provider": "OpenAI", **m, "status": "available",
-         "group": "request" if m.get("locked") else m.get("group") or m["tags"][0]}
+         "group": "request" if m.get("locked") and not m.get("group") else m.get("group") or m["tags"][0]}
         for m in LLM_MODELS
         if (not is_anthropic_model(m["id"]) or settings.anthropic_api_key)
         and (m["id"] not in CEREBRAS_MODELS or settings.cerebras_api_key)
