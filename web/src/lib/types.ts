@@ -69,6 +69,8 @@ export interface VoiceTuning {
   /** Delivery preset: "" (natural) | warm | upbeat | calm | friendly | empathetic. */
   tone?: string;
   responsiveness?: number;
+  /** Seconds to wait after the caller stops talking before answering. Unset: from responsiveness. */
+  reply_delay_seconds?: number | null;
   interruption?: number;
   pronunciations?: { word: string; say: string }[];
 }

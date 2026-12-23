@@ -5,6 +5,7 @@ Per-agent voice tuning (Agent.voice_tuning) → the voice worker's settings.
 - tone: a delivery preset (warm, upbeat, calm, friendly, empathetic) → Cartesia's emotion control.
 - responsiveness 0–1: how quickly the agent answers after the caller stops
   (endpointing delay). 0.75 = the standard 350 ms.
+- reply_delay_seconds: the same wait set directly in seconds (overrides responsiveness for it).
 - interruption 0–1: how easily the caller can cut the agent off (how much speech
   counts as a barge-in). 0.75 = the standard 0.5 s / 2 words.
 - pronunciations: [{"word", "say"}] — the word is replaced by its spoken spelling
@@ -37,12 +38,16 @@ def voice_tuning(raw: dict | None) -> dict:
         for p in (raw.get("pronunciations") or []) if isinstance(p, dict)
     ]
     from app.agent.expressions import default_emotion
+    min_delay, max_delay = round(0.95 - 0.8 * r, 2), round(4.0 - 2.0 * r, 2)  # 0.95 s … 0.15 s; 4.0 s … 2.0 s
+    if raw.get("reply_delay_seconds") not in (None, ""):
+        min_delay = round(_clamp(raw.get("reply_delay_seconds"), 0.1, 2.0, min_delay), 2)
+        max_delay = max(max_delay, round(min_delay + 1.5, 2))
     return {
         "volume": round(_clamp(raw.get("volume"), 0.5, 2.0, 1.0), 2),
         "emotion": (None if raw.get("expressions_enabled") and raw.get("expression_mode") == "automatic" else
                     default_emotion(raw) or TONES.get(str(raw.get("tone") or "").lower())),
-        "min_delay": round(0.95 - 0.8 * r, 2),           # 0.95 s … 0.15 s
-        "max_delay": round(4.0 - 2.0 * r, 2),            # 4.0 s … 2.0 s
+        "min_delay": min_delay,
+        "max_delay": max_delay,
         "min_duration": round(1.1 - 0.8 * i, 2),         # 1.1 s … 0.3 s of speech
         "min_words": 1 if i >= 0.9 else 2 if i >= 0.4 else 3,
         "pronunciations": [(w, s) for w, s in pron if w and s],

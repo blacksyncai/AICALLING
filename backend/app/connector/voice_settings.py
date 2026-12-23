@@ -19,6 +19,8 @@ VOICE_TUNING_SCHEMA = {
         "tone": {"type": "string", "enum": ["", "warm", "upbeat", "calm", "friendly", "empathetic"]},
         "volume": {"type": "number", "minimum": .5, "maximum": 2},
         "responsiveness": {"type": "number", "minimum": 0, "maximum": 1},
+        "reply_delay_seconds": {"type": "number", "minimum": 0.1, "maximum": 2,
+                                "description": "Seconds to wait after the caller stops talking before replying (default about 0.35). Raise it if the agent talks over people."},
         "interruption": {"type": "number", "minimum": 0, "maximum": 1},
         "voicemail_min_connected_seconds": {"type": "number", "minimum": 0, "maximum": 60},
         "pronunciations": {"type": "array", "maxItems": 50, "description": "Replaces the agent's pronunciation list when provided.",

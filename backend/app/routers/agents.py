@@ -72,6 +72,8 @@ class VoiceTuning(BaseModel):
 
     # 0–1. Defaults reproduce the worker's standard turn-taking.
     responsiveness: float = Field(default=0.75, ge=0, le=1)
+    # Seconds the agent waits after the caller stops talking before it answers. Unset: from responsiveness.
+    reply_delay_seconds: float | None = Field(default=None, ge=0.1, le=2.0)
     interruption: float = Field(default=0.75, ge=0, le=1)
     pronunciations: list[Pronunciation] = Field(default_factory=list, max_length=50)
 

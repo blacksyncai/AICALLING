@@ -92,6 +92,10 @@ export default function ContactsPage() {
   const campaigns = campaignsData?.campaigns ?? [];
 
   const items = data?.items ?? [];
+  // What every row on this page shares (one campaign, the same tags) is said once above the table, not on each row.
+  const sharedCampaign = items.length > 1 && items.every((c) => c.campaign_name && c.campaign_name === items[0].campaign_name) ? items[0].campaign_name : null;
+  const sharedTags = items.length > 1 ? items[0].tags.filter((t) => items.every((c) => c.tags.includes(t))) : [];
+  const rowTags = (tags: string[]) => tags.filter((t) => !sharedTags.includes(t));
   const counts = data?.status_counts ?? {};
   const allTotal = Object.values(counts).reduce((a, b) => a + b, 0);
   const filtered = !!(q || status || campaignId || dnc);
@@ -297,8 +301,19 @@ export default function ContactsPage() {
                   </li>
                 ))}
               </ul>
+              {(sharedCampaign || sharedTags.length > 0) && (
+                <div className="hidden flex-wrap items-center gap-x-3 gap-y-1 border-b border-zinc-100 px-5 py-2 text-xs text-zinc-500 sm:flex">
+                  <span className="font-medium text-zinc-400">On every row here:</span>
+                  {sharedCampaign && <span>Campaign <span className="font-medium text-zinc-700">{sharedCampaign}</span></span>}
+                  {sharedTags.length > 0 && (
+                    <span className="flex flex-wrap items-center gap-1">
+                      {sharedTags.map((t) => <TagChip key={t} tag={t} />)}
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="hidden overflow-x-auto sm:block">
-                <table className="w-full min-w-[900px] text-sm">
+                <table className="w-full min-w-[900px] table-fixed text-sm">
                   <thead className="text-left text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                     <tr className="border-b border-zinc-100">
                       <th className="w-10 py-3 pl-5 pr-2">
@@ -316,12 +331,12 @@ export default function ContactsPage() {
                           aria-label="Select all on page"
                         />
                       </th>
-                      <th className="px-3 py-3">Contact</th>
-                      <th className="px-3 py-3">Company</th>
-                      <th className="px-3 py-3">Phone</th>
-                      <th className="px-3 py-3">Status</th>
-                      <th className="px-3 py-3">Campaign</th>
-                      <th className="whitespace-nowrap px-3 py-3 pr-5 text-right">Last called</th>
+                      <th className="w-[24%] px-3 py-3">Contact</th>
+                      <th className="w-[19%] px-3 py-3">Company</th>
+                      <th className="w-[140px] px-3 py-3">Phone</th>
+                      <th className="w-[18%] px-3 py-3">Status</th>
+                      <th className="px-3 py-3">{sharedCampaign ? "Tags" : "Campaign"}</th>
+                      <th className="w-[120px] whitespace-nowrap px-3 py-3 pr-5 text-right">Last called</th>
                     </tr>
                   </thead>
                   <tbody className={cn("divide-y divide-zinc-100/80", isLoading && "opacity-60")}>
@@ -334,7 +349,7 @@ export default function ContactsPage() {
                         <td className="py-3 pl-5 pr-2" onClick={(e) => e.stopPropagation()}>
                           <input type="checkbox" className="h-4 w-4 rounded accent-zinc-900" checked={selected.has(c.id)} onChange={() => toggle(c.id)} aria-label={`Select ${c.name || c.phone}`} />
                         </td>
-                        <td className="max-w-[230px] px-3 py-3">
+                        <td className="px-3 py-3">
                           <div className="flex min-w-0 items-center gap-3">
                             <ContactAvatar name={c.name || c.phone} />
                             <div className="min-w-0">
@@ -346,7 +361,7 @@ export default function ContactsPage() {
                             </div>
                           </div>
                         </td>
-                        <td className="max-w-[200px] px-3 py-3">
+                        <td className="px-3 py-3">
                           {c.company || c.role ? (
                             <div className="min-w-0">
                               <div className="truncate font-medium text-zinc-700">{c.company || c.role}</div>
@@ -358,7 +373,7 @@ export default function ContactsPage() {
                         </td>
                         <td className="whitespace-nowrap px-3 py-3 tabular-nums text-zinc-600">{formatPhone(c.phone)}</td>
                         <td className="px-3 py-3">
-                          <div className="flex items-center gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                             <StatusPill status={c.status} label={outcomeLabel(c.status)} />
                             {!!c.last_call_seconds && (
                               <span className="inline-flex items-center gap-1 text-xs tabular-nums text-zinc-400" title="Length of the last call">
@@ -368,18 +383,19 @@ export default function ContactsPage() {
                             )}
                           </div>
                         </td>
-                        <td className="max-w-[170px] px-3 py-3">
-                          {(c.campaign_name || c.tags.length === 0) && (
-                            <div className="truncate text-zinc-600">{c.campaign_name || <span className="text-zinc-300">—</span>}</div>
+                        <td className="overflow-hidden px-3 py-3">
+                          {!sharedCampaign && (c.campaign_name || rowTags(c.tags).length === 0) && (
+                            <div className="truncate text-zinc-600" title={c.campaign_name || undefined}>{c.campaign_name || <span className="text-zinc-300">—</span>}</div>
                           )}
-                          {c.tags.length > 0 && (
-                            <div className={cn("flex items-center gap-1", c.campaign_name && "mt-1")}>
-                              {c.tags.slice(0, 2).map((t) => (
-                                <TagChip key={t} tag={t} />
+                          {rowTags(c.tags).length > 0 && (
+                            <div className={cn("flex min-w-0 items-center gap-1 overflow-hidden", !sharedCampaign && c.campaign_name && "mt-1")} title={rowTags(c.tags).join(", ")}>
+                              {rowTags(c.tags).slice(0, 1).map((t) => (
+                                <span key={t} className="min-w-0 shrink"><TagChip tag={t} /></span>
                               ))}
-                              {c.tags.length > 2 && <span className="text-[11px] text-zinc-400">+{c.tags.length - 2}</span>}
+                              {rowTags(c.tags).length > 1 && <span className="shrink-0 text-[11px] text-zinc-400">+{rowTags(c.tags).length - 1}</span>}
                             </div>
                           )}
+                          {sharedCampaign && rowTags(c.tags).length === 0 && <span className="text-zinc-300">—</span>}
                         </td>
                         <td className="whitespace-nowrap px-3 py-3 pr-5 text-right">
                           <span className="text-xs text-zinc-500">{c.last_called_at ? timeAgo(c.last_called_at) : "Never"}</span>

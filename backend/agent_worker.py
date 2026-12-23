@@ -1792,6 +1792,9 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     # Call screener: "seen" once one answered; "holding" while we wait for the person to come on the line.
     screen = {"seen": False, "holding": False, "passed": False, "since": 0.0}
     screen_action = cfg.get("screener_action") or "answer"
+    # The contact put the agent on hold ("One minute, let me grab him"): stay quiet through music and recorded
+    # announcements, no "are you still there?", until a live person speaks again (or HOLD_MAX_SECONDS pass).
+    hold = {"on": False, "since": 0.0, "ack": False}
     # Outbound: the opening line answers the contact's "Hello?". Until it's queued, a user turn must not
     # also get its own reply, or the agent says the opening twice back to back.
     opening = {"pending": call_type == "outbound"}
@@ -1808,6 +1811,31 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             fast = screen.pop("fast", None)
             if fast and _time.monotonic() - fast < 3.0:
                 raise StopResponse()  # the opening line already answered their "Hello?" (see _screener_pickup)
+            if call_type in ("outbound", "inbound"):
+                from app.agent.runtime import back_from_hold, put_on_hold, recorded_announcement
+
+                said = (new_message.text_content or "").strip()
+                if hold["on"]:
+                    if not back_from_hold(said):
+                        log.info("on_hold_silent", room=ctx.room.name, heard=said[:60])
+                        raise StopResponse()  # hold music / "your call is important to us": say nothing
+                    hold["on"] = False
+                    silence["since"] = _time.monotonic()
+                    log.info("hold_ended", room=ctx.room.name, held_s=round(_time.monotonic() - hold["since"], 1))
+                    turn_ctx.add_message(role="system", content=(
+                        "You were on hold and a person just came back on the line (it may be someone new). Reply "
+                        "briefly to what they said; if it's a new person, say who you are and why you're calling."))
+                elif recorded_announcement(said) and not screen["holding"]:
+                    log.info("announcement_silent", room=ctx.room.name, heard=said[:60])
+                    raise StopResponse()  # "This call is being recorded…": wait for the person
+                elif put_on_hold(said) and not screen["holding"]:
+                    hold.update(on=True, since=_time.monotonic(), ack=True)
+                    silence["since"] = _time.monotonic()
+                    log.info("hold_started", room=ctx.room.name, said=said[:60])
+                    turn_ctx.add_message(role="system", content=(
+                        "They're putting you on hold or getting someone. Reply with only a short 'Sure, no "
+                        "problem.' (or 'Sure, I'll hold.') and nothing else. Then stay silent until a person talks "
+                        "to you."))
             if screen["holding"]:
                 from app.agent.runtime import is_screener_hold
 
@@ -1846,6 +1874,10 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                 # Voicemail: the handler leaves the message (or hangs up). The agent never answers the greeting
                 # ("Sure thing, I understand. Are you the right person…" to a recording, Dec 23 Nexlink).
                 raise StopResponse()
+            if hold["on"]:
+                if not hold["ack"]:
+                    raise StopResponse()  # on hold: no nudges or replies to the hold line
+                hold["ack"] = False  # the one "Sure, I'll hold."
 
             def _cut(dropped: str) -> None:
                 log.warning("llm_leak_cut", room=ctx.room.name, model=model, dropped=dropped[:80])
@@ -2017,6 +2049,15 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                          after_s=round(_time.monotonic() - run.t0, 1) if run.t0 else None)
                 asyncio.create_task(_handle_voicemail())
                 return
+        if hold["on"] and run.t0 and _time.monotonic() - run.t0 > 45:
+            # Put through to someone's line and it went to their voicemail ("…please leave us a message").
+            line = (getattr(ev, "transcript", "") or "").strip()
+            if voicemail_greeting_match(line):
+                vm["detected"] = True
+                vm["heard"] = line
+                log.info("voicemail_after_hold", room=ctx.room.name, phrase=voicemail_greeting_match(line))
+                asyncio.create_task(_handle_voicemail())
+            return
         if run.t0 and _time.monotonic() - run.t0 > 45 and not screen["seen"]:
             return  # only the opening of the call (after a screener, its "not available, leave a message" can come late)
         text = getattr(ev, "transcript", "") or ""
@@ -2066,6 +2107,20 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             vm["live_hello"] = len(text.split()) <= 3 and "?" in text
             vm["first_words"] = len(text.split())
         match = voicemail_greeting_match(vm["heard"])
+        from app.agent.runtime import live_business_greeting
+
+        if not vm.get("business") and live_business_greeting(text):
+            # A receptionist ("Thank you for calling Altorfer."): only a stock mailbox phrase can make it a
+            # voicemail now, not the looser greeting heuristics below or the AMD guess.
+            vm["business"] = True
+            log.info("business_greeting", room=ctx.room.name)
+        if vm.get("business") and not match:
+            from app.agent.runtime import _PERSONAL_STRONG
+
+            low = vm["heard"].lower().replace("’", "'")
+            match = next((h for h in _PERSONAL_STRONG if h in low), None)  # "you've reached…" still counts
+            if not match:
+                return
         if not match and run.t0 and elapsed < 20 and not screen["seen"]:
             from app.agent.runtime import promise_only
 
@@ -2249,6 +2304,10 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                                            "result": {"success": True}, "ts": round(_time.monotonic() - run.t0, 2)})
                     if result.is_machine and not vm["detected"]:
                         await asyncio.sleep(1.5)  # a screener's words may still be on their way to the transcript
+                        if vm.get("business") and not voicemail_greeting_match(vm["heard"]):
+                            # A receptionist's "Thank you for calling…" reads like a recording to the classifier.
+                            log.info("amd_machine_is_receptionist", room=ctx.room.name, reason=(result.reason or "")[:120])
+                            return
                         if screen["seen"] or "screen" in (result.reason or "").lower():
                             log.info("amd_machine_is_screener", room=ctx.room.name)
                             return
@@ -2397,6 +2456,19 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                 continue
             if run.transferring or run.handed_off:
                 silence["since"] = _time.monotonic()  # on hold for a warm transfer, or handed off
+                continue
+            if hold["on"]:
+                from app.agent.runtime import HOLD_MAX_SECONDS
+
+                if _time.monotonic() - hold["since"] > HOLD_MAX_SECONDS:
+                    log.info("hold_timeout", room=ctx.room.name, seconds=round(_time.monotonic() - hold["since"], 1))
+                    run.transcript.append({"role": "tool", "tool": "end_call", "args": {"reason": "hold_timeout"},
+                                           "result": {"success": True}, "ts": round(_time.monotonic() - run.t0, 2)})
+                    _mark_ended()
+                    await _delete_room(ctx.room.name)
+                    return
+                silence.update(since=_time.monotonic(), checked_in=False, nudges=0)
+                owed.update(text="", nudged=0)  # nothing is owed to a hold line
                 continue
             if (call_type == "outbound" and run.t0 and not words["any"] and not opening.get("pending")
                     and not _contact_said_anything() and silence["agent"] != "speaking"):

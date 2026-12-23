@@ -684,7 +684,7 @@ _VOICEMAIL_STRICT = (
     "voice messaging system", "not available to take your call", "can't take your call", "cannot take your call",
     "can't come to the phone", "cannot come to the phone", "leave your name", "leave me your name",
     "leave a brief message", "leave me a brief message", "and a brief message", "leave me a message",
-    "leave your number", "your name and number", "your name, number", "name, number and", "name and phone number",
+    "leave your number", "sorry we missed your call", "sorry we've missed your call", "your name and number", "your name, number", "name, number and", "name and phone number",
     "leave a voicemail", "leave a voice mail", "leave me a voicemail", "leave me a voice mail", "feel free to leave",
     "leave a detailed message", "record a message", "at the beep", "after the tone",
     # Call screeners giving up ("I'm sorry. This person is not available. If you would like to leave an
@@ -761,12 +761,28 @@ def _reads_out_number(t: str) -> bool:
     return digits >= 7 and digits >= 0.6 * len(words)
 
 
+# How a receptionist answers a business line: "Thank you for calling Altorfer.", "Foley, how can I help you?",
+# "Sales, this is Mike." Dec 23 (Nexlink): three of these were hung up on at 8 s as voicemail. A business
+# voicemail says the same opening, so only a stock mailbox phrase (leave a message, after the tone...) overrides it.
+_BUSINESS_GREETING = re.compile(
+    r"\b(?:thank(?:s| you)(?: so much)? for calling|for calling [a-z]"
+    r"|how (?:can|may|could) (?:i|we) (?:help|assist|direct)|what can i (?:do|help)"
+    r"|this is [a-z'-]+(?: [a-z'-]+)?(?: speaking)?[.!?]?$|[a-z]+ speaking[.!?]?$)")
+
+
+def live_business_greeting(text: str | None) -> bool:
+    t = " ".join((text or "").lower().replace("’", "'").split())
+    return bool(t) and _BUSINESS_GREETING.search(t) is not None
+
+
 def number_greeting_match(text: str) -> str | None:
     """The carrier's default voicemail greeting, judged only on what's heard at the start of a call (a live
     person can read out their number later, e.g. for a callback)."""
     t = (text or "").lower().replace("’", "'")
     if re.search(r"\b(?:your )?message for\b", t) or _reads_out_number(t):
         return "number read out"
+    if live_business_greeting(t):
+        return None  # "...for calling Altorfer." is a receptionist's greeting cut short, not "voicemail for <name>"
     if re.fullmatch(r"(?:four|for)[.,]?\s+[a-z'-]+(?:\s+[a-z'-]+){0,2}[.!]?", t.strip()):
         return "voicemail for <name>"  # the tail of "you've reached the voicemail for Caroline Dixon"
     return None
@@ -1349,3 +1365,72 @@ def quiet_plan(patient: bool) -> tuple[list[tuple[float, str]], float]:
     if patient:  # booking or checking a calendar: ~13 s before "Hey, are you still there?", then room to answer
         return [(13.0, "still_there"), (15.0, "take_your_time")], 15.0
     return [(10.0, "still_there")], 12.0
+
+
+# ── Contact puts the agent on hold ───────────────────────────────────────────
+# "Let me put you on hold", "One minute, I'll transfer you", "Let me see if he's in". While on hold the line plays
+# music and recorded announcements ("Here at TruckPaper…", "Your call is important to us"). Dec 23 (Nexlink): the
+# agent talked back to them ("Sure, I'm here.") and asked "Hey, are you still there?" over hold music.
+HOLD_MAX_SECONDS = 180.0
+_PUT_ON_HOLD = re.compile(
+    r"\b(?:put|place|putting|placing) (?:you|ya) on (?:a )?(?:brief |quick |short )?hold\b"
+    r"|\b(?:please |can you |could you |if you can )?(?:hold|hang) (?:on|the line|one|a (?:sec|second|moment|minute))\b"
+    r"|\b(?:one|just a|give me a|wait a) (?:sec|second|moment|minute|min)\b"
+    r"|\b(?:let me|i'll|i will|i can|lemme) (?:transfer|connect|put) you\b|\btransfer(?:ring)? you\b"
+    r"|\b(?:let me|i'll|lemme) (?:see if|check if|grab|get) (?:he|she|they|him|her|them|someone|somebody)\b"
+    r"|\b(?:let me|i'll|lemme) (?:go )?(?:get|grab|find) (?:him|her|them|the|our|my|someone|somebody)\b"
+    r"|\bstay on the line\b|\bplease hold\b|\bhold please\b|\bbear with me\b")
+
+
+def put_on_hold(text: str | None) -> bool:
+    """The person is putting the agent on hold or going to get someone (not just pausing to think)."""
+    t = " ".join((text or "").lower().replace("’", "'").split())
+    if not t or "?" in t or len(t.split()) > 16:
+        return False  # "Hold on, what company?" / a longer answer: they're still talking to us
+    return _PUT_ON_HOLD.search(t) is not None
+
+
+_HOLD_RECORDING = re.compile(
+    r"\b(?:your call is (?:very )?important|call (?:is|may be) (?:being )?(?:recorded|monitored)"
+    r"|(?:continue to|please continue|please remain on the|remain on the line|stay on the line)"
+    r"|thank you for (?:holding|your patience|waiting)|all (?:of )?our (?:representatives|agents|associates|team)"
+    r"|next available|in the order (?:it was|they were) received|did you know|visit (?:us|our website)"
+    r"|(?:dot com|\.com)\b|here at [a-z]|we (?:offer|carry|have) (?:a )?(?:wide|full|large|great)"
+    r"|for quality (?:assurance|purposes|and training)|training (?:and|or) quality|is being recorded"
+    r"|press (?:one|two|\d)|estimated (?:wait|hold) time|your (?:estimated )?wait time|on hold)")
+
+
+def hold_recording(text: str | None) -> bool:
+    """A recorded hold announcement or a long uninterrupted line with no question: not a person talking to us."""
+    t = " ".join((text or "").lower().replace("’", "'").split())
+    if not t:
+        return True
+    if _HOLD_RECORDING.search(t):
+        return True
+    return len(t.split()) >= 22 and "?" not in t
+
+
+_BACK_FROM_HOLD = re.compile(
+    r"\b(?:hello|hi|hey|yeah|yes|yep|sorry|thanks for (?:holding|waiting)|you still there|are you there"
+    r"|this is|speaking|go ahead|what can i|how can i|who(?:'s| is) (?:this|calling)|can i help|i'm back|okay|ok)\b")
+
+
+def back_from_hold(text: str | None) -> bool:
+    """A live person picking the line back up after a hold ("Hello?", "This is Mike.", "Sorry about that")."""
+    t = " ".join((text or "").lower().replace("’", "'").split())
+    if t and live_business_greeting(t) and len(t.split()) <= 14 and not re.search(r"important|recorded|continue to", t):
+        return True  # "Sales, this is Mike." / "Thank you for calling, how can I help?"
+    if not t or hold_recording(t) and not ("?" in t and len(t.split()) <= 8):
+        return False
+    return "?" in t or _BACK_FROM_HOLD.search(t) is not None or len(t.split()) <= 6
+
+
+def recorded_announcement(text: str | None) -> bool:
+    """A line's recorded announcement ("This call is being recorded…", "Please continue to hold"): no reply, and
+    not a voicemail either (a person usually comes on after it)."""
+    t = " ".join((text or "").lower().replace("’", "'").split())
+    if not t or "?" in t or live_business_greeting(t):
+        return False
+    if re.search(r"\b(?:i|you|we)'(?:m|re|ll|ve)\b|\bmy\b|\b(?:i|we) (?:was|were|am|have|had|just)\b", t):
+        return False  # a person talking about a hold ("I was on hold forever"), not a recording
+    return _HOLD_RECORDING.search(t) is not None

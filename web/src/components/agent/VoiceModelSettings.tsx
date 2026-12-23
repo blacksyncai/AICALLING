@@ -244,8 +244,10 @@ function VoiceTuningSettings({ value, onChange, supported, emotions, onTestVoice
       <div className="grid gap-5 sm:grid-cols-3">
         <Slider label="Volume" hint="How loud the agent speaks." value={t.volume} min={0.5} max={1.5} step={0.05}
           format={(v) => `${v.toFixed(2)}x`} onChange={(v) => patch({ volume: v })} />
-        <Slider label="Responsiveness" hint="Higher answers sooner after the caller stops talking." value={t.responsiveness}
-          min={0} max={1} step={0.05} format={pct} onChange={(v) => patch({ responsiveness: v })} />
+        <Slider label="Wait after they stop talking" hint="How long the agent waits before it answers. Raise it if it talks over people; lower it if replies feel slow."
+          value={value.reply_delay_seconds ?? Math.round((0.95 - 0.8 * t.responsiveness) * 100) / 100}
+          min={0.15} max={1.5} step={0.05} format={(v) => `${v.toFixed(2)} s`}
+          onChange={(v) => patch({ reply_delay_seconds: v, responsiveness: Math.min(1, Math.max(0, Math.round(((0.95 - v) / 0.8) * 100) / 100)) })} />
         <Slider label="Interruption sensitivity" hint="Higher lets the caller cut in more easily." value={t.interruption}
           min={0} max={1} step={0.05} format={pct} onChange={(v) => patch({ interruption: v })} />
       </div>
