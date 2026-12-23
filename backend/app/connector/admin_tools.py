@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.connector.tools import LIMIT, STR, Session, Tool, ToolError, _int, _uuid
 from app.models.account import Organization
@@ -359,6 +359,61 @@ async def admin_correct_call(s: Session, args: dict) -> dict:
     return {"account": org.name, "call_id": str(call.id), "outcome": call.outcome, "summary": call.summary,
             "extracted": {k: v for k, v in (call.extracted_data or {}).items() if not k.startswith("_")},
             "recording_trimmed_to": keep}
+
+
+@admin_tool("admin_resync_call_crm", "Send one call to a CRM again",
+            """Re-run one finished call through a connected CRM's sync with that integration's current settings
+(outcome-to-stage mapping, note contents, contact creation): logs the call again and moves the contact/deal to the
+stage the current mapping gives. Only that call and that CRM; places no calls. Without confirmed=true it only shows
+what would be sent.""",
+            {"account_id": ACCOUNT_ID, "call_id": {"type": "string"},
+             "crm": {"type": "string", "description": "The CRM's key from list_crm_integrations, e.g. blacksync_crm."},
+             "confirmed": {"type": "boolean"}},
+            ["account_id", "call_id", "crm"], read_only=False, destructive=True)
+async def admin_resync_call_crm(s: Session, args: dict) -> dict:
+    from app.models.agent import Agent
+    from app.models.call_log import CallLog
+    from app.models.crm import CrmConnection, CrmSyncLog
+    from app.models.lead import Lead
+    from app.services.crm import sync
+    from app.services.crm.blacksync_delivery import completed_call_data
+    from app.services.crm.http import CrmError
+
+    org = await _org(s, args)
+    call = await s.db.get(CallLog, _uuid(args, "call_id"))
+    if call is None or call.org_id != org.id:
+        raise ToolError("No call with that id in this account.")
+    if call.call_type not in ("outbound", "inbound"):
+        raise ToolError("Only phone calls sync to a CRM.")
+    key = str(args.get("crm") or "").strip()
+    conn = (await s.db.execute(select(CrmConnection).where(
+        CrmConnection.org_id == org.id, CrmConnection.provider == key))).scalar_one_or_none()
+    if conn is None:
+        raise ToolError(f"No {key!r} CRM connected to this account.")
+    lead = await s.db.get(Lead, call.lead_id) if call.lead_id else None
+    agent = await s.db.get(Agent, call.agent_id) if call.agent_id else None
+    if not args.get("confirmed"):
+        return {"needs_confirmation": True, "account": org.name, "crm": key, "call_id": str(call.id),
+                "contact": lead.name if lead else call.to_phone, "outcome": call.outcome,
+                "settings": sync.conn_settings(conn),
+                "note": "Logs this call in the CRM again (it may show a second call activity) and applies the "
+                        "current stage mapping. Confirm with the user, then repeat with confirmed=true."}
+    before = select(func.max(CrmSyncLog.created_at)).where(CrmSyncLog.connection_id == conn.id)
+    since = (await s.db.execute(before)).scalar()
+    error = None
+    try:
+        await sync.push_call_to(s.db, conn, completed_call_data(call, lead, agent), raise_errors=True)
+    except (CrmError, KeyError, ValueError, TypeError) as exc:
+        error = str(exc)
+    await s.db.commit()
+    q = select(CrmSyncLog).where(CrmSyncLog.connection_id == conn.id, CrmSyncLog.call_id == call.id)
+    if since is not None:
+        q = q.where(CrmSyncLog.created_at > since)
+    logs = (await s.db.execute(q.order_by(CrmSyncLog.created_at))).scalars().all()
+    return {"account": org.name, "crm": key, "call_id": str(call.id), "error": error,
+            "result": [{"status": l.status, "message": l.message} for l in logs]
+                      or ["Nothing sent: this integration's settings skip this call (e.g. call logging off or "
+                          "this outcome filtered out)."]}
 
 
 @admin_tool("admin_check_calendar", "Check an agent's calendar booking setup",

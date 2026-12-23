@@ -158,3 +158,55 @@ def test_contacts_get_their_variables_from_add_csv_and_update(client, make_clien
     upd, err = _tool(anon, token, "update_contact", {"contact_id": people["Ann"]["id"],
                                                      "variables": {"area": "Round Rock", "loan_amount": ""}})
     assert not err and upd["variables"] == {"area": "Round Rock"}
+
+
+def test_resync_one_call_to_a_crm(client, make_client, monkeypatch):
+    import asyncio
+    from datetime import datetime, timezone
+
+    from app.database import AsyncSessionLocal
+    from app.models.call_log import CallLog
+    from app.models.crm import CrmConnection
+    from app.services.crm import sync
+
+    org_id = _customer(client, "Resync Co")
+    call_id, other_org_call = uuid.uuid4(), uuid.uuid4()
+
+    async def seed():
+        async with AsyncSessionLocal() as db:
+            db.add(CrmConnection(org_id=uuid.UUID(org_id), provider="blacksync_crm", account_label="CRM",
+                                 settings={"pipeline_id": "p1"}))
+            db.add(CallLog(id=call_id, org_id=uuid.UUID(org_id), call_type="outbound", to_phone="+14047870000",
+                           livekit_room_name="r-" + uuid.uuid4().hex[:6], status="completed", outcome="callback",
+                           started_at=datetime.now(timezone.utc), duration_seconds=60))
+            other = _customer(client, "Other Resync Co")
+            db.add(CallLog(id=other_org_call, org_id=uuid.UUID(other), call_type="outbound", to_phone="+14047870001",
+                           livekit_room_name="r-" + uuid.uuid4().hex[:6], status="completed", outcome="callback",
+                           started_at=datetime.now(timezone.utc), duration_seconds=60))
+            await db.commit()
+    asyncio.run(seed())
+
+    pushed = []
+
+    async def fake_push(db, conn, data, *, raise_errors=False, retry=False):
+        pushed.append((conn.provider, data["call_id"], data["outcome"]))
+        await sync.add_log(db, conn, "call", "ok", "Logged callback requested call with Faith. Moved to Follow up requested.",
+                           call_id=uuid.UUID(data["call_id"]))
+    monkeypatch.setattr(sync, "push_call_to", fake_push)
+
+    admin = _admin_connect(client, make_client())
+    anon = make_client()
+    args = {"account_id": org_id, "call_id": str(call_id), "crm": "blacksync_crm"}
+    preview, err = _tool(anon, admin, "admin_resync_call_crm", args)
+    assert not err and preview["needs_confirmation"] and pushed == []
+
+    done, err = _tool(anon, admin, "admin_resync_call_crm", {**args, "confirmed": True})
+    assert not err and done["error"] is None
+    assert pushed == [("blacksync_crm", str(call_id), "callback")]
+    assert done["result"][0]["message"].endswith("Moved to Follow up requested.")
+
+    # Another account's call, or a CRM that isn't connected, is refused and nothing is sent.
+    _, err = _tool(anon, admin, "admin_resync_call_crm", {**args, "call_id": str(other_org_call), "confirmed": True})
+    assert err
+    _, err = _tool(anon, admin, "admin_resync_call_crm", {**args, "crm": "hubspot", "confirmed": True})
+    assert err and len(pushed) == 1
