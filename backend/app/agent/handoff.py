@@ -79,3 +79,24 @@ def caller_refused(last_caller_text: str) -> bool:
     """True when the caller's latest turn turns the call down or says bye, with no request to be connected."""
     text = (last_caller_text or "").strip()
     return bool(text) and bool(_REFUSAL.search(text)) and not _CONSENT.search(text)
+
+
+_HOLD_LINES = {
+    "en": "Perfect, give me one moment while I get someone from the team on the line. Stay with me.",
+    "es": "Perfecto, deme un momento mientras comunico a alguien del equipo. No cuelgue.",
+}
+
+
+def hold_line(language: str | None) -> str:
+    """What the caller hears right before the hold music when the agent didn't say it was connecting them."""
+    return _HOLD_LINES.get((language or "en")[:2].lower(), _HOLD_LINES["en"])
+
+
+def spoke_before_transfer(chat_ctx) -> bool:
+    """Did the agent say anything after the caller's last words? If not, the transfer would start in silence."""
+    for msg in reversed(chat_ctx.messages() if chat_ctx is not None else []):
+        if getattr(msg, "role", None) == "assistant" and (msg.text_content or "").strip():
+            return True
+        if getattr(msg, "role", None) == "user" and (msg.text_content or "").strip():
+            return False
+    return False

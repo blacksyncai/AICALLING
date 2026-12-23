@@ -1,4 +1,5 @@
 "use client";
+import { packSavings } from "@/lib/packSavings";
 
 import Link from "next/link";
 import { WebsiteLink } from "@/components/WebsiteLink";
@@ -51,7 +52,7 @@ export default function PricingPage() {
                 <ul className="mt-3 space-y-1 text-sm text-zinc-700">
                   {data.packs.map((p) => (
                     <li key={p.key} className="flex justify-between">
-                      <span>{p.credits.toLocaleString()} credits</span>
+                      <span>{p.credits.toLocaleString()} credits{packSavings(data.packs, p) > 0 && <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">Save {packSavings(data.packs, p)}%</span>}</span>
                       <span className="font-medium">{usd(p.amount_cents, 0)}</span>
                     </li>
                   ))}

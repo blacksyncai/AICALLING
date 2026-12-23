@@ -1316,6 +1316,18 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                     run.trace.mark("tool_result", speech=context.speech_handle, tool="transfer_call", status="unknown_no_retry")
                 return "Transfer is not confirmed. Do not retry automatically; offer a teammate callback."
 
+        async def _say_hold_line(session) -> None:
+            """The agent went straight from the caller's "yes" into the transfer (Dec 23, Starlink a89e2821): the
+            caller heard nothing, then hold music, and hung up. Tell them what's happening first."""
+            from app.agent import handoff as _h
+            try:
+                if _h.spoke_before_transfer(session.history):
+                    return
+                handle = session.say(_h.hold_line(cfg.get("language")), allow_interruptions=False, add_to_chat_ctx=True)
+                await asyncio.wait_for(handle.wait_for_playout(), timeout=10)
+            except Exception as exc:
+                log.warning("transfer_hold_line_failed", error=str(exc)[:120])
+
         async def _bridge_transfer(context: RunContext) -> str:
             """Ring the teammate from our own line while the caller hears ringing; when they answer, both calls are
             joined and the agent leaves. Nobody answers: the caller is still with the agent, which offers a callback."""
@@ -1339,6 +1351,7 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
             if context.speech_handle.interrupted:
                 return "Transfer cancelled before connecting; respond to what the caller just said."
             session = session_ref["session"]
+            await _say_hold_line(session)
             dial = session_ref["dial"]
             ring = max(10, min(60, int(cfg.get("transfer_ring_seconds") or 25)))
             teammate = f"transfer_{number.lstrip('+')}_{int(_t.time())}"
@@ -1445,6 +1458,7 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
             if context.speech_handle.interrupted:
                 return "Transfer cancelled before connecting; respond to what the caller just said."
             session = session_ref["session"]
+            await _say_hold_line(session)
             dial = session_ref["dial"]
             ring = int(cfg.get("transfer_ring_seconds") or handoff.DEFAULT_RING_SECONDS)
             try:

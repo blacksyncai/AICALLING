@@ -1,6 +1,7 @@
 "use client";
 
 import { Coins, RefreshCw } from "lucide-react";
+import { packSavings } from "@/lib/packSavings";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import useSWR, { mutate } from "swr";
@@ -162,7 +163,9 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
               description={`${p.credits.toLocaleString()} AI calling credits`}
               cents={offer?.percent[p.key] ? Math.round((p.amount_cents * (100 - offer.percent[p.key])) / 100) : p.amount_cents}
               highlighted={p.suggested}
-              badge={offer?.percent[p.key] ? <PillBadge>{offer.percent[p.key]}% off</PillBadge> : p.suggested ? <PillBadge>Popular</PillBadge> : null}
+              badge={offer?.percent[p.key] ? <PillBadge>{offer.percent[p.key]}% off</PillBadge>
+                : packSavings(cat.packs, p) ? <PillBadge>Save {packSavings(cat.packs, p)}%</PillBadge>
+                : p.suggested ? <PillBadge>Popular</PillBadge> : null}
               features={["Never expire", "Used after your included credits"]}
               footer={
                 <PricingButton
