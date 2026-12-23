@@ -238,3 +238,24 @@ def test_a_lone_promise_to_call_back_is_the_tail_of_a_greeting():
     talk = [agent, {"role": "user", "text": "Yeah what's up?"}, {"role": "assistant", "text": "Quick question."},
             {"role": "user", "text": "I'll call you back."}]
     assert not voicemail_answered(talk)  # said at the end of a real conversation
+
+
+def test_leave_your_number_greetings_are_voicemail():
+    """Greetings that ask for a number and promise to call (no "back") were scored as a live callback request."""
+    from app.agent.runtime import is_voicemail_greeting, voicemail_answered
+
+    for t in ("No, please. Leave me your phone number, and I will call you as soon as I can.",
+              "I'm not available right now, please leave your phone number and I will call you",
+              "Please leave a brief message and we will return your call",
+              "Hi, you've got Dana. Leave your name and number and I'll get back to you"):
+        assert is_voicemail_greeting(t), t
+    # The real call: the greeting, our agent talking to it, then silence. That's a voicemail, not a callback.
+    assert voicemail_answered([
+        {"role": "assistant", "text": "Hey, this is Cielo, right?"},
+        {"role": "user", "text": "No, please. Leave me your phone number, and I will call you as soon as I can."},
+        {"role": "assistant", "text": "Sure thing."},
+        {"role": "assistant", "text": "Hey, are you still there?"}])
+    # Live people asking for a callback, or busy, are still people.
+    for t in ("Can you call me back later?", "I'm driving, call me back in an hour",
+              "Who is this? I'll call you later", "Yeah leave it with me and I'll look at it"):
+        assert not is_voicemail_greeting(t), t

@@ -738,6 +738,12 @@ _MACHINE_PATTERNS = re.compile(
     r".{0,30}\bas soon as (?:i|we) (?:can|possibly can|am able)\b"
     # "Apologize for not being able to answer the call right now" / "unable to take your call".
     r"|\b(?:not (?:being )?able|unable) to (?:answer|take|get to|pick up) (?:the|your|my|this) (?:call|phone)\b"
+    # "Leave me your phone number, and I will call you as soon as I can" / "...leave your name and I'll get back to
+    # you": a mailbox asking for details and promising to call (with or without "back").
+    r"|\bleave (?:me |us )?(?:your|a) (?:name|(?:phone |cell |contact )?number|(?:brief |short )?message)\b.{0,80}"
+    r"\b(?:i|we)(?:'ll| will| shall| can) (?:call|get back|return|reach|contact)\b"
+    # "Not available right now, please leave your phone number...".
+    r"|\b(?:not available|unavailable)\b.{0,40}\bleave (?:me |us )?(?:your|a)\b"
     # A whole greeting in one breath: thanks you for calling and signs off ("...Have a terrific day. Bye.").
     r"|\bthank you (?:so much )?for calling\b.{0,400}\b(?:have a (?:\w+ )?(?:day|one|evening|weekend)|bye)\b"
 )
