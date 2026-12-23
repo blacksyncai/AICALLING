@@ -2641,6 +2641,14 @@ def _live_llm(model: str, llm_kwargs: dict, fallback: str | None = None):
 
     from app.agent.models import llm_endpoint
 
+    from app.agent.models import MISTRAL_REASONING_MODELS
+
+    if model in MISTRAL_REASONING_MODELS:
+        from app.agent import mistral_stream  # list-shaped content → plain text, thinking never spoken
+
+        llm_kwargs = {**llm_kwargs, "client": mistral_stream.client(llm_kwargs.get("api_key"), llm_kwargs.get("base_url"))}
+        llm_kwargs.pop("api_key", None)
+        llm_kwargs.pop("base_url", None)
     primary = openai.LLM(**llm_kwargs)
     # With the account's own key, its chosen fallback (on BlackSync's key) comes first, even on the same provider.
     order = ([fallback] if fallback else []) + ["gpt-4.1-mini", "mistral-small-latest"]

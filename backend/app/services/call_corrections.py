@@ -505,3 +505,23 @@ async def resync_faith_reid_call() -> None:
             FAITH_RESYNC.update(status="error", error=str(exc)[:200])
         await db.commit()
         log.info("faith_reid_resync", **FAITH_RESYNC)
+
+
+async def unlock_models_for_blacksync() -> None:
+    """Zee asked (Dec 23) to unlock the locked models on the BlackSync account only, to test Mistral Nano/Flash.
+    Runs once (a platform marker), so locking it again later from Admin sticks. Other accounts are untouched."""
+    from app.database import AsyncSessionLocal
+    from app.models.account import Organization
+    from app.models.billing import PlatformSetting
+
+    marker = "oneoff:blacksync_models_unlocked"
+    async with AsyncSessionLocal() as db:
+        if await db.get(PlatformSetting, marker) is not None:
+            return
+        org = await db.get(Organization, uuid.UUID("ad71a442-957f-4dfc-83ce-d34a07570869"))
+        if org is None:
+            return
+        org.models_unlocked = True
+        db.add(PlatformSetting(key=marker, value=True))
+        await db.commit()
+        log.info("blacksync_models_unlocked")
