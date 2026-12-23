@@ -463,3 +463,45 @@ async def stop_fred_auto_calls() -> None:
             conn.settings = s
         await db.commit()
         FRED_STOP_RESULT.update(status="done", turned_off=changed)
+
+
+FAITH_RESYNC: dict = {}
+
+
+async def resync_faith_reid_call() -> None:
+    """Zee updated BlackSync CRM's outcome-to-stage mapping at 18:39 UTC Dec 23 and asked to send today's Faith Reid
+    callback call (synced at 18:09, before the change) through again. One call, one CRM, once: skipped when that call
+    already has a sync log from after the mapping change. Places no calls."""
+    from app.database import AsyncSessionLocal
+    from app.models.agent import Agent
+    from app.models.call_log import CallLog
+    from app.models.crm import CrmConnection, CrmSyncLog
+    from app.models.lead import Lead
+    from app.services.crm import sync
+    from app.services.crm.blacksync_delivery import completed_call_data
+    from sqlalchemy import select
+
+    org_id = uuid.UUID("ad71a442-957f-4dfc-83ce-d34a07570869")
+    call_id = uuid.UUID("bf7958c0-fca1-4b61-9131-ac71ab08cf0c")
+    changed_at = datetime(2026, 12, 23, 18, 39, 27, tzinfo=timezone.utc)
+    async with AsyncSessionLocal() as db:
+        conn = (await db.execute(select(CrmConnection).where(
+            CrmConnection.org_id == org_id, CrmConnection.provider == "blacksync_crm"))).scalar_one_or_none()
+        call = await db.get(CallLog, call_id)
+        if not conn or not call or call.org_id != org_id:
+            FAITH_RESYNC.update(status="missing")
+            return
+        done = await db.scalar(select(CrmSyncLog.id).where(
+            CrmSyncLog.connection_id == conn.id, CrmSyncLog.call_id == call_id, CrmSyncLog.created_at > changed_at).limit(1))
+        if done:
+            FAITH_RESYNC.update(status="already_done")
+            return
+        lead = await db.get(Lead, call.lead_id) if call.lead_id else None
+        agent = await db.get(Agent, call.agent_id) if call.agent_id else None
+        try:
+            await sync.push_call_to(db, conn, completed_call_data(call, lead, agent), raise_errors=True)
+            FAITH_RESYNC.update(status="done")
+        except Exception as exc:
+            FAITH_RESYNC.update(status="error", error=str(exc)[:200])
+        await db.commit()
+        log.info("faith_reid_resync", **FAITH_RESYNC)
