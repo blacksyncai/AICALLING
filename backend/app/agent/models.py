@@ -187,6 +187,26 @@ LLM_MODELS: list[dict] = [
         "recommended_for": ["general", "booking", "transfer", "complex_scripts"],
     },
     {
+        "id": "mistral-5-nano",
+        "locked": True,
+        "name": "Mistral Nano",
+        "provider": "BlackSync",
+        "description": "Mistral's newest small model (preview): very low cost, quick replies for simple scripts.",
+        "speed": "fast",
+        "tags": ["fast"],
+        "recommended_for": [],
+    },
+    {
+        "id": "mistral-5-flash",
+        "locked": True,
+        "name": "Mistral Flash",
+        "provider": "BlackSync",
+        "description": "Mistral's newest fast model (preview): sharper answers and tools at a low cost.",
+        "speed": "fast",
+        "tags": ["fast"],
+        "recommended_for": [],
+    },
+    {
         "id": "qwen/qwen3.8-27b",
         "locked": True,
         "name": "BlackSync Ultra Fast",
@@ -215,7 +235,7 @@ GEMINI_MODELS = {"gemini-2.5-flash", "gemini-2.5-flash-lite"}
 MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
 # Mistral models, branded "BlackSync Flash" (Ministral 3B/8B/14B, Mistral Small, Mistral Medium).
 MISTRAL_MODELS = {"ministral-8b-latest", "ministral-3b-latest", "ministral-14b-latest", "mistral-small-latest",
-                  "mistral-medium-latest"}
+                  "mistral-medium-latest", "mistral-5-nano", "mistral-5-flash"}
 
 
 # Claude ("At least one non-system message is required") and Mistral ("Expected last role User") refuse an

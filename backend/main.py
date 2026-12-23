@@ -153,6 +153,11 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             log.warning("brian_booking_failed", error=str(exc)[:300])
         try:
+            from app.services import model_check
+            await model_check.run()
+        except Exception as exc:
+            log.warning("model_check_failed", error=str(exc)[:300])
+        try:
             from app.services.call_corrections import resync_faith_reid_call
             await resync_faith_reid_call()
         except Exception as exc:
