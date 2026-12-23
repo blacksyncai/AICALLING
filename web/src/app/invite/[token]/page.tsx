@@ -35,7 +35,18 @@ function JoinButton({ token }: { token: string }) {
 
   return (
     <div className="space-y-3">
-      {error && <Notice tone="red">{error}</Notice>}
+      {error && (
+        <Notice tone="red">
+          {error}{" "}
+          <span className="font-medium">If you just created your login, you&apos;re probably already in: refresh this page or sign in.</span>
+        </Notice>
+      )}
+      {error && (
+        <div className="grid grid-cols-2 gap-2">
+          <Button className="w-full" onClick={() => window.location.reload()}>Refresh</Button>
+          <Button className="w-full" onClick={() => { window.location.href = "/dashboard"; }}>Go to my account</Button>
+        </div>
+      )}
       <Button variant="primary" className="w-full" loading={busy} onClick={join}>
         Join as {user?.primaryEmailAddress?.emailAddress ?? "you"}
       </Button>
@@ -62,9 +73,14 @@ export default function InvitePage({ params }: { params: Promise<{ token: string
         <Logo />
         <h1 className="text-lg font-semibold">Invite unavailable</h1>
         <Notice tone="red">{loadError}</Notice>
-        <Link href="/sign-in" className="block text-sm font-medium text-brand-600 hover:text-brand-700">
-          Go to sign in →
-        </Link>
+        <p className="text-sm text-zinc-600">
+          If you already created your login or accepted this invite, you&apos;re in. Refresh the page or sign in to open
+          the account.
+        </p>
+        <div className="grid grid-cols-2 gap-2">
+          <Button className="w-full" onClick={() => window.location.reload()}>Refresh</Button>
+          <Link href="/sign-in" className="block"><Button variant="primary" className="w-full">Sign in</Button></Link>
+        </div>
       </div>
     );
   } else if (!invite) {

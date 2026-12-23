@@ -208,6 +208,16 @@ async def accept_invite(token: str, body: AcceptInviteBody, request: Request, re
 async def join_invite(token: str, request: Request, user: Annotated[User, Depends(get_current_user)],
                       db: Annotated[AsyncSession, Depends(get_db)]):
     """Signed-in users (e.g. via Clerk) join the invite's account with their current login."""
+    used = (await db.execute(select(Invite).where(Invite.token_hash == sha256(token)))).scalar_one_or_none()
+    if used is not None and used.accepted_at:
+        # Creating the login already accepted the invite (first sign-in joins pending invites), so the Join button
+        # on the still-open page used to say "invalid or already used". If they're in the account, just open it.
+        member = (await db.execute(select(Membership).where(
+            Membership.user_id == user.id, Membership.org_id == used.org_id))).scalar_one_or_none()
+        if member is not None:
+            user.active_org_id = used.org_id
+            await db.commit()
+            return await session_payload(db, user, request)
     invite = await _find_invite(db, token)
     already = (await db.execute(select(Membership).where(
         Membership.user_id == user.id, Membership.org_id == invite.org_id))).scalar_one_or_none()

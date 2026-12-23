@@ -10,6 +10,8 @@ PROFILES = {
                  "primary_email_address_id": "e2", "email_addresses": [{"id": "e2", "email_address": "rep2@clerk.dev", "verification": {"status": "verified"}}]},
     "user_stranger": {"id": "user_stranger", "first_name": "Sam", "primary_email_address_id": "e3",
                       "email_addresses": [{"id": "e3", "email_address": "sam@nowhere.dev", "verification": {"status": "verified"}}]},
+    "user_other": {"id": "user_other", "first_name": "Oli", "primary_email_address_id": "e4",
+                   "email_addresses": [{"id": "e4", "email_address": "oli@nowhere.dev", "verification": {"status": "verified"}}]},
 }
 
 
@@ -48,6 +50,9 @@ def test_clerk_sign_in_links_users_and_invites(client, make_client, clerk_mode):
     rep = c.get("/api/auth/me", headers=bearer("user_rep")).json()
     assert rep["org"]["name"] == "BlackSync" and rep["role"] == "admin" and not rep["user"]["is_superadmin"]
     assert c.get(f"/api/auth/invites/{inv['invite_url'].rsplit('/', 1)[1]}").status_code == 404
+    # The invite page was still open: its Join button used to say "invalid or already used". They're in: just open it.
+    again = c.post(f"/api/auth/invites/{inv['invite_url'].rsplit('/', 1)[1]}/join", headers=bearer("user_rep"))
+    assert again.status_code == 200 and again.json()["org"]["name"] == "BlackSync"
 
     # Someone who signs up uninvited has a login but no account until they're invited.
     stranger = c.get("/api/auth/me", headers=bearer("user_stranger")).json()
@@ -58,6 +63,8 @@ def test_clerk_sign_in_links_users_and_invites(client, make_client, clerk_mode):
     token = inv2["invite_url"].rsplit("/", 1)[1]
     joined = c.post(f"/api/auth/invites/{token}/join", headers=bearer("user_stranger")).json()
     assert joined["org"]["name"] == "BlackSync" and joined["role"] == "member"
+    # A used invite still refuses someone who isn't in that account.
+    assert c.post(f"/api/auth/invites/{token}/join", headers=bearer("user_other")).status_code == 404
 
     # Passwords and sign-in emails are Clerk's job now.
     assert c.post("/api/account/password", headers=bearer("user_rep"),
