@@ -18,6 +18,11 @@ from app.models.agent import Agent
 log = structlog.get_logger(__name__)
 
 URL_TTL_SECONDS = 15 * 60
+# Stable links to a call's audio (GET /api/recordings/{call_id}?exp=&sig=): signed for one call of one account,
+# they redirect to a fresh presigned URL each time they're played. Reads (API, MCP) get a week; payloads a CRM or
+# webhook consumer stores once (call.completed, CRM call activities) get a year.
+LINK_TTL_SECONDS = 7 * 86400
+STORED_LINK_TTL_SECONDS = 365 * 86400
 
 
 def enabled_for(agent: Agent | None) -> bool:
@@ -230,3 +235,65 @@ async def replace_with_trimmed(key: str, seconds: float) -> str:
         return original
 
     return await asyncio.to_thread(go)
+
+
+# ── Signed playback links (CRM, API, webhooks) ───────────────────────────────
+
+
+def _link_sig(org_id, call_id, exp: int) -> str | None:
+    import base64
+    import hashlib
+    import hmac
+
+    from app.services.auth import _key
+
+    try:
+        key = _key()
+    except RuntimeError:
+        return None
+    mac = hmac.new(key, f"recording:{org_id}:{call_id}:{exp}".encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(mac).decode().rstrip("=")
+
+
+def link_for(call, ttl: int = LINK_TTL_SECONDS) -> str | None:
+    """A playable, expiring link to the call's recording, or None when the call has no recording."""
+    import time
+
+    if not (settings.recordings_ready and getattr(call, "recording_key", None) and call.org_id):
+        return None
+    exp = int(time.time()) + ttl
+    exp -= exp % 3600  # stable within the hour, so repeated reads don't churn the URL
+    sig = _link_sig(call.org_id, call.id, exp)
+    if not sig:
+        return None
+    base = (settings.app_url or "https://blacksync.si").rstrip("/")
+    return f"{base}/api/recordings/{call.id}?exp={exp}&sig={sig}"
+
+
+def link_valid(call, exp: int, sig: str) -> bool:
+    import hmac
+    import time
+
+    if exp < time.time():
+        return False
+    want = _link_sig(call.org_id, call.id, exp)
+    return bool(want and sig and hmac.compare_digest(want, sig))
+
+
+def _presign_inline(key: str) -> str:
+    return _s3().generate_presigned_url(
+        "get_object",
+        Params={"Bucket": settings.recordings_s3_bucket, "Key": key, "ResponseContentType": "audio/mpeg",
+                "ResponseContentDisposition": "inline"},
+        ExpiresIn=URL_TTL_SECONDS,
+    )
+
+
+async def stream_url(key: str) -> str | None:
+    """A short-lived MP3 link that plays in any browser (OGG is converted once); None while processing."""
+    if not settings.recordings_ready or not key:
+        return None
+    target = await asyncio.to_thread(_ensure_mp3, key)
+    if target:
+        return await asyncio.to_thread(_presign_inline, target)
+    return await playback_url(key)

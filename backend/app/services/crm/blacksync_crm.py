@@ -189,6 +189,7 @@ class BlackSyncCrm(Provider):
             "additional": {"outcome": call.outcome, "outcome_label": call.outcome_label, "direction": call.direction,
                            "duration_seconds": int(call.duration_seconds or 0), "agent": call.agent_name,
                            "summary": call.summary, "transcript": call.transcript, "call_url": call.url,
+                           "recording_url": call.recording_url or None,
                            "meeting_time": call.meeting_time, "meeting_link": call.meeting_link,
                            "connected": call.connected}})
 

@@ -1306,6 +1306,8 @@ async def emit_call_events(call_id: uuid.UUID) -> None:
         lead = await db.get(Lead, call.lead_id) if call.lead_id else None
         agent = await db.get(Agent, call.agent_id) if call.agent_id else None
         campaign = await db.get(Campaign, call.campaign_id) if call.campaign_id else None
+    from app.services import recordings
+
     data = {
         "call_id": str(call.id),
         "status": call.status,
@@ -1327,6 +1329,7 @@ async def emit_call_events(call_id: uuid.UUID) -> None:
         "extracted_data": call.extracted_data or {},
         "started_at": call.started_at,
         "ended_at": call.ended_at,
+        "recording_url": recordings.link_for(call, recordings.STORED_LINK_TTL_SECONDS),
     }
     data["callback"] = bool(call.call_type == "inbound" and call.callback_match)
     await emit_event(call.org_id, "call.completed", data)

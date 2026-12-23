@@ -23,7 +23,7 @@ from app.routers import white_label
 from app.routers import account_tree
 from app.database import create_all_tables
 from app.routers import (
-    number_registration, account, activity, admin, agent_builder, agents, analytics, auth, billing, business_profile, calendar, calls, onboarding, campaigns, contacts, crm, integrations, radar, radar_automations, internal, lead_finder, track_desk, meetings, phone_numbers, speech,
+    number_registration, account, activity, admin, agent_builder, agents, analytics, auth, billing, business_profile, calendar, calls, onboarding, campaigns, contacts, crm, integrations, radar, radar_automations, internal, lead_finder, track_desk, recording_links, meetings, phone_numbers, speech,
     public_api, search, sparky, support, voice_samples,
     settings as settings_router,
 )
@@ -330,7 +330,7 @@ app.add_middleware(
 # ── Routers ───────────────────────────────────────────────────────────────────
 
 for r in (number_registration, auth, account, activity, admin, agents, agent_builder, billing, business_profile, calendar, calls, onboarding, campaigns, contacts, lead_finder, meetings, phone_numbers, speech, analytics, crm, radar, radar_automations, integrations, public_api, search, sparky, support, voice_samples,
-          settings_router, internal, track_desk):
+          settings_router, internal, track_desk, recording_links):
     app.include_router(r.router)
 app.include_router(phone_numbers.admin_router)
 app.include_router(white_label.router)

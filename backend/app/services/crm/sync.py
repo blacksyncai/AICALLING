@@ -105,6 +105,7 @@ def call_info(data: dict) -> CallInfo:
         agent_name=data.get("agent_name") or "", meeting_time=data.get("meeting_time") or "",
         meeting_link=data.get("meeting_link") or "", started_at=started,
         url=f"{base}/calls/{data.get('call_id')}" if base and data.get("call_id") else "",
+        recording_url=data.get("recording_url") or "",
         # Internal "_" keys (booking state, dial errors…) never go into CRM notes.
         extracted={k: v for k, v in (data.get("extracted_data") or {}).items() if not str(k).startswith("_")},
         direction="inbound" if data.get("direction") == "inbound" else "outbound",
@@ -139,6 +140,7 @@ async def push_call_to(db, conn: CrmConnection, data: dict, *, raise_errors: boo
         call.transcript = ""
     if not cfg.get("note_link", True):
         call.url = ""
+        call.recording_url = ""
     contact = data.get("contact") or {}
     lead = await db.get(Lead, uuid.UUID(contact["id"])) if contact.get("id") else None
     if conn.provider == "hubspot_form":

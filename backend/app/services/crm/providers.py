@@ -53,6 +53,7 @@ class CallInfo:
     meeting_link: str = ""
     started_at: dt.datetime | None = None
     url: str = ""
+    recording_url: str = ""  # signed, expiring link that plays the call's audio
     extracted: dict = field(default_factory=dict)
     direction: str = "outbound"
     transcript: str = ""

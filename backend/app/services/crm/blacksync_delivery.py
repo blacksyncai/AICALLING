@@ -12,6 +12,11 @@ from app.services.crm.http import CrmError
 UTC = dt.timezone.utc
 
 
+def _recording_link(call):
+    from app.services import recordings
+    return recordings.link_for(call, recordings.STORED_LINK_TTL_SECONDS)
+
+
 def completed_call_data(call, lead=None, agent=None):
     return {
         "call_id": str(call.id), "outcome": call.outcome, "summary": call.summary,
@@ -23,6 +28,7 @@ def completed_call_data(call, lead=None, agent=None):
         "contact": {"id": str(lead.id), "name": lead.name, "phone": lead.phone,
                     "email": lead.email, "company": lead.company} if lead else None,
         "direction": "inbound" if call.call_type == "inbound" else "outbound",
+        "recording_url": _recording_link(call),
         "transcript": "\n".join(
             f"{'Agent' if turn.get('role') == 'assistant' else 'Customer'}: {turn.get('text') or ''}"
             for turn in (call.transcript or [])

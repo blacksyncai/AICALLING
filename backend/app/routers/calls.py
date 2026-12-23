@@ -80,6 +80,12 @@ def _without_voice_tags(transcript: list) -> list:
     return out
 
 
+def _recording_link(c: CallLog) -> str | None:
+    from app.services import recordings
+
+    return recordings.link_for(c)
+
+
 def call_to_dict(c: CallLog, lead: Lead | None, agent: Agent | None, campaign: Campaign | None,
                  full: bool = False) -> dict:
     d = {
@@ -117,6 +123,7 @@ def call_to_dict(c: CallLog, lead: Lead | None, agent: Agent | None, campaign: C
         "credits_used": _credits_used(c),
         "lead_id": str(c.lead_id) if c.lead_id else None,
         "has_recording": bool(c.recording_key),
+        "recording_url": _recording_link(c),
     }
     if full:
         d["transcript"] = _without_voice_tags(c.transcript or [])

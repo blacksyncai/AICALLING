@@ -151,6 +151,15 @@ Pricing is the same as Lead Finder in the app:
 
 `POST /skip-trace/batch` takes `{"addresses": [...], "max_price_cents": 15}` and answers `202`. Poll `GET /skip-trace/batch/{id}` until `status` is `done`.
 
+## Call recordings
+
+Every call from `GET /calls`, `GET /calls/{id}`, the `call.completed` webhook and MCP `get_call` has a `recording_url` field. It is `null` when the call has no recording.
+
+- The link is signed for that one call of your account. It plays with no sign-in, so share it only where your account's calls belong.
+- Opening it redirects to a fresh short-lived MP3 URL, so it works directly in an `<audio>` player.
+- API and MCP reads return a link valid for 7 days, renewed on each read. Links in `call.completed` and in BlackSync CRM call activities last a year.
+- While the recording is still processing, the link answers `404` with `"error": "processing"` and `Retry-After: 30`.
+
 ## Webhooks
 
 Register a URL under **Integrations → Webhooks**. Events:

@@ -628,7 +628,7 @@ async def call_with_agent(s: Session, args: dict) -> dict:
 
 def _call_brief(c: dict) -> dict:
     keep = ("id", "call_type", "status", "outcome", "sentiment", "summary", "duration_seconds", "to_phone",
-            "contact_name", "contact_company", "agent_name", "campaign_name", "agreed_meeting_time", "started_at", "response_analysis")
+            "contact_name", "contact_company", "agent_name", "campaign_name", "agreed_meeting_time", "started_at", "response_analysis", "recording_url")
     return {**{k: c.get(k) for k in keep}, "url": link(f"/calls/{c['id']}")}
 
 
