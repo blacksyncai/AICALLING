@@ -62,6 +62,18 @@ function CostPill({ rate, compact }: { rate?: number; compact?: boolean }) {
 
 const isBlackSync = (m: ModelOption) => m.provider === "BlackSync";
 
+/** A model's own badge (e.g. NVIDIA), as a solid pill on the title line. */
+function ModelBadge({ model }: { model: ModelOption }) {
+  if (!model.badge) return null;
+  const green = model.badge_color === "green";
+  return (
+    <span className={cn("inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-sm",
+                        green ? "bg-[#76b900]" : "bg-violet-600")}>
+      {model.badge.replace(/["“”]/g, "")}
+    </span>
+  );
+}
+
 function customModel(id: string): ModelOption {
   return { id, name: "Current model", provider: "", description: "The model this agent uses now.", speed: null, tags: [], recommended_for: [], status: "unknown", group: "other" };
 }
@@ -172,6 +184,7 @@ export function ModelPicker({
         <span className="min-w-0 flex-1">
           <span className="inline-flex max-w-full flex-wrap items-center gap-1.5 align-middle">
             <ModelName name={selected?.name ?? value} />
+            {selected && <ModelBadge model={selected} />}
             <PremiumCrown rate={rateOf(value)} />
             <CostPill rate={rateOf(value)} compact />
           </span>
@@ -237,7 +250,7 @@ export function ModelPicker({
                           aria-disabled={isLocked(m) || undefined}
                           className={cn(
                             "mx-1.5 flex cursor-pointer items-start gap-2 rounded-lg px-3 py-2.5 transition-colors",
-                            isBlackSync(m) && "bs-model-row",
+                            isBlackSync(m) && (m.badge_color === "green" ? "bs-model-row-green" : "bs-model-row"),
                             isLocked(m) && "opacity-60",
                             i === active && "bg-zinc-50",
                             isSel && "bg-brand-50 ring-1 ring-brand-500/40",
@@ -247,14 +260,13 @@ export function ModelPicker({
                             <div className="flex items-start gap-2">
                               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-sm">
                                 <ModelName name={m.name} />
+                                <ModelBadge model={m} />
                                 <PremiumCrown rate={rateOf(m.id)} />
                               </div>
                               <CostPill rate={rateOf(m.id)} />
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                              {m.badge ? (
-                                <span className={cn("font-semibold", m.badge_color === "green" ? "text-emerald-600" : "text-violet-500")}>{m.badge}</span>
-                              ) : isBlackSync(m) && <span className="font-medium text-violet-500">{m.provider}</span>}
+                              {isBlackSync(m) && !m.badge && <span className="font-medium text-violet-500">{m.provider}</span>}
                               {m.speed && <span className="text-zinc-500">{isBlackSync(m) ? "· " : ""}{m.speed === "fast" ? "Fast" : "Standard speed"}</span>}
                               {m.tags.includes("recommended") && (
                                 <span className="rounded bg-brand-50 px-1.5 text-[10px] font-semibold text-brand-700 ring-1 ring-brand-100">Recommended</span>
