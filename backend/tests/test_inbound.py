@@ -102,3 +102,42 @@ def test_calls_coming_in_are_answered_on_an_empty_balance_and_billed_below_zero(
             return o.credits_balance
 
     assert asyncio.run(outbound_blocked_then_topped_up()) == 50 - charged  # the deficit is paid back first
+
+
+def test_plivo_number_goes_live_on_the_plivo_trunk_not_the_twilio_one(monkeypatch):
+    import asyncio
+    import types
+    import uuid
+
+    from app.services import plivo
+
+    plivo_routed, generic = [], []
+
+    async def fake_plivo(number):
+        plivo_routed.append(number)
+
+    async def fake_generic(number, **kw):
+        generic.append(number)
+
+    row = types.SimpleNamespace(number="+14155550100", carrier="plivo", inbound_campaign_id=None,
+                                inbound_agent_id=None, org_id="o", status="active")
+    camp = types.SimpleNamespace(id=uuid.uuid4(), agent_id=uuid.uuid4(), phone_number_id="n", org_id="o")
+
+    async def fake_number(db, campaign):
+        return row
+
+    monkeypatch.setattr(plivo, "route_inbound", fake_plivo)
+    monkeypatch.setattr(inbound, "ensure_routing", fake_generic)
+    monkeypatch.setattr(inbound, "campaign_number", fake_number)
+    asyncio.run(inbound.activate(None, camp))
+    assert plivo_routed == ["+14155550100"] and generic == []
+    assert row.inbound_agent_id == camp.agent_id and row.inbound_campaign_id == camp.id
+
+    async def broken(number):
+        raise plivo.PlivoError("Plivo inbound routing isn't configured on the platform.")
+
+    monkeypatch.setattr(plivo, "route_inbound", broken)
+    import pytest
+
+    with pytest.raises(inbound.InboundError, match="Plivo inbound"):
+        asyncio.run(inbound.activate(None, camp))

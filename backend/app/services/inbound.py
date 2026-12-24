@@ -6,6 +6,7 @@ Wiring (all in the platform's LiveKit project):
   list) → dispatch rule (a room per call, with our agent dispatched into it) → the worker asks
   /internal/inbound-call which agent owns the dialed number.
   Provisioned SignalWire numbers use a separate authenticated SIP handoff/trunk and dispatch rule.
+  Plivo numbers come in through Plivo Zentrunk on their own LiveKit trunk (see plivo.route_inbound).
 
 A live inbound campaign sets PhoneNumber.inbound_agent_id / inbound_campaign_id; pausing clears them.
 """
@@ -55,7 +56,9 @@ async def _inbound_trunk(lk: api.LiveKitAPI, *, signalwire: bool = False):
         if trunk is None:
             raise InboundError("Inbound routing for this number has not been provisioned yet.")
         return trunk
-    trunks = [t for t in trunks if t.name != SIGNALWIRE_INBOUND_NAME]
+    from app.services.plivo import INBOUND_NAME as PLIVO_INBOUND_NAME
+
+    trunks = [t for t in trunks if t.name not in (SIGNALWIRE_INBOUND_NAME, PLIVO_INBOUND_NAME)]
     if not trunks:
         raise InboundError("Inbound calling isn't set up on the platform yet (no LiveKit inbound trunk).")
     want = getattr(settings, "livekit_sip_inbound_trunk_id", "") or ""
@@ -124,6 +127,14 @@ async def activate(db: AsyncSession, campaign: Campaign) -> PhoneNumber:
             other.status = "paused"
     if row.carrier == "signalwire":
         await ensure_routing(row.number, signalwire=True)
+    elif row.carrier == "plivo":
+        # Plivo numbers come in on their own trunk (Plivo Zentrunk → LiveKit), never the Twilio one.
+        from app.services import plivo
+
+        try:
+            await plivo.route_inbound(row.number)
+        except plivo.PlivoError as exc:
+            raise InboundError(str(exc)) from exc
     else:
         await ensure_routing(row.number)
     row.inbound_agent_id, row.inbound_campaign_id = campaign.agent_id, campaign.id
