@@ -96,14 +96,23 @@ def _prewarm_tts(tts, ctx) -> bool:
         return False
 
 
+def bsa_listening(raw: dict | None) -> bool:
+    raw = raw or {}
+    if raw.get("live_number_hiding"):
+        return False
+    if raw.get("bsa_stt") is not None:
+        return bool(raw["bsa_stt"])
+    return raw.get("stt_model") != "nova-3"
+
+
 def _call_stt(cfg: dict, language: str | None, variables: dict) -> tuple:
     """Speech-to-text for a configurable agent's call, and whether it's Flux (which then decides end of turn).
 
     - Every English call boosts the names and terms this call is likely to hear (runtime.call_keyterms).
     - Card and social security numbers are hidden by Deepgram before the agent or the transcript sees them,
       unless the account turned that off (cfg["redact_sensitive"] False).
-    - voice_tuning.stt_model "flux": Deepgram Flux for English calls (testing, off by default). Flux can't hide
-      numbers itself; the saved transcript is still cleaned by runtime.redact_sensitive_text."""
+    - English calls use BSA speech recognition (Deepgram Flux) unless the agent turned it off or asked for card
+      numbers to be hidden live (Flux can't; the saved transcript is still cleaned by redact_sensitive_text)."""
     from app.agent.models import CARTESIA_STT_LANGUAGES, stt_language
     from app.agent.runtime import call_keyterms
 
@@ -112,7 +121,7 @@ def _call_stt(cfg: dict, language: str | None, variables: dict) -> tuple:
         return cartesia.STT(model="ink-whisper", language=lang, api_key=settings.cartesia_api_key), False
     english = lang.split("-")[0] == "en"
     terms = call_keyterms(cfg, variables) if english else []
-    if english and (cfg.get("voice_tuning") or {}).get("stt_model") == "flux":
+    if english and bsa_listening(cfg.get("voice_tuning")):
         log.info("stt_flux", keyterms=len(terms))
         return deepgram.STTv2(model="flux-general-en", api_key=settings.deepgram_api_key,
                               **({"keyterm": terms} if terms else {})), True

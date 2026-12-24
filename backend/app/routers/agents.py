@@ -84,8 +84,11 @@ class VoiceTuning(BaseModel):
 
     # Extra names and terms for speech-to-text to listen for (the call's own names are added automatically).
     keyterms: list[str] = Field(default_factory=list, max_length=40)
-    # "nova-3" (default) or "flux" (Deepgram Flux for English calls; it decides when the caller has finished).
-    stt_model: str = Field(default="nova-3", pattern="^(nova-3|flux)$")
+    # BSA speech recognition (Deepgram Flux) on English calls. None = on (the default); False = standard model.
+    bsa_stt: bool | None = None
+    # Hide card and social security numbers before the agent hears them (uses the standard model, which can).
+    live_number_hiding: bool = False
+    stt_model: str = Field(default="", pattern="^(|nova-3|flux)$")  # older setting, read as bsa_stt
 
     @field_validator("keyterms")
     @classmethod

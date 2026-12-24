@@ -39,12 +39,15 @@ def test_stt_choice(monkeypatch):
 
     monkeypatch.setattr(settings, "deepgram_api_key", "test-key")
     stt, flux = agent_worker._call_stt({"business_name": "Acme"}, "en", {"full_name": "Jo Smith"})
-    assert not flux and stt._opts.keyterm and "Acme" in stt._opts.keyterm and stt._opts.redact == ["pci", "ssn"]
-    stt, flux = agent_worker._call_stt({"redact_sensitive": False}, "en", {})
+    assert flux and type(stt).__name__ == "STTv2"  # BSA is the default for English
+    stt, flux = agent_worker._call_stt({"business_name": "Acme", "voice_tuning": {"bsa_stt": False}}, "en",
+                                       {"full_name": "Jo Smith"})
+    assert not flux and "Acme" in stt._opts.keyterm and stt._opts.redact == ["pci", "ssn"]
+    stt, flux = agent_worker._call_stt({"voice_tuning": {"live_number_hiding": True}}, "en", {})
+    assert not flux and stt._opts.redact == ["pci", "ssn"]
+    stt, flux = agent_worker._call_stt({"redact_sensitive": False, "voice_tuning": {"stt_model": "nova-3"}}, "en", {})
     assert not flux and not stt._opts.redact
-    stt, flux = agent_worker._call_stt({"voice_tuning": {"stt_model": "flux"}}, "en", {})
-    assert flux and type(stt).__name__ == "STTv2"
-    stt, flux = agent_worker._call_stt({"voice_tuning": {"stt_model": "flux"}, "business_name": "Acme"}, "zh", {})
+    stt, flux = agent_worker._call_stt({"business_name": "Acme"}, "zh", {})
     assert not flux and not stt._opts.keyterm and not stt._opts.redact  # Flux and hints are English-only
 
 

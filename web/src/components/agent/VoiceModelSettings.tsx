@@ -284,12 +284,18 @@ function VoiceTuningSettings({ value, onChange, supported, emotions, onTestVoice
             <KeytermBox value={value.keyterms ?? []} onChange={(keyterms) => patch({ keyterms })} />
           </Field>
         </div>
-        <div className="pt-5">
+        <div className="space-y-3 pt-5">
           <Toggle
-            checked={value.stt_model === "flux"}
-            onChange={(v) => patch({ stt_model: v ? "flux" : "nova-3" })}
+            checked={!value.live_number_hiding && (value.bsa_stt ?? value.stt_model !== "nova-3")}
+            onChange={(v) => patch({ bsa_stt: v, stt_model: "", ...(v ? { live_number_hiding: false } : {}) })}
             label="BSA speech recognition"
             description="Our newest listening model for transcripts and turn-taking: it tells from how the caller speaks when they've finished, so the agent talks over people less. English calls only; other languages use the standard model."
+          />
+          <Toggle
+            checked={!!value.live_number_hiding}
+            onChange={(v) => patch({ live_number_hiding: v })}
+            label="Hide card numbers live"
+            description="For calls where people read out card or social security numbers: the agent never hears them. Uses the standard listening model instead of BSA. Saved transcripts hide them either way."
           />
         </div>
       </div>
