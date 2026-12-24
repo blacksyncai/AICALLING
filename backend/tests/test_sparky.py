@@ -242,3 +242,161 @@ def test_sparky_stops_looking_and_answers_when_slow(client, script, monkeypatch)
     replies += [{"content": "Here's what I have."}]
     out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "review"}]}).json()
     assert out["messages"][-1]["content"] == "Here's what I have." and len(seen) == 1
+
+
+# ── Excel, daily report, follow-up emails ─────────────────────────────────────
+
+def _xlsx(rows):
+    import io
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    wb.active.title = "Empty"
+    ws = wb.create_sheet("Leads")
+    for r in rows:
+        ws.append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_excel_upload_becomes_csv(client):
+    import datetime as dt
+
+    data = _xlsx([["name", "phone", "added", "price"], [None, None, None, None],
+                  ["Ana Ruiz", 15125550181, dt.datetime(2026, 12, 1), 450000.0], ["Bo, Li", "+15125550182", None, 3.5]])
+    r = client.post("/api/sparky/files/xlsx", files={"file": ("leads.xlsx", data, "application/octet-stream")})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"name": "leads.xlsx", "text": "name,phone,added,price\nAna Ruiz,15125550181,2026-12-01,450000\n"
+                                                       "\"Bo, Li\",+15125550182,,3.5\n"}
+    bad = client.post("/api/sparky/files/xlsx", files={"file": ("leads.xlsx", b"not a workbook", "application/octet-stream")})
+    assert bad.status_code == 400 and "couldn't be read" in bad.json()["detail"]
+    assert client.post("/api/sparky/files/xlsx", files={"file": ("old.xls", b"x", "application/octet-stream")}).status_code == 400
+
+
+def _seed_calls(client):
+    import asyncio
+    import uuid as _uuid
+    from datetime import datetime, timedelta, timezone
+
+    from app.database import AsyncSessionLocal
+    from app.models.call_log import CallLog
+    from app.models.lead import Lead
+
+    org_id = _uuid.UUID(client.get("/api/auth/me").json()["org"]["id"])
+    tag = _uuid.uuid4().hex[:6]
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            now = datetime.now(timezone.utc)
+            ids = {}
+            for key, name, email, dnc, outcome in [("hot", f"Hot {tag}", f"hot{tag}@example.com", False, "interested"),
+                                                    ("booked", f"Booked {tag}", f"bk{tag}@example.com", False, "meeting_booked"),
+                                                    ("dnc", f"Dnc {tag}", f"dnc{tag}@example.com", True, "interested"),
+                                                    ("noemail", f"NoMail {tag}", "", False, "callback"),
+                                                    ("cold", f"Cold {tag}", f"cold{tag}@example.com", False, "not_interested")]:
+                lead = Lead(org_id=org_id, name=name, phone=f"+1512555{_uuid.uuid4().int % 10000:04d}", email=email,
+                            do_not_call=dnc)
+                db.add(lead)
+                await db.flush()
+                db.add(CallLog(org_id=org_id, lead_id=lead.id, livekit_room_name=f"r-{_uuid.uuid4().hex}",
+                               status="completed", outcome=outcome, summary=f"{name} wants a tour on Friday.",
+                               started_at=now - timedelta(hours=2), call_type="outbound"))
+                ids[key] = str(lead.id)
+            await db.commit()
+            return ids
+    return org_id, asyncio.run(go())
+
+
+def test_daily_report_in_chat_and_by_email(client, script, monkeypatch):
+    import asyncio
+    from datetime import datetime, timezone
+
+    from app.services import email, sparky_extras
+
+    org_id, _ = _seed_calls(client)
+    replies, _ = script
+    replies += [_call("daily_report"), lambda msgs: {"content": "ok"}]
+    out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "Daily report"}]}).json()
+    data = _last_tool(out["messages"])
+    assert data["outbound_calls"] >= 5 and data["meetings_booked"] >= 1 and data["morning_email"] == {"on": False}
+    assert out["steps"][0]["title"] == "Daily report"
+
+    # Turning on the morning email waits for approval, then saves it.
+    replies += [_call("schedule_daily_report", hour=7, timezone="America/Chicago")]
+    out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "Email it to me daily"}]}).json()
+    assert out["pending"]["tool"] == "schedule_daily_report" and "07:00 (America/Chicago)" in out["pending"]["summary"]
+    replies += [{"content": "On."}]
+    out = client.post("/api/sparky/decide", json={"messages": out["messages"], "approve": True}).json()
+    assert out["ran"]["ok"]
+
+    sent = []
+
+    async def fake_send(to, subject, html_body, **kw):
+        sent.append((to, subject, html_body, kw))
+        return True
+    monkeypatch.setattr(email, "send_email", fake_send)
+    early = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)   # 6 AM Chicago: not yet
+    assert asyncio.run(sparky_extras.send_due_reports(early)) == 0
+    later = datetime(2026, 12, 24, 14, 0, tzinfo=timezone.utc)   # 8 AM Chicago
+    assert asyncio.run(sparky_extras.send_due_reports(later)) == 1
+    me = client.get("/api/auth/me").json()["user"]["email"]
+    assert sent[0][0] == me and "Sparky daily report" in sent[0][1] and "Hot " in sent[0][2]
+    assert asyncio.run(sparky_extras.send_due_reports(later)) == 0  # once a day
+
+
+def test_follow_up_emails_are_drafted_shown_in_full_and_sent_once(client, script, monkeypatch):
+    from app.services import email
+
+    _, ids = _seed_calls(client)
+    replies, _ = script
+    replies += [_call("follow_up_candidates"), lambda msgs: {"content": "ok"}]
+    out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "Email follow-ups"}]}).json()
+    found = {c["contact_id"]: c for c in _last_tool(out["messages"])["contacts"]}
+    assert ids["hot"] in found and ids["booked"] in found
+    assert ids["dnc"] not in found and ids["noemail"] not in found and ids["cold"] not in found
+
+    sent = []
+    monkeypatch.setattr(email, "email_enabled", lambda: True)
+
+    async def fake_send(to, subject, html_body, **kw):
+        sent.append((to, subject, kw))
+        return True
+    monkeypatch.setattr(email, "send_email", fake_send)
+    emails = [{"contact_id": ids["hot"], "subject": "Friday tour", "body": "Hi,\n\nGreat talking today. Friday at 2?\n\nPat"},
+              {"contact_id": ids["dnc"], "subject": "Hi", "body": "Hello"}]
+    replies += [_call("send_follow_up_emails", emails=emails)]
+    out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "Send them"}]}).json()
+    pending = out["pending"]
+    assert pending["tool"] == "send_follow_up_emails" and "Great talking today. Friday at 2?" in pending["summary"]
+    assert not sent  # nothing goes out before approval
+    replies += [{"content": "Sent 1."}]
+    out = client.post("/api/sparky/decide", json={"messages": out["messages"], "approve": True}).json()
+    res = _last_tool(out["messages"][:-1])
+    assert [x["email"] for x in res["sent"]] == [found[ids["hot"]]["email"]]
+    assert res["skipped"][0]["why"] == "marked do-not-call"
+    to, subject, kw = sent[0]
+    assert subject == "Friday tour" and kw["reply_to"] == res["replies_go_to"] and "via" not in kw["sender"]
+    assert "Great talking today" in kw["text_body"]
+
+    # The same contact isn't emailed again right away.
+    replies += [_call("send_follow_up_emails", emails=emails[:1])]
+    out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "Again"}]}).json()
+    replies += [{"content": "Skipped."}]
+    out = client.post("/api/sparky/decide", json={"messages": out["messages"], "approve": True}).json()
+    res = _last_tool(out["messages"][:-1])
+    assert res["sent"] == [] and "already emailed" in res["skipped"][0]["why"] and len(sent) == 1
+
+
+def test_follow_up_emails_refuse_when_email_is_off(client, script, monkeypatch):
+    from app.services import email
+
+    _, ids = _seed_calls(client)
+    monkeypatch.setattr(email, "email_enabled", lambda: False)
+    replies, _ = script
+    replies += [_call("send_follow_up_emails", emails=[{"contact_id": ids["hot"], "subject": "x", "body": "y"}])]
+    out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "Send"}]}).json()
+    replies += [{"content": "Not set up."}]
+    out = client.post("/api/sparky/decide", json={"messages": out["messages"], "approve": True}).json()
+    assert "isn't set up" in _last_tool(out["messages"][:-1])["error"]

@@ -10,6 +10,7 @@ import { type ComponentType, type ReactNode, useEffect, useRef, useState } from 
 import useSWR from "swr";
 import { AiOrb } from "@/components/ui/ai-orb";
 import { api, fetcher } from "@/lib/api";
+import { sessionToken } from "@/lib/clerk";
 import { cn } from "@/lib/utils";
 import { ART, Pixel, SPARKY } from "./pixel";
 import { ContactListItem } from "@/components/contacts/shared";
@@ -48,8 +49,10 @@ const CAN_DO: { icon: ComponentType<{ className?: string }>; label: string; prom
     prompt: "Show my lead agents: what each one looks for, when it runs, and who it found lately." },
   { icon: Home, label: "Property owners",
     prompt: "Find a property owner's phone number so my agent can call them. Ask me for the address." },
-  { icon: Mail, label: "Email follow-ups", soon: true },
-  { icon: Newspaper, label: "Daily report", soon: true },
+  { icon: Mail, label: "Email follow-ups",
+    prompt: "Write follow-up emails to the leads who had good calls this week and show them to me before sending." },
+  { icon: Newspaper, label: "Daily report",
+    prompt: "Give me my daily report: the last 24 hours of calls, meetings booked and hot leads." },
 ];
 
 const QUICK = [
@@ -58,6 +61,17 @@ const QUICK = [
   "Pause all running campaigns",
   "How many credits do I have left?",
 ];
+
+/** An Excel sheet as CSV text: the server opens it (first sheet with data). */
+async function readExcel(f: File): Promise<FileIn> {
+  const token = await sessionToken();
+  const form = new FormData();
+  form.append("file", f);
+  const res = await fetch("/api/sparky/files/xlsx", { method: "POST", body: form, headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : `${f.name} couldn't be read.`);
+  return { name: body.name || f.name, text: body.text || "" };
+}
 
 function persist(c: Chat) {
   if (c.mine === false) return;
@@ -181,7 +195,12 @@ export function Sparky() {
     const out: FileIn[] = [];
     for (const f of Array.from(list)) {
       if (f.size > MAX_FILE) { setError(`${f.name} is over 5 MB. Split it into smaller files.`); continue; }
-      if (!/\.(csv|tsv|txt)$/i.test(f.name)) { setError(`${f.name}: export it as CSV first (File → Download → CSV).`); continue; }
+      if (/\.(xlsx|xlsm)$/i.test(f.name)) {
+        try { out.push(await readExcel(f)); } catch (e) { setError(e instanceof Error ? e.message : `${f.name} couldn't be read.`); }
+        continue;
+      }
+      if (/\.xls$/i.test(f.name)) { setError(`${f.name} is an old Excel file. Save it as .xlsx or CSV, then attach it again.`); continue; }
+      if (!/\.(csv|tsv|txt)$/i.test(f.name)) { setError(`${f.name}: attach a CSV or Excel (.xlsx) file.`); continue; }
       out.push({ name: f.name, text: await f.text() });
     }
     setFiles((prev) => [...prev.filter((p) => !out.some((o) => o.name === p.name)), ...out].slice(0, 5));
@@ -307,7 +326,7 @@ export function Sparky() {
         className="block max-h-48 min-h-[44px] w-full resize-none bg-transparent px-3 py-2 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
       />
       <div className="flex items-center gap-1.5 px-1">
-        <input ref={fileRef} type="file" accept=".csv,.tsv,.txt" multiple hidden onChange={(e) => { pickFiles(e.target.files); e.target.value = ""; }} />
+        <input ref={fileRef} type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm" multiple hidden onChange={(e) => { pickFiles(e.target.files); e.target.value = ""; }} />
         <button type="button" onClick={() => fileRef.current?.click()} className="inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 text-sm text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800" aria-label="Attach a spreadsheet">
           <Paperclip className="h-4 w-4" />
           <span className="hidden sm:inline">Spreadsheet</span>
@@ -496,7 +515,7 @@ export function Sparky() {
                       <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-brand-600" />
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-semibold text-zinc-900">Approve: {chat.pending.title}</p>
-                        <p className="mt-0.5 text-sm text-zinc-600 [overflow-wrap:anywhere]">{chat.pending.summary}</p>
+                        <p className="mt-0.5 max-h-80 overflow-y-auto whitespace-pre-line text-sm text-zinc-600 [overflow-wrap:anywhere]">{chat.pending.summary}</p>
                         {chat.pending.spends && <p className="mt-1 text-xs text-brand-700">This dials real people or costs money.</p>}
                         <div className="mt-3 flex gap-2">
                           <button onClick={() => decide(true)} className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-brand-600">

@@ -11,6 +11,7 @@ on every turn.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -18,8 +19,9 @@ import uuid
 from collections import defaultdict, deque
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from app.config import settings
 from app.connector.tools import TOOLS, Session, ToolError
@@ -39,7 +41,8 @@ router = APIRouter(prefix="/api/sparky", tags=["sparky"], dependencies=[Depends(
 
 # What Sparky may use. Everything else the connector offers (account creation, CRM setup, ...) stays out.
 SPARKY_TOOLS = (
-    "review_calls", "blacksync_pricing", "help_center", "get_started", "list_agents", "get_agent", "list_calls", "get_call", "get_analytics",
+    "review_calls", "blacksync_pricing", "help_center", "daily_report", "schedule_daily_report",
+    "follow_up_candidates", "send_follow_up_emails", "get_started", "list_agents", "get_agent", "list_calls", "get_call", "get_analytics",
     "list_contacts", "get_contact", "add_contacts", "import_contacts_csv", "update_contact", "bulk_update_contacts",
     "list_campaigns", "get_campaign", "create_campaign", "update_campaign", "start_campaign", "pause_campaign",
     "list_campaign_contacts", "call_campaign_contacts", "list_phone_numbers", "search_phone_numbers",
@@ -84,8 +87,14 @@ How to work:
   only what you can't find.
 - Anything that changes the account, dials or spends shows an approval card automatically; just call the tool.
   Never say something was done until its result says so. Report the result of the action that ran, once.
-- Uploaded spreadsheets: import_contacts_csv with file=<the file name> (never paste the CSV), into the campaign
-  the user wants (create it first when needed).
+- Uploaded spreadsheets (CSV or Excel): import_contacts_csv with file=<the file name> (never paste the CSV), into
+  the campaign the user wants (create it first when needed).
+- Daily report: daily_report, then the numbers in a few lines and the hot leads by name. Offer the morning email
+  once (schedule_daily_report) if it's off; it goes only to the user.
+- Follow-up emails: follow_up_candidates, then write every email yourself from its call summary (2-5 short lines,
+  plain text, personal, one next step, signed with the user's first name; no invented facts, prices or links) and
+  send them all in ONE send_follow_up_emails call. Skip contacts already emailed recently unless asked. Say how many
+  were sent and skipped, and why, in one line.
 - "Call each lead N times a day from different numbers": campaign retry_schedule (minutes between tries),
   number_rotation_enabled=true, caller_number_pool = the account's numbers, retry_caller_policy="different".
 - Campaigns are created paused; start_campaign starts dialing.
@@ -131,6 +140,21 @@ HOT = {"meeting_booked", "interested", "callback", "qualified", "information_req
 
 async def review_calls(s: Session, args: dict) -> dict:
     """Everything a call review needs in one read, computed from the account's own calls."""
+    ctx = s.need_account()
+    try:
+        days = max(1, min(90, int(args.get("days") or 7)))
+    except (TypeError, ValueError):
+        days = 7
+    camp = None
+    if args.get("campaign_id"):
+        try:
+            camp = uuid.UUID(str(args["campaign_id"]))
+        except ValueError:
+            raise ToolError("campaign_id isn't a valid id.")
+    return await call_review(s.db, ctx.org.id, days, camp)
+
+
+async def call_review(db, org_id, days: int, campaign_id=None) -> dict:
     from collections import Counter
     from datetime import datetime, timedelta, timezone
 
@@ -141,28 +165,20 @@ async def review_calls(s: Session, args: dict) -> dict:
     from app.models.campaign import Campaign
     from app.models.lead import Lead
 
-    ctx = s.need_account()
-    try:
-        days = max(1, min(90, int(args.get("days") or 7)))
-    except (TypeError, ValueError):
-        days = 7
     since = datetime.now(timezone.utc) - timedelta(days=days)
     q = select(CallLog.outcome, CallLog.status, CallLog.from_phone, CallLog.campaign_id, CallLog.lead_id,
                CallLog.summary, CallLog.started_at, CallLog.duration_seconds, CallLog.id).where(
-        CallLog.org_id == ctx.org.id, CallLog.started_at >= since,
+        CallLog.org_id == org_id, CallLog.started_at >= since,
         or_(CallLog.call_type.is_(None), CallLog.call_type != "inbound"))
-    if args.get("campaign_id"):
-        try:
-            q = q.where(CallLog.campaign_id == uuid.UUID(str(args["campaign_id"])))
-        except ValueError:
-            raise ToolError("campaign_id isn't a valid id.")
-    rows = (await s.db.execute(q.limit(20000))).all()
+    if campaign_id:
+        q = q.where(CallLog.campaign_id == campaign_id)
+    rows = (await db.execute(q.limit(20000))).all()
     total = len(rows)
     outcomes = Counter((r.outcome or r.status or "unknown") for r in rows)
     answered = sum(1 for r in rows if (r.outcome or "") not in NO_PICKUP and r.outcome)
     per_number = Counter(r.from_phone or "unknown" for r in rows)
     camp_ids = {r.campaign_id for r in rows if r.campaign_id}
-    camps = {c.id: c.name for c in (await s.db.execute(select(Campaign).where(Campaign.id.in_(camp_ids)))).scalars()} if camp_ids else {}
+    camps = {c.id: c.name for c in (await db.execute(select(Campaign).where(Campaign.id.in_(camp_ids)))).scalars()} if camp_ids else {}
     by_campaign: dict = {}
     for r in rows:
         name = camps.get(r.campaign_id, "No campaign")
@@ -172,9 +188,9 @@ async def review_calls(s: Session, args: dict) -> dict:
         row["hot"] += int((r.outcome or "") in HOT)
     hot_rows = sorted((r for r in rows if (r.outcome or "") in HOT), key=lambda r: r.started_at, reverse=True)[:15]
     lead_ids = {r.lead_id for r in hot_rows if r.lead_id}
-    leads = {l.id: l for l in (await s.db.execute(select(Lead).where(Lead.id.in_(lead_ids)))).scalars()} if lead_ids else {}
-    numbers = (await s.db.execute(select(PhoneNumber.number).where(
-        PhoneNumber.org_id == ctx.org.id, PhoneNumber.status == "active"))).scalars().all()
+    leads = {l.id: l for l in (await db.execute(select(Lead).where(Lead.id.in_(lead_ids)))).scalars()} if lead_ids else {}
+    numbers = (await db.execute(select(PhoneNumber.number).where(
+        PhoneNumber.org_id == org_id, PhoneNumber.status == "active"))).scalars().all()
     daily = {n: round(c / days, 1) for n, c in per_number.most_common(10)}
     return {
         "days": days, "outbound_calls": total, "answered_by_a_person": answered,
@@ -223,6 +239,149 @@ async def help_center(s: Session, args: dict) -> dict:
             or "No article matched. Say you're not sure rather than guessing."}
 
 
+async def daily_report(s: Session, args: dict) -> dict:
+    """The last 24 hours (or N days) of calls, plus whether the morning email is on."""
+    from app.models.sparky import SparkyReport
+    from app.services.sparky_extras import report_data
+
+    ctx = s.need_account()
+    days = max(1, min(7, _int(args.get("days"), 1)))
+    data = await report_data(s.db, ctx.org.id, days)
+    r = (await s.db.execute(select(SparkyReport).where(SparkyReport.user_id == s.user.id,
+                                                       SparkyReport.org_id == ctx.org.id))).scalar_one_or_none()
+    data["morning_email"] = ({"on": True, "hour": r.hour, "timezone": r.timezone, "to": s.user.email}
+                             if r and r.enabled else {"on": False})
+    return data
+
+
+async def schedule_daily_report(s: Session, args: dict) -> dict:
+    """Turn the morning report email on (or off) for this person."""
+    from app.models.sparky import SparkyReport
+    from app.services.sparky_extras import _tz
+
+    ctx = s.need_account()
+    on = args.get("enabled", True) is not False
+    hour = max(0, min(23, _int(args.get("hour"), 8)))
+    tz = str(args.get("timezone") or getattr(ctx.org, "timezone", None) or "America/New_York")
+    tz = _tz(tz).key
+    r = (await s.db.execute(select(SparkyReport).where(SparkyReport.user_id == s.user.id,
+                                                       SparkyReport.org_id == ctx.org.id))).scalar_one_or_none()
+    if r is None:
+        r = SparkyReport(org_id=ctx.org.id, user_id=s.user.id)
+        s.db.add(r)
+    r.enabled, r.hour, r.timezone = on, hour, tz
+    await s.db.commit()
+    from app.services import email
+    out = {"morning_email": "on" if on else "off", "to": s.user.email}
+    if on:
+        out.update(hour=f"{hour:02d}:00", timezone=tz)
+        if not email.email_enabled():
+            out["note"] = "Email sending isn't set up on the platform yet, so nothing will arrive until it is."
+    return out
+
+
+async def follow_up_candidates(s: Session, args: dict) -> dict:
+    """Contacts worth a follow-up email: good call results lately, with an email address, not do-not-call."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.models.call_log import CallLog
+    from app.models.lead import Lead
+    from app.models.sparky import SparkyEmail
+    from app.services.sparky_extras import REPEAT_DAYS
+
+    ctx = s.need_account()
+    days = max(1, min(30, _int(args.get("days"), 7)))
+    want = {str(x) for x in args.get("outcomes") or []} or HOT
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    calls = (await s.db.execute(select(CallLog).where(
+        CallLog.org_id == ctx.org.id, CallLog.started_at >= since, CallLog.lead_id.is_not(None),
+        CallLog.outcome.in_(list(want))).order_by(CallLog.started_at.desc()).limit(500))).scalars().all()
+    latest: dict = {}
+    for c in calls:
+        latest.setdefault(c.lead_id, c)
+    leads = {l.id: l for l in (await s.db.execute(select(Lead).where(Lead.id.in_(list(latest))))).scalars()} if latest else {}
+    recent = set((await s.db.execute(select(SparkyEmail.lead_id).where(
+        SparkyEmail.org_id == ctx.org.id,
+        SparkyEmail.created_at >= datetime.now(timezone.utc) - timedelta(days=REPEAT_DAYS)))).scalars())
+    out, no_email = [], 0
+    for lead_id, c in latest.items():
+        lead = leads.get(lead_id)
+        if lead is None or lead.do_not_call:
+            continue
+        if not (lead.email or "").strip():
+            no_email += 1
+            continue
+        out.append({"contact_id": str(lead.id), "name": lead.name, "email": lead.email, "company": lead.company or "",
+                    "outcome": c.outcome, "when": c.started_at.isoformat() if c.started_at else None,
+                    "summary": (c.summary or "")[:400], "agreed_meeting_time": getattr(c, "agreed_meeting_time", None),
+                    "already_emailed_recently": lead.id in recent})
+        if len(out) >= 25:
+            break
+    return {"days": days, "contacts": out, "skipped_without_email": no_email,
+            "how_to_send": "Write each email from the call summary (short, personal, one clear next step), then "
+                           "call send_follow_up_emails with all of them at once. The user sees every email before it goes."}
+
+
+async def send_follow_up_emails(s: Session, args: dict) -> dict:
+    """Send approved follow-up emails to contacts, from the user (replies go to the user's own inbox)."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import func
+
+    from app.models.lead import Lead
+    from app.models.sparky import SparkyEmail
+    from app.services import email
+    from app.services.sparky_extras import (FOLLOW_UP_BATCH, FOLLOW_UP_DAILY_CAP, REPEAT_DAYS, follow_up_html,
+                                            sender_for)
+
+    ctx = s.need_account()
+    items = [x for x in (args.get("emails") or []) if isinstance(x, dict)][:FOLLOW_UP_BATCH]
+    if not items:
+        raise ToolError("No emails to send.")
+    if not email.email_enabled():
+        raise ToolError("Email sending isn't set up on BlackSync yet, so nothing was sent.")
+    now = datetime.now(timezone.utc)
+    used = int((await s.db.execute(select(func.count()).select_from(SparkyEmail).where(
+        SparkyEmail.org_id == ctx.org.id, SparkyEmail.created_at >= now - timedelta(days=1)))).scalar_one())
+    sent, skipped = [], []
+    for x in items:
+        try:
+            lead = await s.db.get(Lead, uuid.UUID(str(x.get("contact_id"))))
+        except (ValueError, TypeError):
+            lead = None
+        subject, body = " ".join(str(x.get("subject") or "").split())[:200], str(x.get("body") or "").strip()[:5000]
+        if lead is None or lead.org_id != ctx.org.id:
+            skipped.append({"contact_id": x.get("contact_id"), "why": "not a contact in this account"})
+            continue
+        if not (lead.email or "").strip() or lead.do_not_call:
+            skipped.append({"name": lead.name, "why": "no email address" if not lead.email else "marked do-not-call"})
+            continue
+        if not subject or not body:
+            skipped.append({"name": lead.name, "why": "missing subject or text"})
+            continue
+        dup = (await s.db.execute(select(SparkyEmail.id).where(
+            SparkyEmail.lead_id == lead.id, SparkyEmail.created_at >= now - timedelta(days=REPEAT_DAYS)).limit(1))).first()
+        if dup:
+            skipped.append({"name": lead.name, "why": f"already emailed in the last {REPEAT_DAYS} days"})
+            continue
+        if used >= FOLLOW_UP_DAILY_CAP:
+            skipped.append({"name": lead.name, "why": f"daily limit of {FOLLOW_UP_DAILY_CAP} follow-up emails reached"})
+            continue
+        ok = await email.send_email(lead.email.strip(), subject, follow_up_html(body, s.user, ctx.org),
+                                    sender=sender_for(s.user, ctx.org), kind="sparky_follow_up",
+                                    reply_to=s.user.email, text_body=body,
+                                    idempotency_key=f"sparky-fu:{lead.id}:{now.date().isoformat()}")
+        if not ok:
+            skipped.append({"name": lead.name, "why": "the email service didn't accept it"})
+            continue
+        s.db.add(SparkyEmail(org_id=ctx.org.id, user_id=s.user.id, lead_id=lead.id, to_email=lead.email.strip()[:320],
+                             subject=subject, body=body))
+        await s.db.commit()
+        used += 1
+        sent.append({"name": lead.name, "email": lead.email})
+    return {"sent": sent, "skipped": skipped, "replies_go_to": s.user.email}
+
+
 EXTRA_TOOLS = {
     "review_calls": {
         "description": "One-shot review of outbound calls over the last N days: pickup rate, outcomes, results per "
@@ -245,6 +404,47 @@ EXTRA_TOOLS = {
         "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"],
                        "additionalProperties": False},
         "handler": help_center, "title": "Help center",
+    },
+    "daily_report": {
+        "description": "Today's report: the last 24 hours of calls (or the last N days): calls, pickup rate, meetings "
+                       "booked, inbound calls, results per campaign and the hot leads, plus whether the morning email "
+                       "is on. Use it for 'daily report', 'how did today go', 'what happened yesterday'.",
+        "parameters": {"type": "object", "properties": {
+            "days": {"type": "integer", "minimum": 1, "maximum": 7, "description": "Default 1 (last 24 hours)."}},
+            "additionalProperties": False},
+        "handler": daily_report, "title": "Daily report",
+    },
+    "schedule_daily_report": {
+        "description": "Email the daily report to the user every morning (or stop it). Goes only to the user's own "
+                       "email. hour is the local hour (0-23, default 8); timezone is an IANA zone (default the "
+                       "account's).",
+        "parameters": {"type": "object", "properties": {
+            "enabled": {"type": "boolean"}, "hour": {"type": "integer", "minimum": 0, "maximum": 23},
+            "timezone": {"type": "string"}}, "additionalProperties": False},
+        "handler": schedule_daily_report, "title": "Email me the daily report", "approval": True,
+    },
+    "follow_up_candidates": {
+        "description": "Contacts worth a follow-up email after recent calls (meeting booked, interested, callback "
+                       "and other good results) who have an email address and aren't do-not-call, with each call's "
+                       "summary. Use before writing follow-up emails.",
+        "parameters": {"type": "object", "properties": {
+            "days": {"type": "integer", "minimum": 1, "maximum": 30, "description": "Default 7."},
+            "outcomes": {"type": "array", "items": {"type": "string"},
+                         "description": "Only these call outcomes (default: the good ones)."}},
+            "additionalProperties": False},
+        "handler": follow_up_candidates, "title": "Find follow-ups",
+    },
+    "send_follow_up_emails": {
+        "description": "Send follow-up emails to contacts, up to 20 at once, from the user (replies go to the user's "
+                       "inbox). Write each one yourself from the call summary: short, personal, plain text, one next "
+                       "step, signed with the user's first name. No made-up facts, prices or links. The user sees "
+                       "every email in full and approves before anything is sent.",
+        "parameters": {"type": "object", "properties": {"emails": {"type": "array", "maxItems": 20, "items": {
+            "type": "object", "properties": {"contact_id": {"type": "string"}, "subject": {"type": "string"},
+                                             "body": {"type": "string"}},
+            "required": ["contact_id", "subject", "body"], "additionalProperties": False}}},
+            "required": ["emails"], "additionalProperties": False},
+        "handler": send_follow_up_emails, "title": "Send follow-up emails", "approval": True,
     },
 }
 
@@ -324,8 +524,10 @@ def allowed(name: str) -> bool:
 
 def needs_approval(name: str) -> bool:
     """Only tools Sparky may use ever get an approval card; anything else is refused without one."""
-    if not allowed(name) or name in EXTRA_TOOLS:
+    if not allowed(name):
         return False
+    if name in EXTRA_TOOLS:
+        return bool(EXTRA_TOOLS[name].get("approval"))
     return not TOOLS[name].read_only
 
 
@@ -338,8 +540,19 @@ def _int(v, default: int = 0) -> int:
 
 def describe(name: str, args: dict) -> str:
     """One plain line for the approval card."""
-    t = TOOLS.get(name)
-    title = t.title if t else name
+    title = title_of(name)
+    if name == "schedule_daily_report":
+        if args.get("enabled") is False:
+            return "Stop the daily report email"
+        return (f"Email me the daily report every day at {max(0, min(23, _int(args.get('hour'), 8))):02d}:00"
+                + (f" ({args['timezone']})" if args.get("timezone") else " (account time zone)"))
+    if name == "send_follow_up_emails":
+        items = [x for x in (args.get("emails") or []) if isinstance(x, dict)][:20]
+        parts = [f"Send {len(items)} follow-up email{'s' if len(items) != 1 else ''} from you. Replies go to your email."]
+        for x in items:
+            body = str(x.get("body") or "").strip()
+            parts.append(f"Subject: {str(x.get('subject') or '').strip()}\n{body[:1200]}")
+        return "\n\n".join(parts)
     bits = []
     for key in ("name", "number", "file", "campaign_id", "agent_id", "action", "status", "tag"):
         if args.get(key) not in (None, ""):
@@ -454,6 +667,17 @@ async def _complete(messages: list[dict], tools: bool = True) -> dict:
     raise HTTPException(503, "Sparky can't think right now. Please try again in a minute.") from last
 
 
+async def _rollback(db, ctx) -> None:
+    """Undo a failed tool's writes and reload the account and person, so the rest of the turn can still use them."""
+    await db.rollback()
+    for obj in (getattr(ctx, "org", None), getattr(ctx, "user", None)):
+        if obj is not None:
+            try:
+                await db.refresh(obj)
+            except Exception:
+                pass
+
+
 async def run_tool(db, ctx, name: str, args: dict, files: list[FileIn]) -> dict:
     t = TOOLS.get(name)
     handler = EXTRA_TOOLS[name]["handler"] if name in EXTRA_TOOLS else (t.handler if t else None)
@@ -478,13 +702,13 @@ async def run_tool(db, ctx, name: str, args: dict, files: list[FileIn]) -> dict:
         log.info("sparky_tool", tool=name, org_id=str(ctx.org.id))
         return data
     except ToolError as exc:
-        await db.rollback()
+        await _rollback(db, ctx)
         return {"error": str(exc)}
     except HTTPException as exc:
-        await db.rollback()
+        await _rollback(db, ctx)
         return {"error": exc.detail if isinstance(exc.detail, str) else json.dumps(exc.detail, default=str)}
     except Exception as exc:
-        await db.rollback()
+        await _rollback(db, ctx)
         log.error("sparky_tool_failed", tool=name, error=str(exc)[:300])
         return {"error": "Something went wrong on BlackSync's side running that."}
 
@@ -557,7 +781,7 @@ async def _loop(db, ctx, history: list[dict], files: list[FileIn]) -> dict:
             args = _args(call)
             if needs_approval(name) and pending is None:
                 pending = {"id": call.get("id"), "tool": name, "args": args, "summary": describe(name, args),
-                           "title": TOOLS[name].title if name in TOOLS else name,
+                           "title": title_of(name),
                            "spends": bool(TOOLS.get(name) and TOOLS[name].destructive)}
                 continue
             if not allowed(name):
@@ -597,6 +821,26 @@ async def config(ctx: CtxDep):
     # scope: chats are kept per account and per person, so an admin viewing a client never sees other accounts' chats.
     return {"model": "BlackSync Flash", "name": "Sparky", "user": (ctx.user.full_name or "").split(" ")[0] or None,
             "org": ctx.org.name, "scope": f"{ctx.org.id}:{ctx.user.id}", "viewing_as_admin": ctx.role == "superadmin"}
+
+
+@router.post("/files/xlsx")
+async def read_excel(ctx: CtxDep, file: UploadFile = File(...)):
+    """An Excel upload as CSV text, so Sparky can import it like any spreadsheet."""
+    from app.services.sparky_extras import xlsx_to_csv
+
+    name = file.filename or "sheet.xlsx"
+    if not name.lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(400, f"{name}: save it as .xlsx or CSV first.")
+    data = await file.read(MAX_FILE_CHARS + 1)
+    if len(data) > MAX_FILE_CHARS:
+        raise HTTPException(400, f"{name} is over 5 MB. Split it into smaller files.")
+    try:
+        text = await asyncio.to_thread(xlsx_to_csv, data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if len(text) > MAX_FILE_CHARS:
+        raise HTTPException(400, f"{name} is too big once opened. Split it into smaller files.")
+    return {"name": name, "text": text}
 
 
 @router.post("/chat")

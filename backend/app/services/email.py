@@ -19,7 +19,8 @@ def email_enabled() -> bool:
     return bool(settings.resend_api_key)
 
 
-async def send_email(to: str, subject: str, html_body: str, sender: str | None = None, kind: str = "other", idempotency_key: str | None = None) -> bool:
+async def send_email(to: str, subject: str, html_body: str, sender: str | None = None, kind: str = "other", idempotency_key: str | None = None,
+                     reply_to: str | None = None, text_body: str | None = None) -> bool:
     if not email_enabled():
         return False
     try:
@@ -28,7 +29,8 @@ async def send_email(to: str, subject: str, html_body: str, sender: str | None =
                 "https://api.resend.com/emails",
                 headers={"Authorization": f"Bearer {settings.resend_api_key}",
                          **({"Idempotency-Key": idempotency_key} if idempotency_key else {})},
-                json={"from": sender or settings.email_from, "to": [to], "subject": subject, "html": html_body},
+                json={"from": sender or settings.email_from, "to": [to], "subject": subject, "html": html_body,
+                      **({"reply_to": [reply_to]} if reply_to else {}), **({"text": text_body} if text_body else {})},
             )
         if resp.status_code >= 400:
             log.warning("email_send_failed", status=resp.status_code, body=resp.text[:200])
