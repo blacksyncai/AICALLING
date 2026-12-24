@@ -52,6 +52,7 @@ MAX_STEPS = 8            # model turns per request
 MAX_RESULT_CHARS = 8000  # one tool result, as the model sees it
 MAX_HISTORY = 60
 MAX_FILE_CHARS = 5_000_000
+MAX_SECONDS = 90         # one request: after this Sparky answers with what it has
 
 SYSTEM = """You are Sparky, BlackSync's sales assistant inside the user's BlackSync account. BlackSync runs AI phone agents
 that call leads and book meetings. You act through tools. Goal: more conversations, more booked meetings.
@@ -317,11 +318,22 @@ def title_of(name: str) -> str:
     return TOOLS[name].title if name in TOOLS else name
 
 
+def allowed(name: str) -> bool:
+    return name in SPARKY_TOOLS and (name in EXTRA_TOOLS or name in TOOLS)
+
+
 def needs_approval(name: str) -> bool:
-    if name in EXTRA_TOOLS:
+    """Only tools Sparky may use ever get an approval card; anything else is refused without one."""
+    if not allowed(name) or name in EXTRA_TOOLS:
         return False
-    t = TOOLS.get(name)
-    return t is None or not t.read_only
+    return not TOOLS[name].read_only
+
+
+def _int(v, default: int = 0) -> int:
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return default
 
 
 def describe(name: str, args: dict) -> str:
@@ -343,7 +355,7 @@ def describe(name: str, args: dict) -> str:
     if args.get("confirm_charge"):
         bits.append("monthly charge confirmed")
     if name == "deep_search_prospects":
-        n, each = int(args.get("limit") or 0), int(args.get("max_each_cents") or 0)
+        n, each = _int(args.get("limit")), _int(args.get("max_each_cents"))
         return (f"{title} — {n} people · up to {each}¢ each, only charged when a number is found · "
                 f"at most ${n * each / 100:.2f}")
     if name in ("create_lead_agent", "run_lead_agent", "update_lead_agent"):
@@ -365,22 +377,58 @@ def describe(name: str, args: dict) -> str:
     return title + (" — " + " · ".join(str(b) for b in bits) if bits else "")
 
 
+def _clean_call(c) -> dict | None:
+    if not isinstance(c, dict):
+        return None
+    fn = c.get("function") if isinstance(c.get("function"), dict) else {}
+    name = str(fn.get("name") or "")[:64]
+    if not name:
+        return None
+    args = fn.get("arguments")
+    if not isinstance(args, str):
+        args = json.dumps(args if isinstance(args, dict) else {})
+    return {"id": str(c.get("id") or uuid.uuid4().hex[:9])[:64], "type": "function",
+            "function": {"name": name, "arguments": args}}
+
+
 def _clean_history(messages: list[dict]) -> list[dict]:
     out = []
     for m in messages[-MAX_HISTORY:]:
+        if not isinstance(m, dict):
+            continue
         role = m.get("role")
         if role not in ("user", "assistant", "tool"):
             continue
         keep = {"role": role, "content": m.get("content") if isinstance(m.get("content"), str) else ""}
         if role == "assistant" and isinstance(m.get("tool_calls"), list):
-            keep["tool_calls"] = m["tool_calls"]
+            calls = [c for c in (_clean_call(x) for x in m["tool_calls"]) if c]
+            if calls:
+                keep["tool_calls"] = calls
         if role == "tool":
             keep["tool_call_id"] = str(m.get("tool_call_id") or "")
             keep["name"] = str(m.get("name") or "")
         out.append(keep)
-    # Never start mid tool exchange (the providers reject an orphan tool message).
-    while out and out[0]["role"] == "tool":
+    # Start at a message from the user: a long chat cut to its last messages never opens mid tool exchange.
+    while out and out[0]["role"] != "user":
         out.pop(0)
+    return out
+
+
+def _sendable(messages: list[dict]) -> list[dict]:
+    """What the model provider accepts: every tool call answered right after it, no stray tool results."""
+    out, open_ids = [], []
+    for m in messages:
+        if m["role"] == "tool":
+            if m.get("tool_call_id") in open_ids:
+                open_ids.remove(m["tool_call_id"])
+                out.append({k: v for k, v in m.items() if k != "name"})
+            continue
+        for cid in open_ids:  # a call that never got a result (an old chat): say it didn't run
+            out.append({"role": "tool", "tool_call_id": cid, "content": json.dumps({"error": "Not run."})})
+        open_ids = [c["id"] for c in m.get("tool_calls") or []] if m["role"] == "assistant" else []
+        out.append(m)
+    for cid in open_ids:
+        out.append({"role": "tool", "tool_call_id": cid, "content": json.dumps({"error": "Not run."})})
     return out
 
 
@@ -389,7 +437,7 @@ async def _complete(messages: list[dict], tools: bool = True) -> dict:
 
     last = None
     for model in models():
-        sendable = [{k: v for k, v in m.items() if not (m["role"] == "tool" and k == "name")} for m in messages]
+        sendable = _sendable(messages)
         # tool_choice "none" when wrapping up: the tools stay declared (the history has tool calls) but can't be used.
         payload = {"model": model, "messages": sendable, "temperature": 0.3, "max_tokens": 1200,
                    "tools": tool_specs(), "tool_choice": "auto" if tools else "none"}
@@ -449,8 +497,11 @@ def _result_msg(call_id: str, name: str, data: dict) -> dict:
 
 
 def _args(call: dict) -> dict:
+    raw = (call.get("function") or {}).get("arguments")
+    if isinstance(raw, dict):
+        return raw
     try:
-        args = json.loads((call.get("function") or {}).get("arguments") or "{}")
+        args = json.loads(raw or "{}")
     except (TypeError, ValueError):
         return {}
     return args if isinstance(args, dict) else {}
@@ -474,7 +525,10 @@ async def _loop(db, ctx, history: list[dict], files: list[FileIn]) -> dict:
                                                          first_name=first)}
     steps: list[dict] = []  # what the UI shows: tool activity
     nudged, hint_at = False, None
+    started = time.monotonic()
     for _ in range(MAX_STEPS):
+        if time.monotonic() - started > MAX_SECONDS:
+            break  # a slow run: answer with what's been found rather than keep the user waiting
         msg = await _complete([system, *history])
         calls = [{"id": uuid.uuid4().hex[:9], "type": "function",  # 9 letters/digits: every provider accepts it
                   "function": {"name": str((c.get("function") or {}).get("name") or ""),
@@ -506,7 +560,9 @@ async def _loop(db, ctx, history: list[dict], files: list[FileIn]) -> dict:
                            "title": TOOLS[name].title if name in TOOLS else name,
                            "spends": bool(TOOLS.get(name) and TOOLS[name].destructive)}
                 continue
-            if needs_approval(name):
+            if not allowed(name):
+                data = {"error": f"{name or 'That tool'} isn't something Sparky can do. Use another tool or say so."}
+            elif needs_approval(name):
                 data = {"error": "Not run: one change at a time. Ask again after the user approves the first."}
             else:
                 data = await run_tool(db, ctx, name, args, files)

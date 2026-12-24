@@ -143,6 +143,8 @@ export function Sparky() {
   const [files, setFiles] = useState<FileIn[]>([]);
   const [busy, setBusy] = useState<false | "thinking" | "running">(false);
   const [error, setError] = useState<string | null>(null);
+  // What to run again after an error: resend the last message, or repeat the approval.
+  const [retry, setRetry] = useState<null | (() => void)>(null);
   const [panel, setPanel] = useState(false);
   const [query, setQuery] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
@@ -155,9 +157,12 @@ export function Sparky() {
     let live = true;
     setChats([]);
     setChatId(null);
-    api<Chat[]>("/api/sparky/chats").then((list) => { if (live) setChats(Array.isArray(list) ? list.map(tidyChat) : []); }).catch(() => {});
+    api<{ chats?: Chat[] }>("/api/sparky/chats")
+      .then((out) => { if (live) setChats(Array.isArray(out?.chats) ? out.chats.map(tidyChat) : []); })
+      .catch(() => { if (live) setError("Couldn't load your saved chats. New chats still work."); });
     return () => { live = false; };
   }, [scope]);
+  useEffect(() => { if (!input && boxRef.current) boxRef.current.style.height = ""; }, [input]);
   const chat = chats.find((c) => c.id === chatId) ?? null;
   const visible = (chat?.messages ?? []).filter((m, i) => m.role !== "tool" && ((m.content || "").trim() || chat?.activity[i + 1]));
 
@@ -205,12 +210,19 @@ export function Sparky() {
     upsert(draft);
     setChatId(draft.id);
     setInput("");
+    await ask(draft, allFiles(draft));
+  }
+
+  async function ask(draft: Chat, sendFiles: FileIn[]) {
+    setError(null);
+    setRetry(null);
     setBusy("thinking");
     try {
-      const out = await api<Reply>("/api/sparky/chat", { method: "POST", body: JSON.stringify({ messages: draft.messages, files: allFiles(draft) }) });
+      const out = await api<Reply>("/api/sparky/chat", { method: "POST", body: JSON.stringify({ messages: draft.messages, files: sendFiles }) });
       finish(draft, out);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Sparky couldn't answer. Try again.");
+      setRetry(() => () => { void ask(draft, sendFiles); });
     } finally {
       setBusy(false);
     }
@@ -226,13 +238,17 @@ export function Sparky() {
 
   async function decide(approve: boolean) {
     if (!chat || busy) return;
+    const current = chat;
     setError(null);
+    setRetry(null);
     setBusy(approve ? "running" : "thinking");
     try {
-      const out = await api<Reply>("/api/sparky/decide", { method: "POST", body: JSON.stringify({ messages: chat.messages, files: chatFiles[chat.id] ?? [], approve }) });
-      finish(chat, out);
+      const out = await api<Reply>("/api/sparky/decide", { method: "POST", body: JSON.stringify({ messages: current.messages, files: chatFiles[current.id] ?? [], approve }) });
+      finish(current, out);
     } catch (e) {
       setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
+      // Approving again is safe: an action that already ran isn't run twice.
+      setRetry(() => () => { void decide(approve); });
     } finally {
       setBusy(false);
     }
@@ -250,6 +266,7 @@ export function Sparky() {
     setInput("");
     setFiles([]);
     setError(null);
+    setRetry(null);
     setPanel(false);
   }
 
@@ -282,7 +299,9 @@ export function Sparky() {
         ref={boxRef}
         value={input}
         onChange={(e) => setInput(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input); } }}
+        onInput={(e) => { const el = e.currentTarget; el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 192)}px`; }}
+        enterKeyHint="send"
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(input); } }}
         rows={chat ? 1 : 2}
         placeholder={chat ? "Reply to Sparky…" : "What should your agents do today?"}
         className="block max-h-48 min-h-[44px] w-full resize-none bg-transparent px-3 py-2 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
@@ -309,7 +328,7 @@ export function Sparky() {
   );
 
   return (
-    <div className="-mx-4 -my-6 flex min-h-[calc(100vh-1rem)] sm:-mx-8 sm:-my-8">
+    <div className="-mx-4 -my-6 flex min-h-[calc(100dvh-1rem)] sm:-mx-8 sm:-my-8">
       {/* Chats: pinned to the screen like a chat app's sidebar */}
       <aside className={cn(
         "fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-zinc-200 bg-[#f4f1ee] transition-transform lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:translate-x-0",
@@ -351,7 +370,7 @@ export function Sparky() {
                     {c.title}
                     {c.mine === false && c.author && <span className="block truncate text-[11px] text-zinc-400">{c.author}</span>}
                   </button>
-                  {c.mine !== false && <button onClick={() => remove(c.id)} className="mr-1 hidden rounded p-1 text-zinc-400 hover:text-red-600 group-hover:block" aria-label="Delete chat">
+                  {c.mine !== false && <button onClick={() => remove(c.id)} className="mr-1 rounded p-1 text-zinc-400 hover:text-red-600 lg:hidden lg:group-hover:block lg:group-focus-within:block" aria-label="Delete chat">
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>}
                 </div>
@@ -376,10 +395,9 @@ export function Sparky() {
               <Wrench className="h-3.5 w-3.5" />
             </span>
             <div className="min-w-0 text-sm">
-              <p className="font-semibold text-amber-900">Sparky is in early access: about 30% built</p>
+              <p className="font-semibold text-amber-900">Sparky is in early access</p>
               <p className="mt-0.5 text-amber-800">
-                A lot of features don&apos;t work yet, and it can get things wrong. Check anything important before you rely
-                on it. We&apos;re adding more every week.
+                It can get things wrong. Check anything important before you rely on it.
               </p>
             </div>
           </div>
@@ -500,7 +518,16 @@ export function Sparky() {
                   {busy === "running" ? "Working on it…" : "Sparky is thinking…"}
                 </div>
               )}
-              {error && <p className="mb-5 rounded-xl bg-red-50 px-4 py-2.5 text-sm text-red-700">{error}</p>}
+              {error && (
+                <div className="mb-5 flex flex-wrap items-center gap-3 rounded-xl bg-red-50 px-4 py-2.5 text-sm text-red-700">
+                  <span className="min-w-0 flex-1">{error}</span>
+                  {retry && !busy && (
+                    <button onClick={() => retry()} className="rounded-lg border border-red-200 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100">
+                      Try again
+                    </button>
+                  )}
+                </div>
+              )}
               <div ref={endRef} />
             </div>
             <div className="sticky bottom-0 bg-gradient-to-t from-[#f8f6f3] via-[#f8f6f3] to-transparent px-4 pt-6 pb-5 sm:px-8">

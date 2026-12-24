@@ -198,3 +198,47 @@ def test_sparky_is_admin_only_for_now(client, make_client):
     assert owner.get("/api/sparky/config").status_code == 403
     assert owner.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "hi"}]}).status_code == 403
     assert client.get("/api/sparky/config").status_code == 200
+
+
+def test_sparky_refuses_tools_it_may_not_use_without_an_approval_card(client, script):
+    replies, seen = script
+    replies += [_call("create_account", name="Evil Co"), {"content": "I can't create accounts."}]
+    out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "make me an account"}]}).json()
+    assert out["pending"] is None
+    assert "isn't something Sparky can do" in _last_tool(seen[1])["error"]
+    assert out["messages"][-1]["content"] == "I can't create accounts."
+
+
+def test_sparky_history_is_made_safe_for_the_model():
+    hist = sparky._clean_history([
+        {"role": "tool", "tool_call_id": "old", "content": "{}"},          # cut-off start
+        {"role": "assistant", "content": "hi"},
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "a1", "function": {"name": "list_agents",
+                                                                                   "arguments": {"x": 1}}}, "junk"]},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "a2", "function": {"name": "list_calls"}}]},
+        {"role": "tool", "tool_call_id": "a2", "name": "list_calls", "content": "{}"},
+        {"role": "tool", "tool_call_id": "zz", "content": "{}"},           # result for no call
+        "not a message",
+    ])
+    assert hist[0] == {"role": "user", "content": "go"}
+    assert hist[1]["tool_calls"] == [{"id": "a1", "type": "function",
+                                      "function": {"name": "list_agents", "arguments": '{"x": 1}'}}]
+    sent = sparky._sendable(hist)
+    roles = [(m["role"], m.get("tool_call_id")) for m in sent]
+    assert roles == [("user", None), ("assistant", None), ("tool", "a1"), ("assistant", None), ("tool", "a2")]
+    assert all("name" not in m for m in sent if m["role"] == "tool")
+
+
+def test_sparky_approval_card_survives_odd_numbers():
+    assert "at most $0.00" in sparky.describe("deep_search_prospects", {"limit": "lots", "max_each_cents": None})
+    assert sparky._args({"function": {"arguments": {"a": 1}}}) == {"a": 1}
+    assert sparky._args({"function": {"arguments": "not json"}}) == {}
+
+
+def test_sparky_stops_looking_and_answers_when_slow(client, script, monkeypatch):
+    replies, seen = script
+    monkeypatch.setattr(sparky, "MAX_SECONDS", -1)
+    replies += [{"content": "Here's what I have."}]
+    out = client.post("/api/sparky/chat", json={"messages": [{"role": "user", "content": "review"}]}).json()
+    assert out["messages"][-1]["content"] == "Here's what I have." and len(seen) == 1
