@@ -116,7 +116,16 @@ export function VoiceModelSettings({ draft, set, voices, view = "voice", onTestV
       <VoicePicker voices={[...(myVoices?.voices ?? []), ...(voices?.voices ?? [])]} featured={voices?.featured ?? []} categories={voices?.categories}
         message={voices?.message} loading={!voices} source={voices?.source} value={draft.voice_id}
         speed={draft.voice_speed} language={draft.language} agentLanguage={draft.language}
-        onChange={(id) => { set("voice_id", id); if (id === "elevenlabs:Ywuz3KyW2N5pqKNpwcCL") set("language", "ar"); }} inline defaultOpen keepOpen suspendDismiss={settingsOpen}
+        onChange={(id) => {
+          set("voice_id", id);
+          if (id === "elevenlabs:Ywuz3KyW2N5pqKNpwcCL") set("language", "ar");
+          // Some voices start louder (Zane); switching away from one drops its starting volume again.
+          const next = voices?.voices.find((v) => v.id === id)?.default_volume;
+          const prev = voices?.voices.find((v) => v.id === draft.voice_id)?.default_volume;
+          const tuning = draft.voice_tuning ?? {};
+          if (next) set("voice_tuning", { ...tuning, volume: next });
+          else if (prev && tuning.volume === prev) set("voice_tuning", { ...tuning, volume: 1 });
+        }} inline defaultOpen keepOpen suspendDismiss={settingsOpen}
         headerAccessory={
           <div className="flex shrink-0 items-stretch gap-2">
             <div className="relative flex w-14 items-center justify-center rounded-xl border border-zinc-200 bg-white px-2 focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-100 sm:w-36"
@@ -148,6 +157,7 @@ export function VoiceModelSettings({ draft, set, voices, view = "voice", onTestV
               onChange={(e) => set("voice_speed", Number(e.target.value))} className="w-full accent-brand-600" />
           </Field>
           <VoiceTuningSettings value={draft.voice_tuning ?? {}} onChange={(v) => set("voice_tuning", v)}
+            defaultVolume={voices?.voices.find((v) => v.id === draft.voice_id)?.default_volume}
             supported={voices?.voices.find((v) => v.id === draft.voice_id)?.voice_expressions_supported ??
               (!draft.voice_id.includes(":") || /^lkcartesia:[A-Za-z0-9_-]{4,64}$/.test(draft.voice_id))} onTestVoice={onTestVoice ? () => { setSettingsOpen(false); onTestVoice(); } : undefined} emotions={voices?.expression_emotions ?? EXPRESSION_EMOTIONS} />
           <Toggle checked={draft.background_audio} onChange={(v) => set("background_audio", v)}
@@ -189,8 +199,8 @@ function KeytermBox({ value, onChange }: { value: string[]; onChange: (v: string
   );
 }
 
-function VoiceTuningSettings({ value, onChange, supported, emotions, onTestVoice }: { value: VoiceTuning; onChange: (v: VoiceTuning) => void; supported: boolean; emotions: string[]; onTestVoice?: () => void }) {
-  const t = { ...TUNING_DEFAULTS, ...value };
+function VoiceTuningSettings({ value, onChange, supported, emotions, onTestVoice, defaultVolume }: { value: VoiceTuning; onChange: (v: VoiceTuning) => void; supported: boolean; emotions: string[]; onTestVoice?: () => void; defaultVolume?: number }) {
+  const t = { ...TUNING_DEFAULTS, ...(defaultVolume ? { volume: defaultVolume } : {}), ...value };
   const pron = value.pronunciations ?? [];
   const patch = (p: Partial<VoiceTuning>) => onChange({ ...value, ...p });
   const setPron = (list: { word: string; say: string }[]) => patch({ pronunciations: list });

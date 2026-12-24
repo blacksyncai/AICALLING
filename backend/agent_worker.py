@@ -1694,9 +1694,14 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     trace.mark("tts_expression_config", enabled=expressions_enabled,
                mode=(cfg.get("voice_tuning") or {}).get("expression_mode") or "script")
     language = cfg.get("language") or "en"
-    tuning = voice_tuning(cfg.get("voice_tuning"))
     model = cfg.get("llm_model") or "gpt-4.1-nano"
     voice_id = cfg.get("voice_id") or DEFAULT_VOICE_ID
+    from app.agent.voices import default_volume
+
+    raw_tuning = dict(cfg.get("voice_tuning") or {})
+    if raw_tuning.get("volume") in (None, "") and default_volume(voice_id):
+        raw_tuning["volume"] = default_volume(voice_id)  # this voice's own starting volume
+    tuning = voice_tuning(raw_tuning)
     api_key, base_url, sends_temperature = llm_endpoint(model)
     if cfg.get("llm_api_key"):
         api_key = cfg["llm_api_key"]  # the account's own key (Mistral), from the private runtime fetch

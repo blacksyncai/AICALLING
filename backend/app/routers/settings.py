@@ -155,6 +155,8 @@ def _normalize(raw: dict, *, owned: bool, premium: bool, can_preview: bool) -> d
                   [deepgram_tts.model_of(raw["id"])] if raw.get("provider") == "deepgram" else list(VOICE_MODELS),
         "status": "available",
     }
+    if raw.get("default_volume"):
+        out["default_volume"] = raw["default_volume"]
     if raw.get("family"):  # one speaker offered in several tones (picker groups these into one row)
         out["family"], out["tone"] = raw["family"], raw.get("tone")
     if owned:

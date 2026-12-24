@@ -27,11 +27,11 @@ FEATURED_VOICES: list[dict] = [
     {"id": "fishaudio:v_SriZAPqzgffq", "name": "Marissa M · Version 2", "family": "Marissa M", "tone": "Version 2",
      "gender": "feminine", "description": "Live voice clone.", "clone": True, "provider": "fishaudio", "language": "en"},
     {"id": "67076421-33a2-4dc5-b8b3-49dfdea3ae69", "name": "Zane · Version 1", "gender": "masculine", "family": "Zane", "tone": "Version 1",
-     "description": "Live voice clone.", "clone": True},
+     "description": "Live voice clone.", "clone": True, "default_volume": 1.4},
     {"id": "124e4ac6-34ae-44da-9bf8-cb023cdfccc9", "name": "Zane · Version 2", "gender": "masculine", "family": "Zane", "tone": "Version 2",
-     "description": "Live voice clone.", "clone": True},
+     "description": "Live voice clone.", "clone": True, "default_volume": 1.4},
     {"id": "8f6dc3f0-946b-4b34-a253-62ab2837ca02", "name": "Zane · Version 3", "gender": "masculine", "family": "Zane", "tone": "Version 3",
-     "description": "Live voice clone.", "clone": True},
+     "description": "Live voice clone.", "clone": True, "default_volume": 1.4},
     {"id": "inworld:v_PmKa7bajvjhe", "name": "Kate · Version 1", "gender": "feminine", "family": "Kate", "tone": "Version 1",
      "gender": "feminine", "description": "Live voice clone.", "clone": True, "provider": "inworld", "language": "en"},
     {"id": "fishaudio:v_PmKa7bajvjhe", "name": "Kate · Version 2", "gender": "feminine", "family": "Kate", "tone": "Version 2",
@@ -176,3 +176,8 @@ async def move_retired_voices() -> int:
             moved += (await db.execute(update(Agent).where(Agent.voice_id == old).values(voice_id=new))).rowcount or 0
         await db.commit()
     return moved
+
+
+def default_volume(voice_id: str | None) -> float | None:
+    """The volume a voice starts at when the agent hasn't set one (Zane's recordings are quiet)."""
+    return next((v.get("default_volume") for v in FEATURED_VOICES if v["id"] == voice_id), None)

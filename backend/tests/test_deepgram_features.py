@@ -67,3 +67,11 @@ def test_bo_voice_streams_pcm_from_deepgram(monkeypatch):
     pcm = asyncio.run(run())
     assert len(pcm) % 2 == 0 and "v2/speak" in seen["url"] and "model=flux-bo-zh" in seen["url"]
     assert take_chunk("您好，我是博。请问您现在方便吗？我们", final=False, first=True)[0] == "您好，我是博。请问您现在方便吗？"
+
+
+def test_zane_voices_start_louder():
+    from app.agent.voices import FEATURED_VOICES, default_volume
+
+    zane = [v["id"] for v in FEATURED_VOICES if v.get("family") == "Zane"]
+    assert len(zane) == 3 and all(default_volume(v) == 1.4 for v in zane)
+    assert default_volume("97f03c16-fab2-4747-b655-9caefbd68fcf") is None

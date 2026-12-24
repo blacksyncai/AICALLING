@@ -312,6 +312,7 @@ export interface Voice {
   mine?: boolean;
   /** One speaker offered in several tones: the picker shows one row per family with tone chips. */
   family?: string | null;
+  default_volume?: number;
   tone?: string | null;
 }
 
