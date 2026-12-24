@@ -400,3 +400,30 @@ def test_follow_up_emails_refuse_when_email_is_off(client, script, monkeypatch):
     replies += [{"content": "Not set up."}]
     out = client.post("/api/sparky/decide", json={"messages": out["messages"], "approve": True}).json()
     assert "isn't set up" in _last_tool(out["messages"][:-1])["error"]
+
+
+def test_voice_typing_uses_deepgram_and_falls_back(monkeypatch):
+    import asyncio
+
+    from app.routers import speech
+
+    used = []
+
+    async def dg(audio, mime, language):
+        used.append("deepgram")
+        raise RuntimeError("down")
+
+    async def oa(audio, mime, language):
+        used.append("openai")
+        return "hello"
+
+    monkeypatch.setattr(speech, "_deepgram", dg)
+    monkeypatch.setattr(speech, "_openai", oa)
+    monkeypatch.setattr(speech.settings, "deepgram_api_key", "k")
+    monkeypatch.setattr(speech.settings, "openai_api_key", "k")
+    assert asyncio.run(speech.transcribe_audio(b"x", "audio/webm", None)) == "hello" and used == ["deepgram", "openai"]
+
+    async def dg_ok(audio, mime, language):
+        return "from deepgram"
+    monkeypatch.setattr(speech, "_deepgram", dg_ok)
+    assert asyncio.run(speech.transcribe_audio(b"x", "audio/webm", "en")) == "from deepgram"

@@ -11,6 +11,7 @@ import useSWR from "swr";
 import { AiOrb } from "@/components/ui/ai-orb";
 import { api, fetcher } from "@/lib/api";
 import { sessionToken } from "@/lib/clerk";
+import { MicButton, appendDictation } from "@/components/MicButton";
 import { cn } from "@/lib/utils";
 import { ART, Pixel, SPARKY } from "./pixel";
 import { ContactListItem } from "@/components/contacts/shared";
@@ -331,6 +332,7 @@ export function Sparky() {
           <Paperclip className="h-4 w-4" />
           <span className="hidden sm:inline">Spreadsheet</span>
         </button>
+        <MicButton className="h-9 w-9" onText={(t) => setInput((v) => appendDictation(v, t))} />
         <span className="inline-flex h-7 items-center gap-1 rounded-full border border-zinc-200 px-2.5 text-xs font-medium text-zinc-600">
           <Zap className="h-3 w-3 fill-brand-500 text-brand-500" /> BlackSync Flash
         </span>

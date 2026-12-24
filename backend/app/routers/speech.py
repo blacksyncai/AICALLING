@@ -1,6 +1,6 @@
 """
 Speech-to-text for typing by voice in the app (the mic button next to text fields).
-Audio is sent base64-encoded, transcribed with OpenAI, and not stored.
+Audio is sent base64-encoded, transcribed with Deepgram (OpenAI as a fallback), and not stored.
 """
 
 from __future__ import annotations
@@ -42,6 +42,34 @@ def _throttle(user_id) -> None:
 
 
 async def transcribe_audio(audio: bytes, mime: str, language: str | None) -> str:
+    """Deepgram first; OpenAI if Deepgram has no key or fails."""
+    if settings.deepgram_api_key:
+        try:
+            return await _deepgram(audio, mime, language)
+        except Exception as exc:
+            if not settings.openai_api_key:
+                raise
+            log.warning("speech_deepgram_failed", error=str(exc)[:200])
+    return await _openai(audio, mime, language)
+
+
+async def _deepgram(audio: bytes, mime: str, language: str | None) -> str:
+    params = {"model": "nova-3", "smart_format": "true", "punctuate": "true"}
+    if language and language.isalpha() and len(language) == 2:
+        params["language"] = language.lower()
+    else:
+        params["detect_language"] = "true"
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.post("https://api.deepgram.com/v1/listen", params=params, content=audio,
+                                 headers={"Authorization": f"Token {settings.deepgram_api_key}",
+                                          "Content-Type": mime.split(";")[0].strip() or "audio/webm"})
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Deepgram transcription failed with HTTP {resp.status_code}")
+    alts = ((((resp.json().get("results") or {}).get("channels") or [{}])[0]).get("alternatives") or [{}])
+    return (alts[0].get("transcript") or "").strip()
+
+
+async def _openai(audio: bytes, mime: str, language: str | None) -> str:
     ext = _TYPES.get(mime.split(";")[0].strip().lower(), "webm")
     data = {"model": "whisper-1"}
     if language and language.isalpha() and len(language) == 2:
@@ -59,7 +87,7 @@ async def transcribe_audio(audio: bytes, mime: str, language: str | None) -> str
 
 @router.post("/transcribe")
 async def transcribe(body: TranscribeRequest, ctx: CtxDep):
-    if not settings.openai_api_key:
+    if not (settings.deepgram_api_key or settings.openai_api_key):
         raise HTTPException(status_code=503, detail="Voice typing isn't available right now.")
     try:
         audio = base64.b64decode(body.audio_base64, validate=True)
