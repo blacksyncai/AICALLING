@@ -25,7 +25,7 @@ VOICE_TUNING_SCHEMA = {
         "keyterms": {"type": "array", "maxItems": 40, "items": {"type": "string", "maxLength": 50},
                      "description": "Extra names and terms the speech-to-text should listen for (product names, local places). The business, agent and contact names are added automatically."},
         "stt_model": {"type": "string", "enum": ["nova-3", "flux"],
-                      "description": "Speech-to-text: nova-3 (default) or flux (Deepgram Flux, English only, decides when the caller has finished talking; in testing)."},
+                      "description": "Speech-to-text: nova-3 (standard, default) or flux (BSA speech recognition: English only, decides when the caller has finished talking)."},
         "voicemail_min_connected_seconds": {"type": "number", "minimum": 0, "maximum": 60},
         "pronunciations": {"type": "array", "maxItems": 50, "description": "Replaces the agent's pronunciation list when provided.",
                            "items": {"type": "object", "additionalProperties": False, "required": ["word", "say"],
