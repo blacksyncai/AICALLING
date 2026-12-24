@@ -40,6 +40,7 @@ from livekit.plugins import cartesia, deepgram, elevenlabs, openai, silero
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
 
 from app.agent.prompt import build_system_prompt
+from app.agent.deepgram_tts import is_deepgram_voice, make_livekit_tts as make_deepgram_tts
 from app.agent.mistral_tts import is_mistral_voice, make_livekit_tts
 from app.agent.elevenlabs_tts import is_elevenlabs_voice, make_livekit_tts as make_elevenlabs_tts
 from app.agent.openai_tts import is_openai_voice, make_livekit_tts as make_openai_tts
@@ -93,6 +94,35 @@ def _prewarm_tts(tts, ctx) -> bool:
     except Exception as exc:
         log.warning("tts_prewarm_failed", error=type(exc).__name__)
         return False
+
+
+def _call_stt(cfg: dict, language: str | None, variables: dict) -> tuple:
+    """Speech-to-text for a configurable agent's call, and whether it's Flux (which then decides end of turn).
+
+    - Every English call boosts the names and terms this call is likely to hear (runtime.call_keyterms).
+    - Card and social security numbers are hidden by Deepgram before the agent or the transcript sees them,
+      unless the account turned that off (cfg["redact_sensitive"] False).
+    - voice_tuning.stt_model "flux": Deepgram Flux for English calls (testing, off by default). Flux can't hide
+      numbers itself; the saved transcript is still cleaned by runtime.redact_sensitive_text."""
+    from app.agent.models import CARTESIA_STT_LANGUAGES, stt_language
+    from app.agent.runtime import call_keyterms
+
+    lang = language or "en"
+    if lang in CARTESIA_STT_LANGUAGES:
+        return cartesia.STT(model="ink-whisper", language=lang, api_key=settings.cartesia_api_key), False
+    english = lang.split("-")[0] == "en"
+    terms = call_keyterms(cfg, variables) if english else []
+    if english and (cfg.get("voice_tuning") or {}).get("stt_model") == "flux":
+        log.info("stt_flux", keyterms=len(terms))
+        return deepgram.STTv2(model="flux-general-en", api_key=settings.deepgram_api_key,
+                              **({"keyterm": terms} if terms else {})), True
+    extra: dict = {}
+    if terms:
+        extra["keyterm"] = terms
+    if english and cfg.get("redact_sensitive", True):
+        extra["redact"] = ["pci", "ssn"]
+    log.info("stt_nova3", keyterms=len(terms), redact=bool(extra.get("redact")))
+    return deepgram.STT(model="nova-3", language=stt_language(lang), api_key=settings.deepgram_api_key, **extra), False
 
 
 # ── Deepgram keyterm boosting for SDR calls (nova-3 uses keyterms, not keywords)
@@ -1686,8 +1716,9 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                            emotion=emotion if expressions_enabled else None,
                            volume=tuning["volume"] if expressions_enabled else None)
         if is_inference_voice(voice_id) else
+        make_deepgram_tts(voice_id) if is_deepgram_voice(voice_id) and settings.deepgram_api_key else
         make_livekit_tts(voice_id) if is_mistral_voice(voice_id) and settings.mistral_api_key else cartesia_tts(
-            DEFAULT_VOICE_ID if is_mistral_voice(voice_id) else voice_id,
+            DEFAULT_VOICE_ID if is_mistral_voice(voice_id) or is_deepgram_voice(voice_id) else voice_id,
             language=language,
             speed=float(cfg.get("voice_speed") or 1.0),
             volume=tuning["volume"] if tuning["volume"] != 1.0 else None,
@@ -1696,12 +1727,9 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             expressions_enabled=expressions_enabled,
         ))
 
+    stt_engine, use_flux = _call_stt(cfg, language, variables)
     session_kwargs = dict(
-        stt=cartesia.STT(model="ink-whisper", language=language, api_key=settings.cartesia_api_key)
-        if language in CARTESIA_STT_LANGUAGES else deepgram.STT(
-            model="nova-3", language=stt_language(language),
-            api_key=settings.deepgram_api_key,
-        ),
+        stt=stt_engine,
         llm=_live_llm(model, llm_kwargs, cfg.get("llm_fallback_model") if cfg.get("llm_api_key") else None),
         tts=expression_tts(tuning.get("emotion")),
         vad=_job_vad(ctx),
@@ -1718,7 +1746,9 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             "preemptive_generation": {"enabled": True, "preemptive_tts": True},
         },
     )
-    if turn_detector:
+    if use_flux:
+        session_kwargs["turn_detection"] = "stt"  # Flux decides when they've finished talking
+    elif turn_detector:
         session_kwargs["turn_detection"] = turn_detector
     if _lk_replace is not None:
         session_kwargs["tts_text_transforms"] = [lambda text: speech_text(text, True, allow_laughter=laughter_allowed), "filter_emoji"] if expressions_enabled else ["filter_markdown", "filter_emoji"]

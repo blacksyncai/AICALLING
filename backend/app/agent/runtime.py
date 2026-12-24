@@ -179,6 +179,16 @@ async def account_pronunciations(db, org_id) -> list[dict]:
     return [p for p in (getattr(org, "pronunciations", None) or []) if isinstance(p, dict)]
 
 
+async def account_redacts(db, org_id) -> bool:
+    """Whether this account hides card and social security numbers (on unless the account turned it off)."""
+    if not org_id:
+        return True
+    from app.models.account import Organization
+
+    org = await db.get(Organization, org_id)
+    return getattr(org, "redact_sensitive", None) is not False
+
+
 def with_pronunciations(cfg: dict, shared: list[dict] | None) -> dict:
     if shared:
         tuning = dict(cfg.get("voice_tuning") or {})
@@ -196,6 +206,7 @@ async def runtime_for(db, agent, *, secrets: bool = False) -> dict:
     card = await card_for(db, agent)
     if card:
         cfg["fact_card"] = card
+    cfg["redact_sensitive"] = await account_redacts(db, getattr(agent, "org_id", None))
     if secrets and getattr(agent, "org_id", None):
         from app.services.llm_keys import runtime_llm
 
@@ -1498,3 +1509,101 @@ def recorded_announcement(text: str | None) -> bool:
     if re.search(r"\b(?:i|you|we)'(?:m|re|ll|ve)\b|\bmy\b|\b(?:i|we) (?:was|were|am|have|had|just)\b", t):
         return False  # a person talking about a hold ("I was on hold forever"), not a recording
     return _HOLD_RECORDING.search(t) is not None
+
+
+# ── Words the speech-to-text should expect on this call (Deepgram keyterm prompting) ──
+# Names it has never heard ("RCI", "Altorfer", "Peterbilt 567", the contact's surname) are what it gets wrong most.
+# Every agent gets them from its own details: no list per agent to maintain.
+MAX_KEYTERMS = 50
+_KEYTERM_FIELDS = re.compile(r"(?:company|business|brokerage|dealer|brand|make|model|equipment|vehicle|truck|product|"
+                             r"listing|property|street|address|city|town|county|community|subdivision|unit|title)", re.I)
+_KEYTERM_SKIP = {"there", "sir", "madam", "friend", "owner", "unknown", "n/a", "na", "none", "null", "test", "agent",
+                 "the business you represent", "homeowner", "resident"}
+
+
+def call_keyterms(cfg: dict, variables: dict | None) -> list[str]:
+    """Up to MAX_KEYTERMS names and terms to boost: the business and how it's abbreviated, who's calling, the
+    contact and their company, product or property words from the contact's fields, pronunciation words, and the
+    agent's own list (voice_tuning.keyterms). Numbers-only, emails, phone numbers and filler are left out."""
+    variables = variables or {}
+    card = cfg.get("fact_card") or {}
+    tuning = cfg.get("voice_tuning") or {}
+    raw: list = [
+        *(tuning.get("keyterms") or []),
+        cfg.get("business_name"), cfg.get("persona_name"),
+        card.get("company_name"), card.get("short_name"), card.get("caller_name"), card.get("machine_name"),
+        card.get("service_area"),
+        variables.get("full_name") or variables.get("name"), variables.get("company"),
+        *[p.get("word") for p in (tuning.get("pronunciations") or []) if isinstance(p, dict)],
+    ]
+    full = str(variables.get("full_name") or "").split()
+    if len(full) >= 2:
+        raw.append(full[-1])  # the surname alone: "is this Mr. Kowalczyk?"
+    for key, value in variables.items():
+        if isinstance(value, str) and _KEYTERM_FIELDS.search(str(key)):
+            raw.append(value)
+    out, seen = [], set()
+    for term in raw:
+        t = " ".join(str(term or "").split()).strip(" .,;:-")
+        low = t.lower()
+        if not (2 <= len(t) <= 50) or low in seen or low in _KEYTERM_SKIP:
+            continue
+        if "@" in t or "{{" in t or re.fullmatch(r"[\d\s()+.\-#]+", t) or len(t.split()) > 6:
+            continue
+        seen.add(low)
+        out.append(t)
+        if len(out) >= MAX_KEYTERMS:
+            break
+    return out
+
+
+# ── Card and social security numbers never kept in a saved transcript ──
+# Deepgram hides them as they're heard on nova-3 calls ("[CREDIT_CARD_1]"); this is the backstop for everything
+# else (Flux, Cartesia, older transcripts), with digits written out or spoken as words.
+_DIGIT_WORDS = {"zero": "0", "oh": "0", "o": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+                "six": "6", "seven": "7", "eight": "8", "nine": "9"}
+_DIGIT_TOKEN = r"(?:\d+|zero|oh|one|two|three|four|five|six|seven|eight|nine)"
+_DIGIT_RUN = re.compile(rf"\b{_DIGIT_TOKEN}\b(?:[\s,.\-]{{1,3}}{_DIGIT_TOKEN}\b)*", re.I)
+_SSN_CUE = re.compile(r"\b(?:social|ssn|s\.s\.n|security number|tax id|tin)\b", re.I)
+
+
+def _digits(run: str) -> str:
+    return "".join(_DIGIT_WORDS.get(w.lower(), w) for w in re.findall(r"\d|[a-z]+", run, re.I))
+
+
+def _luhn(number: str) -> bool:
+    total, alt = 0, False
+    for ch in reversed(number):
+        d = int(ch)
+        if alt:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total, alt = total + d, not alt
+    return total % 10 == 0
+
+
+def redact_sensitive_text(text: str) -> str:
+    """'my card is 4111 1111 1111 1111' -> 'my card is [card number]'; a 9-digit number right after 'social' or
+    'SSN' -> '[social security number]'. Phone numbers, prices and addresses are left alone."""
+    if not text or not re.search(r"\d|one|two|three|four|five|six|seven|eight|nine", text, re.I):
+        return text
+
+    def swap(m: re.Match) -> str:
+        digits = _digits(m.group(0))
+        if 13 <= len(digits) <= 19 and _luhn(digits):
+            return "[card number]"
+        if len(digits) == 9 and _SSN_CUE.search(text[max(0, m.start() - 60):m.start()]):
+            return "[social security number]"
+        return m.group(0)
+
+    return _DIGIT_RUN.sub(swap, text)
+
+
+def redact_transcript(turns: list | None) -> list | None:
+    if not turns:
+        return turns
+    out = []
+    for t in turns:
+        if isinstance(t, dict) and isinstance(t.get("text"), str):
+            t = {**t, "text": redact_sensitive_text(t["text"])}
+        out.append(t)
+    return out

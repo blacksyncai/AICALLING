@@ -49,6 +49,8 @@ class OrgUpdate(BaseModel):
     timezone: str | None = None
     # Most calls one contact can get across all campaigns and numbers; 0 clears the cap.
     max_dials_per_contact: int | None = None
+    # Hide card and social security numbers from agents and saved transcripts (on by default).
+    redact_sensitive: bool | None = None
 
 
 class InviteCreate(BaseModel):
@@ -193,6 +195,8 @@ async def rename_org(body: OrgUpdate, ctx: ManagerDep, db: DbDep):
         if not 0 <= body.max_dials_per_contact <= 100:
             raise HTTPException(status_code=400, detail="Pick a limit between 1 and 100 calls (or 0 for no limit).")
         org.max_dials_per_contact = body.max_dials_per_contact or None
+    if body.redact_sensitive is not None:
+        org.redact_sensitive = body.redact_sensitive
     await db.commit()
     return org_to_dict(org)
 

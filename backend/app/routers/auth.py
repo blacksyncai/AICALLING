@@ -67,6 +67,7 @@ def org_to_dict(o: Organization) -> dict:
         "lead_finder_enabled": o.lead_finder_enabled is not False,
         "models_unlocked": o.models_unlocked is True,
         "fact_card_enabled": o.fact_card_enabled is True,
+        "redact_sensitive": o.redact_sensitive is not False,
         "industry": o.industry,
         "onboarding": o.onboarding or None,
         "lead_credits": o.lead_credits_balance or 0,

@@ -172,6 +172,23 @@ function Slider({ label, hint, value, min, max, step, format, onChange }: {
 }
 
 /** Volume, turn-taking and pronunciations — all applied by the voice worker on the next call. */
+/** Free text while typing; saved as a clean list (keeps the comma or new line the person is typing). */
+function KeytermBox({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const [text, setText] = useState(value.join("\n"));
+  useEffect(() => {
+    const parsed = text.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+    if (parsed.join("|") !== value.join("|")) setText(value.join("\n"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+  return (
+    <Textarea rows={3} value={text} placeholder={"Peterbilt 567\nCaterpillar D6K\nAnn Arbor"}
+      onChange={(e) => {
+        setText(e.target.value);
+        onChange(e.target.value.split(/[\n,]/).map((x) => x.trim()).filter(Boolean).slice(0, 40));
+      }} />
+  );
+}
+
 function VoiceTuningSettings({ value, onChange, supported, emotions, onTestVoice }: { value: VoiceTuning; onChange: (v: VoiceTuning) => void; supported: boolean; emotions: string[]; onTestVoice?: () => void }) {
   const t = { ...TUNING_DEFAULTS, ...value };
   const pron = value.pronunciations ?? [];
@@ -250,6 +267,19 @@ function VoiceTuningSettings({ value, onChange, supported, emotions, onTestVoice
           onChange={(v) => patch({ reply_delay_seconds: v, responsiveness: Math.min(1, Math.max(0, Math.round(((0.95 - v) / 0.8) * 100) / 100)) })} />
         <Slider label="Interruption sensitivity" hint="Higher lets the caller cut in more easily." value={t.interruption}
           min={0} max={1} step={0.05} format={pct} onChange={(v) => patch({ interruption: v })} />
+      </div>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div className="sm:col-span-2">
+          <Field label="Words to listen for" hint="Names and terms the agent should hear correctly, one per line or comma separated (product models, local places, industry words). The business, the agent and each contact's name and company are added on every call automatically.">
+            <KeytermBox value={value.keyterms ?? []} onChange={(keyterms) => patch({ keyterms })} />
+          </Field>
+        </div>
+        <Field label="Speech recognition" hint="Flux decides when the caller has finished talking, from how they speak. English only; in testing.">
+          <Select value={value.stt_model ?? "nova-3"} onChange={(e) => patch({ stt_model: e.target.value as VoiceTuning["stt_model"] })}>
+            <option value="nova-3">Standard (Nova-3)</option>
+            <option value="flux">Flux (testing)</option>
+          </Select>
+        </Field>
       </div>
       <div>
         <div className="mb-1 text-xs font-medium text-zinc-700">Pronunciation dictionary</div>

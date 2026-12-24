@@ -71,6 +71,8 @@ export interface VoiceTuning {
   responsiveness?: number;
   /** Seconds to wait after the caller stops talking before answering. Unset: from responsiveness. */
   reply_delay_seconds?: number | null;
+  keyterms?: string[];
+  stt_model?: "nova-3" | "flux";
   interruption?: number;
   pronunciations?: { word: string; say: string }[];
 }

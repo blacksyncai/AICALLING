@@ -118,6 +118,8 @@ FEATURED_VOICES: list[dict] = [
     {"id": "616c64d7-f541-436b-9b8d-e79cfbe19ef9", "name": "Felipe", "gender": "masculine", "language": "pt", "description": "Portuguese (Brazil). Relaxed and friendly."},
     {"id": "d718e944-b313-4998-b011-d1cc078d4ef3", "name": "Liv", "gender": "feminine", "language": "it", "description": "Italian. Friendly and expressive."},
     {"id": "79693aee-1207-4771-a01e-20c393c89e6f", "name": "Marco", "gender": "masculine", "language": "it", "description": "Italian. Confident and clear."},
+    {"id": "deepgram:flux-bo-zh", "name": "Bo", "gender": "masculine", "language": "zh", "provider": "deepgram",
+     "accent": "Mainland Chinese", "description": "Chinese (Mandarin). Calm, warm and natural."},
     {"id": "7a5d4663-88ae-47b7-808e-8f9b9ee4127b", "name": "Hua", "gender": "feminine", "language": "zh", "description": "Chinese (Mandarin). Gentle and clear."},
     {"id": "16212f18-4955-4be9-a6cd-2196ce2c11d1", "name": "Hao", "gender": "masculine", "language": "zh", "description": "Chinese (Mandarin). Calm and professional."},
     {"id": "861213b7-f057-45c8-9527-0f4c144f1a03", "name": "Haruka", "gender": "feminine", "language": "ja", "description": "Japanese. Polite and warm."},

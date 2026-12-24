@@ -83,7 +83,9 @@ async def synthesize_wav(voice_id: str, text: str) -> bytes:
     return wav_header(len(pcm)) + pcm
 
 
-_SENTENCE_END = re.compile(r"[.!?…](?:[\"')\]]*)\s")
+# Chinese and Japanese sentences end in full-width punctuation with no space after it.
+_SENTENCE_END = re.compile(r"[.!?…](?:[\"')\]]*)\s|[。！？；]")
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
 _FIRST_CHUNK_MIN = 25  # chars — don't send a lone "Hi." as its own request
 
 
@@ -96,7 +98,8 @@ def take_chunk(buf: str, *, final: bool, first: bool) -> tuple[str, str]:
         return buf, ""
     ends = [m.end() for m in _SENTENCE_END.finditer(buf)]
     if first:
-        ends = [e for e in ends if e >= _FIRST_CHUNK_MIN][:1]
+        least = 8 if _CJK.search(buf[:40]) else _FIRST_CHUNK_MIN  # 25 Chinese characters is a long sentence
+        ends = [e for e in ends if e >= least][:1]
     if not ends:
         return "", buf
     cut = ends[-1]
@@ -108,6 +111,13 @@ def make_livekit_tts(voice_id: str):
 
     Mistral takes whole text per request, so the reply is grouped (first sentence, then the rest)
     instead of LiveKit's default of one request per sentence, which restarts intonation each time."""
+    return make_chunked_livekit_tts(voice_id, iter_fn=iter_pcm16, sample_rate=SAMPLE_RATE,
+                                    model=MISTRAL_TTS_MODEL, provider="Mistral")
+
+
+def make_chunked_livekit_tts(voice_id: str, *, iter_fn, sample_rate: int, model: str, provider: str):
+    """A LiveKit TTS for an HTTP voice API that takes whole text per request and streams 16-bit PCM back
+    (`iter_fn(client, voice_id, text)`). Used for Mistral and Deepgram voices."""
     import asyncio
 
     from livekit.agents import APIConnectionError, APIStatusError, APITimeoutError, tts, utils
@@ -120,19 +130,19 @@ def make_livekit_tts(voice_id: str):
             return APIStatusError(str(exc), status_code=exc.response.status_code, body=exc.response.text)
         return APIConnectionError()
 
-    class MistralTTS(tts.TTS):
+    class ChunkedHttpTTS(tts.TTS):
         def __init__(self) -> None:
             super().__init__(capabilities=tts.TTSCapabilities(streaming=True),
-                             sample_rate=SAMPLE_RATE, num_channels=1)
+                             sample_rate=sample_rate, num_channels=1)
             self._client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0))
 
         @property
         def model(self) -> str:
-            return MISTRAL_TTS_MODEL
+            return model
 
         @property
         def provider(self) -> str:
-            return "Mistral"
+            return provider
 
         def synthesize(self, text: str, *, conn_options=DEFAULT_API_CONNECT_OPTIONS):
             return _Chunked(tts=self, input_text=text, conn_options=conn_options)
@@ -145,10 +155,10 @@ def make_livekit_tts(voice_id: str):
 
     class _Chunked(tts.ChunkedStream):
         async def _run(self, output_emitter) -> None:
-            output_emitter.initialize(request_id=utils.shortuuid(), sample_rate=SAMPLE_RATE,
+            output_emitter.initialize(request_id=utils.shortuuid(), sample_rate=sample_rate,
                                       num_channels=1, mime_type="audio/pcm")
             try:
-                async for chunk in iter_pcm16(self._tts._client, voice_id, self._input_text):
+                async for chunk in iter_fn(self._tts._client, voice_id, self._input_text):
                     output_emitter.push(chunk)
                 output_emitter.flush()
             except httpx.HTTPError as exc:
@@ -156,7 +166,7 @@ def make_livekit_tts(voice_id: str):
 
     class _Stream(tts.SynthesizeStream):
         async def _run(self, output_emitter) -> None:
-            output_emitter.initialize(request_id=utils.shortuuid(), sample_rate=SAMPLE_RATE,
+            output_emitter.initialize(request_id=utils.shortuuid(), sample_rate=sample_rate,
                                       num_channels=1, mime_type="audio/pcm", stream=True)
             output_emitter.start_segment(segment_id=utils.shortuuid())
             state = {"buf": "", "done": False, "flush": False}
@@ -186,7 +196,7 @@ def make_livekit_tts(voice_id: str):
                         continue
                     state["buf"], state["flush"], first = rest, False, False
                     try:
-                        async for pcm in iter_pcm16(self._tts._client, voice_id, chunk.strip()):
+                        async for pcm in iter_fn(self._tts._client, voice_id, chunk.strip()):
                             output_emitter.push(pcm)
                     except httpx.HTTPError as exc:
                         raise _api_errors(exc) from exc
@@ -199,4 +209,4 @@ def make_livekit_tts(voice_id: str):
                 await utils.aio.cancel_and_wait(*tasks)
             output_emitter.end_segment()
 
-    return MistralTTS()
+    return ChunkedHttpTTS()

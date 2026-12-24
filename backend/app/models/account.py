@@ -41,6 +41,8 @@ class Organization(Base):
     # Call brain: the business profile's fact card goes into this account's call prompts (admin switch, off by
     # default while it's tested; see app/agent/brain.py).
     fact_card_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Hide card and social security numbers from what agents hear and from saved transcripts. NULL = on.
+    redact_sensitive: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # Cal.com calendar new agents start with: {event_type_id, api_key_enc, timezone} (set from an agent's editor).
     calendar_default: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # The account's own model provider key (Mistral), encrypted, and the platform model to fall back to:

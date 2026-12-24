@@ -82,6 +82,21 @@ class VoiceTuning(BaseModel):
     def _drop_blank(cls, v: list[Pronunciation]) -> list[Pronunciation]:
         return [p for p in v if p.word.strip() and p.say.strip()]
 
+    # Extra names and terms for speech-to-text to listen for (the call's own names are added automatically).
+    keyterms: list[str] = Field(default_factory=list, max_length=40)
+    # "nova-3" (default) or "flux" (Deepgram Flux for English calls; it decides when the caller has finished).
+    stt_model: str = Field(default="nova-3", pattern="^(nova-3|flux)$")
+
+    @field_validator("keyterms")
+    @classmethod
+    def _clean_terms(cls, v: list[str]) -> list[str]:
+        out = []
+        for t in v:
+            t = " ".join(str(t or "").split())[:50]
+            if t and t.lower() not in {x.lower() for x in out}:
+                out.append(t)
+        return out
+
 
 class AgentCreate(BaseModel):
     template: str = "blank"
