@@ -1431,6 +1431,26 @@ _HOLD_RECORDING = re.compile(
     r"|press (?:one|two|\d)|estimated (?:wait|hold) time|your (?:estimated )?wait time|on hold)")
 
 
+_RECORDING_NOTICE = re.compile(r"\bcall (?:is|may be|will be) (?:being )?(?:recorded|monitored)|is being recorded"
+                               r"|for (?:quality|training) (?:assurance|purposes)|highest level of (?:customer )?(?:care|service)")
+
+# A turn that stops mid-thought ("Hi. If you", "Yeah, so the thing is"): they're still talking.
+_DANGLING = re.compile(r"(?:^|\s)(?:if|and|but|so|or|because|cause|the|a|an|to|of|for|with|that|my|our|your|you|i|we|"
+                       r"is|are|was|it's|i'm|we're|what|when|where|who|which|like|just|um|uh|um,|uh,)[,\s]*$")
+
+
+def unfinished_sentence(text: str | None) -> bool:
+    """True when the last words they said trail off: no closing punctuation, or a sentence that ends on a word no
+    sentence ends on ("If you."). Speech-to-text often adds a period to a cut-off phrase."""
+    t = " ".join((text or "").lower().replace("’", "'").split())
+    if not t or t.endswith("?") or t.endswith("!"):
+        return False
+    last = re.split(r"(?<=[.!?])\s+", t)[-1].rstrip(". ")
+    if len(last.split()) > 12:
+        return False
+    return bool(_DANGLING.search(" " + last))
+
+
 def hold_recording(text: str | None) -> bool:
     """A recorded hold announcement or a long uninterrupted line with no question: not a person talking to us."""
     t = " ".join((text or "").lower().replace("’", "'").split())
@@ -1460,8 +1480,12 @@ def recorded_announcement(text: str | None) -> bool:
     """A line's recorded announcement ("This call is being recorded…", "Please continue to hold"): no reply, and
     not a voicemail either (a person usually comes on after it)."""
     t = " ".join((text or "").lower().replace("’", "'").split())
-    if not t or "?" in t or live_business_greeting(t):
+    if not t or "?" in t:
         return False
+    if live_business_greeting(t):
+        # "Thank you for calling. To ensure the highest level of customer care, this call may be recorded." is the
+        # line's recording before anyone picks up (Dec 23, Tom's Truck Center); a receptionist asks how to help.
+        return bool(_RECORDING_NOTICE.search(t)) and not re.search(r"\bhow (?:can|may) (?:i|we)\b|\bspeaking\b", t)
     if re.search(r"\b(?:i|you|we)'(?:m|re|ll|ve)\b|\bmy\b|\b(?:i|we) (?:was|were|am|have|had|just)\b", t):
         return False  # a person talking about a hold ("I was on hold forever"), not a recording
     return _HOLD_RECORDING.search(t) is not None

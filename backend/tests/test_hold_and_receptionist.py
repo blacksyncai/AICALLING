@@ -53,3 +53,20 @@ def test_outbound_calls_get_the_call_handling_block():
     assert "# WHO PICKED UP" in build_instructions(cfg, {}, channel="phone", call_type="outbound")
     assert "# WHO PICKED UP" not in build_instructions(cfg, {}, channel="phone", call_type="inbound")
     assert "# WHO PICKED UP" not in build_instructions(cfg, {}, channel="web")
+
+
+def test_dec23_pacific_live_test_calls():
+    """Tom's Truck Center: the line's recording is a queue, not voicemail. Chuck: "Hi. If you" is half a sentence."""
+    from app.agent.runtime import (live_business_greeting, recorded_announcement, unfinished_sentence,
+                                   voicemail_greeting_match)
+
+    toms = "Thank you for calling. To ensure the highest level of customer care, this call may be recorded."
+    assert live_business_greeting(toms) and recorded_announcement(toms)
+    assert voicemail_greeting_match(toms) is None
+    assert not recorded_announcement("Thanks for calling Foley, this call may be recorded, how can I help you?")
+    assert not recorded_announcement("Thank you for calling Altorfer.")
+
+    assert unfinished_sentence("Hi. If you") and unfinished_sentence("Hi. If you.")
+    assert unfinished_sentence("Yeah, so the thing is")
+    for done in ["Hello?", "Yes, this is Chuck.", "Speaking.", "Hi.", "Not interested.", "Sure, go ahead."]:
+        assert not unfinished_sentence(done)

@@ -47,6 +47,9 @@ from app.agent.inference_tts import is_inference_voice, make_livekit_tts as make
 from app.agent.models import CARTESIA_STT_LANGUAGES, MISTRAL_MODELS, NEEDS_USER_TURN, stt_language
 from app.agent.runtime import contact_turns, should_hold_hangup
 
+# How long a half sentence ("Hi. If you") waits for the rest before the agent answers what it has.
+HALF_SENTENCE_WAIT = 2.0
+
 CALL_CONNECTED_CUE = "[The call just connected.]"
 from app.agent.voices import DEFAULT_VOICE_ID, VOICE_MODELS
 from app.agent.state import CallState
@@ -1800,9 +1803,37 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
     opening = {"pending": call_type == "outbound"}
     vm_message = render_vars(cfg.get("voicemail_message") or "", variables).strip()
 
+    # A turn that stopped mid-sentence is held back (a stopped turn never reaches the chat history): it's
+    # joined to what they say next, or answered on its own once they've stayed quiet for HALF_SENTENCE_WAIT.
+    half = {"task": None, "turns": 0, "pending": ""}
+
+    def _reply_if_still_quiet() -> None:
+        mine = half["turns"] = half["turns"] + 1
+
+        async def wait_then_reply() -> None:
+            await asyncio.sleep(HALF_SENTENCE_WAIT)
+            while vm["speaking"]:
+                await asyncio.sleep(0.2)
+            if half["turns"] != mine or vm["detected"] or hold["on"]:
+                return  # they kept talking (a newer turn answers it) or the call moved on
+            said, half["pending"] = half["pending"], ""
+            log.info("half_sentence_reply", room=ctx.room.name)
+            try:
+                session.generate_reply(user_input=said)
+            except Exception as exc:
+                log.warning("half_sentence_reply_failed", error=str(exc)[:200])
+
+        half["task"] = asyncio.create_task(wait_then_reply())
+
     class _CallAgent(Agent):
         async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
             trace.mark("turn_committed", turn_key=trace.turn_key(new_message.text_content or ""))
+            half["turns"] += 1  # any new turn cancels a pending half-sentence reply
+            if half["pending"]:
+                # Their sentence went on: "Hi. If you" + "need anything, call me back" is one turn.
+                joined = (half["pending"] + " " + (new_message.text_content or "")).strip()
+                half["pending"] = ""
+                new_message.content = [joined]
             if vm["detected"]:
                 raise StopResponse()  # don't talk back to a voicemail greeting
             if opening["pending"]:
@@ -1812,9 +1843,16 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             if fast and _time.monotonic() - fast < 3.0:
                 raise StopResponse()  # the opening line already answered their "Hello?" (see _screener_pickup)
             if call_type in ("outbound", "inbound"):
-                from app.agent.runtime import back_from_hold, put_on_hold, recorded_announcement
+                from app.agent.runtime import back_from_hold, put_on_hold, recorded_announcement, unfinished_sentence
 
                 said = (new_message.text_content or "").strip()
+                if not hold["on"] and not screen["holding"] and unfinished_sentence(said):
+                    # "Hi. If you" (Dec 23, Chuck): they stopped mid-thought. Give them a moment to finish; reply
+                    # only if they really stopped.
+                    log.info("half_sentence_wait", room=ctx.room.name, heard=said[-40:])
+                    half["pending"] = said
+                    _reply_if_still_quiet()
+                    raise StopResponse()
                 if hold["on"]:
                     if not back_from_hold(said):
                         log.info("on_hold_silent", room=ctx.room.name, heard=said[:60])
@@ -2043,6 +2081,16 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             line = (getattr(ev, "transcript", "") or "").strip()
             vm.setdefault("lines", []).append(line)
             menu = ivr_menu_match(line) or ("recording on a loop" if repeated_recording(vm["lines"], min_words=10) else None)
+            from app.agent.runtime import recorded_announcement
+
+            if menu == "recording on a loop" and recorded_announcement(line):
+                # "Thank you for calling… this call may be recorded" replaying while the line rings through to a
+                # person (Dec 23, Tom's Truck Center): a queue, not a menu. Wait quietly, like a hold.
+                if not hold["on"]:
+                    hold.update(on=True, since=_time.monotonic(), ack=False)
+                    silence["since"] = _time.monotonic()
+                    log.info("hold_started", room=ctx.room.name, said="looping announcement")
+                return
             if menu:
                 vm["detected"] = True
                 log.info("ivr_match", room=ctx.room.name, phrase=menu,
