@@ -35,6 +35,10 @@ def _run(conv_error=None):
                 if conv_error:
                     raise CrmError("forbidden", conv_error)
                 return {"conversations": [{"id": "c" + k[1], "contactId": k[1], "lastMessageDate": 1} for k in messages]}
+            if path == "/calendars/":
+                return {"calendars": []}
+            if path.endswith("/tasks/search"):
+                return {"tasks": []}
             if path.startswith("/conversations/"):
                 return {"messages": {"messages": messages[path.split("/")[2]], "nextPage": False}}
             raise CrmError("not found", 404)

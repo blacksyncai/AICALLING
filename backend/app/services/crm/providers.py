@@ -1871,12 +1871,12 @@ class Pipedrive(Provider):
 
 class HighLevel(Provider):
     key, name = "highlevel", "GoHighLevel"
-    description = "Upsert contacts, add call notes, import contacts and auto-call new ones in a sub-account."
+    description = "Import contacts by pipeline, stage or tag, fill script variables from any field, give agents the notes, log calls."
     auth_fields = [
         AuthField("api_key", "Private integration token", placeholder="pit-…",
                   help="Sub-account → Settings → Private Integrations. Scopes: contacts read/write, locations read, "
-                       "conversations read, conversation messages read, opportunities read/write (Radar reads calls, "
-                       "texts and pipeline stages from these)."),
+                       "custom fields read, users read, conversations read, conversation messages read, opportunities "
+                       "read/write (imports by pipeline and stage, script variables, notes before calls, and Radar)."),
         AuthField("location_id", "Location (sub-account) ID", secret=False, help="Settings → Business Profile → Location ID."),
     ]
     nango_providers = ("highlevel", "highlevel-white-label")
@@ -1947,18 +1947,197 @@ class HighLevel(Provider):
                 pass
 
     async def import_options(self, http, config):
+        out: list[dict] = []
+        try:
+            pipes = await self.pipelines(http, config)
+        except CrmError:
+            pipes = []
+        opts = [{"value": p["id"], "label": p["name"],
+                 "stages": [{"value": st["id"], "label": st["label"], "kind": st.get("kind") or "active"} for st in p["stages"]]}
+                for p in pipes if p.get("id")]
+        if opts:
+            # Pick a pipeline, then any of its stages; no stages = everyone open in the whole pipeline.
+            out.append({"key": "pipeline", "label": "Pipeline", "type": "pipeline", "stage_key": "stages", "options": opts})
         try:
             tags = (await http.request("GET", f"/locations/{self._loc(config)}/tags")).get("tags") or []
         except CrmError:
-            return []
-        return [{"key": "tags", "label": "Tags", "type": "multi", "free": True,
-                 "options": [{"value": t["name"], "label": t["name"]} for t in tags if t.get("name")]}]
+            tags = []
+        out.append({"key": "tags", "label": "Tags", "type": "multi", "free": True,
+                    "options": [{"value": t["name"], "label": t["name"]} for t in tags if t.get("name")]})
+        return out
 
     async def mark_dnc(self, http, config, external_id):
         await http.request("PUT", f"/contacts/{external_id}", json={"dnd": True})
 
+    # ── Script variables and notes for the agent ({{address}}, custom fields, {{crm_context}}) ──
+    can_map_fields = True
+    _STANDARD = [
+        ("first_name", "First name"), ("last_name", "Last name"), ("full_name", "Full name"), ("email", "Email"),
+        ("phone", "Phone"), ("company", "Company"), ("address", "Address (street)"), ("city", "City"),
+        ("state", "State"), ("zip", "ZIP"), ("full_address", "Full address"), ("source", "Lead source"),
+        ("stage", "Pipeline stage"), ("pipeline", "Pipeline"), ("opportunity_value", "Opportunity value"),
+        ("tags", "Tags"), ("assigned_agent", "Assigned user"), ("created", "Date added"),
+    ]
+    _cache: dict = {}  # (location, what) → (fetched at, rows); custom fields and users rarely change
+
+    async def _cached(self, http, config, what: str, path: str, key: str) -> list[dict]:
+        import time
+
+        ck = (self._loc(config), what)
+        hit = self._cache.get(ck)
+        if hit and time.monotonic() - hit[0] < 600:
+            return hit[1]
+        try:
+            res = await http.request("GET", path, params={"locationId": self._loc(config)} if what in ("users", "pipelines") else None)
+        except CrmError:
+            return hit[1] if hit else []
+        rows = [r for r in (res.get(key) or []) if isinstance(r, dict)]
+        self._cache[ck] = (time.monotonic(), rows)
+        return rows
+
+    async def _custom_fields(self, http, config) -> list[dict]:
+        rows = await self._cached(http, config, "fields", f"/locations/{self._loc(config)}/customFields", "customFields")
+        return [r for r in rows if r.get("id") and r.get("name") and (r.get("model") or "contact") == "contact"]
+
+    @staticmethod
+    def _slug(label: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "_", (label or "").lower()).strip("_")[:48]
+
+    async def field_catalog(self, http, config):
+        out = [{"key": k, "label": label} for k, label in self._STANDARD]
+        seen = {k for k, _ in self._STANDARD}
+        for cf in await self._custom_fields(http, config):
+            key = self._slug(cf["name"])
+            if key and key not in seen:
+                seen.add(key)
+                out.append({"key": key, "label": f"{cf['name']} (custom)"})
+        return out
+
+    async def _opportunity(self, http, config, external_id) -> tuple[dict | None, dict]:
+        """The contact's open opportunity (newest) and stage/pipeline names."""
+        try:
+            rows = (await http.request("GET", "/opportunities/search", params={
+                "location_id": self._loc(config), "contact_id": external_id, "limit": 20})).get("opportunities") or []
+        except CrmError:
+            return None, {}
+        rows = [o for o in rows if isinstance(o, dict)]
+        opp = next((o for o in rows if str(o.get("status") or "").lower() == "open"), rows[0] if rows else None)
+        if not opp:
+            return None, {}
+        pipes = await self._cached(http, config, "pipelines", "/opportunities/pipelines", "pipelines")
+        pipe = next((p for p in pipes if p.get("id") == opp.get("pipelineId")), None) or {}
+        stage = next((st.get("name") or "" for st in pipe.get("stages") or [] if st.get("id") == opp.get("pipelineStageId")), "")
+        return opp, {"stage": stage, "pipeline": pipe.get("name") or ""}
+
+    async def person_fields(self, http, config, external_id):
+        p = (await http.request("GET", f"/contacts/{external_id}")).get("contact") or {}
+        street = p.get("address1") or ""
+        full_addr = ", ".join(x for x in (street, p.get("city"), " ".join(y for y in (p.get("state"), p.get("postalCode")) if y)) if x)
+        users = {u.get("id"): u.get("name") or " ".join(x for x in (u.get("firstName"), u.get("lastName")) if x)
+                 for u in await self._cached(http, config, "users", "/users/", "users")}
+        opp, names = await self._opportunity(http, config, external_id)
+        value = (opp or {}).get("monetaryValue")
+        out = {
+            "first_name": p.get("firstName") or "", "last_name": p.get("lastName") or "",
+            "full_name": p.get("contactName") or " ".join(x for x in (p.get("firstName"), p.get("lastName")) if x),
+            "email": p.get("email") or "", "phone": p.get("phone") or "", "company": p.get("companyName") or "",
+            "address": street, "city": p.get("city") or "", "state": p.get("state") or "",
+            "zip": p.get("postalCode") or "", "full_address": full_addr, "source": p.get("source") or "",
+            "stage": names.get("stage", ""), "pipeline": names.get("pipeline", ""),
+            "opportunity_value": f"${value:,.0f}" if isinstance(value, (int, float)) and value else "",
+            "tags": ", ".join(t for t in p.get("tags") or [] if isinstance(t, str)),
+            "assigned_agent": users.get(p.get("assignedTo")) or "",
+            "created": str(p.get("dateAdded") or "")[:10],
+        }
+        labels = {cf["id"]: self._slug(cf["name"]) for cf in await self._custom_fields(http, config)}
+        for cf in p.get("customFields") or []:
+            key = labels.get((cf or {}).get("id"))
+            v = (cf or {}).get("value") if cf else None
+            if key and v not in (None, "", []) and not out.get(key):
+                out[key] = ", ".join(map(str, v)) if isinstance(v, list) else str(v)
+        return {k: str(v)[:500] for k, v in out.items() if v}
+
+    async def context(self, http, config, external_id):
+        """What the agent should know before calling: pipeline stage and the latest notes."""
+        bits = []
+        opp, names = await self._opportunity(http, config, external_id)
+        if names.get("stage"):
+            bits.append(f"Pipeline: {names.get('pipeline') or 'pipeline'} › {names['stage']}"
+                        + (f" ({opp.get('status')})" if opp and opp.get("status") not in (None, "", "open") else ""))
+        try:
+            notes = (await http.request("GET", f"/contacts/{external_id}/notes")).get("notes") or []
+        except CrmError:
+            notes = []
+        notes = sorted((n for n in notes if isinstance(n, dict) and (n.get("body") or "").strip()),
+                       key=lambda n: str(n.get("dateAdded") or ""), reverse=True)[:5]
+        for n in notes:
+            body = re.sub(r"<[^>]+>", " ", n["body"])
+            body = " ".join(body.split())[:400]
+            bits.append(f"Note {str(n.get('dateAdded') or '')[:10]}: {body}")
+        return "\n".join(bits)
+
+    async def _stage_contacts(self, http, config, stage_ids: set[str], limit: int) -> list[Contact]:
+        """Everyone with an open opportunity in these pipeline stages."""
+        loc = self._loc(config)
+        try:
+            pipes = await self.pipelines(http, config)
+        except CrmError:
+            pipes = []
+        where = {st["id"]: (p["id"], st["label"]) for p in pipes for st in p["stages"] if st["id"] in stage_ids}
+        out: list[Contact] = []
+        seen: set[str] = set()
+        for stage_id, (pipe_id, label) in where.items():
+            params: dict = {"location_id": loc, "pipeline_id": pipe_id, "pipeline_stage_id": stage_id,
+                            "status": "open", "limit": 100}
+            pages = 0
+            while len(out) < limit and pages < 40:
+                res = await http.request("GET", "/opportunities/search", params=params)
+                pages += 1
+                rows = [o for o in res.get("opportunities") or [] if isinstance(o, dict)]
+                for o in rows:
+                    c = o.get("contact") or {}
+                    cid = str(o.get("contactId") or c.get("id") or "")
+                    if not cid or cid in seen:
+                        continue
+                    seen.add(cid)
+                    phone, tags = c.get("phone"), [t for t in c.get("tags") or [] if isinstance(t, str)]
+                    if not phone:  # the opportunity's contact summary can leave the phone out
+                        try:
+                            full = (await http.request("GET", f"/contacts/{cid}")).get("contact") or {}
+                        except CrmError:
+                            continue
+                        phone, tags = full.get("phone"), [t for t in full.get("tags") or [] if isinstance(t, str)] or tags
+                        c = {**c, **{k: v for k, v in full.items() if v}}  # the full record wins
+                    if not phone:
+                        continue
+                    out.append(Contact(c.get("contactName") or c.get("name") or o.get("name") or "", phone,
+                                       c.get("email") or "", c.get("companyName") or "", cid,
+                                       _parse_time(o.get("createdAt") or c.get("dateAdded")), tags=tags,
+                                       dnc=bool(c.get("dnd")) or bool(_DNC_TAGS & {t.lower() for t in tags}),
+                                       stage=label))
+                meta = res.get("meta") or {}
+                if len(rows) < 100 or not (meta.get("startAfterId") or meta.get("nextPage")):
+                    break
+                params = {**params, "startAfterId": meta.get("startAfterId"), "startAfter": meta.get("startAfter"),
+                          "page": meta.get("nextPage") or pages + 1}
+        return out
+
     async def list_contacts(self, http, config, limit=500, since=None, filters=None):
         want_tags = {t.lower() for t in (filters or {}).get("tags") or []}
+        stage_ids = {str(x) for x in (filters or {}).get("stages") or []}
+        pipe_ids = {str(x) for x in (filters or {}).get("pipeline") or []}
+        if pipe_ids and not stage_ids:  # the whole pipeline
+            try:
+                stage_ids = {st["id"] for p in await self.pipelines(http, config) if p["id"] in pipe_ids for st in p["stages"]}
+            except CrmError:
+                stage_ids = set()
+            if not stage_ids:
+                return []
+        if stage_ids:
+            rows = await self._stage_contacts(http, config, stage_ids, limit)
+            rows = [c for c in rows if not (since and c.created_at and c.created_at <= since)
+                    and (not want_tags or want_tags & {t.lower() for t in c.tags})]
+            return rows[:limit]
         out: list[Contact] = []
         params: dict = {"locationId": self._loc(config), "limit": 100}
         pages = 0
@@ -2067,7 +2246,7 @@ class HighLevel(Provider):
         cal_http = copy.copy(http)
         if hasattr(cal_http, "extra_headers"):
             cal_http.extra_headers = {**cal_http.extra_headers, "Version": "2021-04-15"}
-        else:
+        elif hasattr(cal_http, "headers"):
             cal_http.headers = {**cal_http.headers, "Version": "2021-04-15"}
         loc, now = self._loc(config), dt.datetime.now(dt.timezone.utc)
         try:
