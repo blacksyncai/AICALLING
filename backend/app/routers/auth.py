@@ -66,6 +66,7 @@ def org_to_dict(o: Organization) -> dict:
         "timezone": o.timezone or DEFAULT_TIMEZONE,
         "lead_finder_enabled": o.lead_finder_enabled is not False,
         "models_unlocked": o.models_unlocked is True,
+        "fact_card_enabled": o.fact_card_enabled is True,
         "industry": o.industry,
         "onboarding": o.onboarding or None,
         "lead_credits": o.lead_credits_balance or 0,

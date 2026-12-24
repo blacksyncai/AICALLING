@@ -329,6 +329,47 @@ async def update_business_profile(body: ProfilePatch, ctx: CtxDep, db: DbDep):
     return profile_to_dict(p)
 
 
+class FactCardIn(BaseModel):
+    card: dict
+
+
+def _card_payload(org, p: BusinessProfile | None) -> dict:
+    from app.agent import brain
+
+    card = brain.clean_card(p.fact_card if p else None)
+    shown = {k: v for k, v in card.items() if k != "needs_review"}
+    return {"card": card, "enabled": bool(getattr(org, "fact_card_enabled", False)),
+            "preview": brain.render(shown) if brain.usable(shown) else ""}
+
+
+@router.get("/fact-card")
+async def get_fact_card(ctx: CtxDep, db: DbDep):
+    """The account's fact card, whether calls use it yet (an admin switch), and the prompt text it becomes."""
+    return _card_payload(ctx.org, await get_profile(db, ctx.org.id))
+
+
+@router.put("/fact-card")
+async def save_fact_card(body: FactCardIn, ctx: CtxDep, db: DbDep):
+    from app.agent import brain
+
+    p = await _get_or_create(db, ctx.org.id)
+    p.fact_card = brain.clean_card(body.card) or None
+    await db.commit()
+    log.info("fact_card_saved", org_id=str(ctx.org.id), fields=len(p.fact_card or {}))
+    return _card_payload(ctx.org, p)
+
+
+@router.post("/fact-card/draft")
+async def draft_fact_card(ctx: CtxDep, db: DbDep):
+    """A suggested card from the business profile and website facts. Not saved; every field is marked for review."""
+    from app.services.fact_card import draft_with_ai
+
+    p = await get_profile(db, ctx.org.id)
+    if p is None or not (p.name or p.description or p.knowledge):
+        raise HTTPException(status_code=400, detail="Add your business name or scan your website first.")
+    return {"card": await draft_with_ai(p)}
+
+
 @router.post("/analyze")
 async def analyze(body: AnalyzeIn, ctx: CtxDep, db: DbDep):
     if body.website is not None and body.website.strip():

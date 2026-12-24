@@ -83,6 +83,8 @@ class OrgPatch(BaseModel):
     lead_credits_unlimited: bool | None = None
     # Flash-family models available to this account's agents.
     models_unlocked: bool | None = None
+    # Call brain step 1: this account's fact card goes into its call prompts.
+    fact_card_enabled: bool | None = None
 
 
 class LeadCreditGrant(BaseModel):
@@ -320,6 +322,9 @@ async def update_org(org_id: uuid.UUID, body: OrgPatch, _: AdminDep, db: DbDep):
         org.lead_credits_unlimited = body.lead_credits_unlimited
     if body.models_unlocked is not None:
         org.models_unlocked = body.models_unlocked
+    if body.fact_card_enabled is not None:
+        org.fact_card_enabled = body.fact_card_enabled
+        log.info("fact_card_switch", org_id=str(org.id), enabled=body.fact_card_enabled)
     await db.commit()
     return org_to_dict(org)
 

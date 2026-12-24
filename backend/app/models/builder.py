@@ -40,6 +40,9 @@ class BusinessProfile(Base):
     knowledge: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Proposed changes from a rescan, awaiting review: [{"id", "section", "action": "add"|"remove", "item"}]
     pending_changes: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Who the agents represent, in short structured facts (app/agent/brain.py): company name, what an
+    # abbreviation stands for, who's calling, allowed and forbidden claims…
+    fact_card: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Re-scan the website every N days (None = only when asked).
     auto_refresh_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

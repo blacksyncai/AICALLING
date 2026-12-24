@@ -38,6 +38,9 @@ class Organization(Base):
     lead_finder_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # Flash-family models (app.agent.models.requires_unlock) unlocked for this account by the team.
     models_unlocked: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Call brain: the business profile's fact card goes into this account's call prompts (admin switch, off by
+    # default while it's tested; see app/agent/brain.py).
+    fact_card_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # Cal.com calendar new agents start with: {event_type_id, api_key_enc, timezone} (set from an agent's editor).
     calendar_default: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # The account's own model provider key (Mistral), encrypted, and the platform model to fall back to:

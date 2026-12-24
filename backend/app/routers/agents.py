@@ -33,7 +33,7 @@ _EDITABLE = (
     "voicemail_action", "voicemail_message", "screener_action",
     "transfer_mode", "transfer_handoff", "transfer_ring_seconds",
     "extraction_fields", "success_criteria", "builder", "ai_disclosure", "caller_number", "record_calls",
-    "opener_variants",
+    "opener_variants", "fact_card_overrides",
 )
 MAX_OPENER_VARIANTS = 3
 
@@ -95,6 +95,7 @@ class AgentUpdate(BaseModel):
     system_prompt: str | None = None
     first_message: str | None = None
     opener_variants: list[str] | None = None
+    fact_card_overrides: dict | None = None
     knowledge_base: str | None = None
     language: str | None = None
     llm_model: str | None = None
@@ -166,6 +167,7 @@ def agent_to_dict(a: Agent, stats: dict | None = None) -> dict:
         **{k: getattr(a, k) for k in _EDITABLE},
         "extraction_fields": a.extraction_fields or [],
         "opener_variants": a.opener_variants or [],
+        "fact_card_overrides": a.fact_card_overrides or {},
         "voice_tuning": a.voice_tuning or {},
         "calendar_timezone": a.calendar_timezone or "",
         "voicemail_action": a.voicemail_action or "hang_up",
@@ -305,6 +307,11 @@ async def update_agent(agent_id: uuid.UUID, body: AgentUpdate, ctx: CtxDep, db: 
 
         if agent.template not in entitlements.EXEMPT_TEMPLATES:
             await entitlements.check_agent_activation(db, ctx.org, agent.id)
+    if "fact_card_overrides" in changes:
+        from app.agent.brain import clean_card
+
+        changes["fact_card_overrides"] = {k: v for k, v in clean_card(changes["fact_card_overrides"]).items()
+                                          if k != "needs_review"} or None
     if "opener_variants" in changes:
         lines = [" ".join(str(x or "").split())[:600] for x in changes["opener_variants"]]
         lines = [x for x in lines if x]

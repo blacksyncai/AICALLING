@@ -391,6 +391,7 @@ export interface Org {
   lead_finder_enabled?: boolean;
   /** Request-only (Flash) models unlocked for this account by the team. */
   models_unlocked?: boolean;
+  fact_card_enabled?: boolean;
   /** Industry chosen at free-trial onboarding (agent catalog key). */
   industry?: string | null;
   onboarding?: { goals?: string[]; other_goal?: string; team_size?: string | null; trial_credits?: number } | null;

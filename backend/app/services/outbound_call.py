@@ -127,7 +127,7 @@ def _us_number_missing_1(digits: str) -> bool:
 
 def _build_metadata(call_log: CallLog, agent: Agent | None, variables: dict, call_type: str,
                     lead: Lead | None, max_seconds: int | None = None, pronunciations: list | None = None,
-                    text_tools: list | None = None) -> str:
+                    text_tools: list | None = None, fact_card: dict | None = None) -> str:
     meta: dict = {
         "call_log_id": str(call_log.id),
         "call_type": call_type,
@@ -147,6 +147,8 @@ def _build_metadata(call_log: CallLog, agent: Agent | None, variables: dict, cal
         meta["agent"] = with_pronunciations(agent_to_runtime(agent), pronunciations)
         if text_tools:
             meta["agent"]["text_tools"] = text_tools
+        if fact_card:
+            meta["agent"]["fact_card"] = fact_card
         variants = [v for v in (agent.opener_variants or []) if isinstance(v, str) and v.strip()]
         if variants and call_type == "outbound" and (agent.first_message or "").strip():
             # Opener A/B test: this call opens with one line picked at random; the call remembers which.
@@ -446,8 +448,10 @@ class CallService:
         await db.flush()
         variables = {"name": "there", **(variables or {})}
         from app.agent.runtime import account_pronunciations
+        from app.services.fact_card import card_for
         metadata = _build_metadata(call_log, agent, variables, "web", None,
-                                   pronunciations=await account_pronunciations(db, agent.org_id if agent else None))
+                                   pronunciations=await account_pronunciations(db, agent.org_id if agent else None),
+                                   fact_card=await card_for(db, agent))
         if record and settings.recordings_ready:
             from app.services import recordings
 
@@ -619,10 +623,12 @@ class CallService:
             conns = (await db.execute(select(CrmConnection).where(CrmConnection.org_id == org.id))).scalars().all()
             variables = crm_vars.apply(variables, lead, agent, list(conns))
         from app.agent.runtime import account_pronunciations
+        from app.services.fact_card import card_for
         from app.services.texting import tools_for as _text_tools
         metadata = _build_metadata(call_log, agent, variables, "outbound", lead, max_seconds=max_seconds,
                                    pronunciations=await account_pronunciations(db, agent.org_id if agent else None),
-                                   text_tools=await _text_tools(db, agent))
+                                   text_tools=await _text_tools(db, agent),
+                                   fact_card=await card_for(db, agent))
         if record and carrier in ("signalwire", "plivo") and settings.recording_via_twilio:
             # Twilio-recording mode: carriers off the Twilio trunk are recorded in our worker instead.
             call_log.recording_key = recordings.key_for(org.id, call_log.id)

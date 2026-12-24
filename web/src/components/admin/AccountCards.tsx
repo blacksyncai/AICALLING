@@ -143,12 +143,12 @@ export function LedgerCard({ org }: { org: AdminOrgDetail }) {
 export function SettingsCard({ org, refresh }: Props) {
   const toast = useToast();
   const [name, setName] = useState(org.name);
-  const [saving, setSaving] = useState<"name" | "unlimited" | "models" | "status" | null>(null);
+  const [saving, setSaving] = useState<"name" | "unlimited" | "models" | "factcard" | "status" | null>(null);
   const [confirmStatus, setConfirmStatus] = useState(false);
 
   useEffect(() => setName(org.name), [org.name]);
 
-  const save = async (key: "name" | "unlimited" | "models" | "status", body: Record<string, unknown>, msg: string) => {
+  const save = async (key: "name" | "unlimited" | "models" | "factcard" | "status", body: Record<string, unknown>, msg: string) => {
     setSaving(key);
     try {
       await patch(`/api/admin/orgs/${org.id}`, body);
@@ -197,6 +197,13 @@ export function SettingsCard({ org, refresh }: Props) {
           onChange={(v) => saving !== "models" && save("models", { models_unlocked: v }, v ? "Flash models unlocked" : "Flash models locked")}
           label="Unlock Flash models"
           description="Lets this account's agents use the on-request BlackSync Flash models (Droq, Flash, Flash 2.1, Flash Plus, Flash Pro, Ultra Fast)."
+        />
+
+        <Toggle
+          checked={!!org.fact_card_enabled}
+          onChange={(v) => saving !== "factcard" && save("factcard", { fact_card_enabled: v }, v ? "Fact card on for calls" : "Fact card off for calls")}
+          label="Use the fact card on calls (testing)"
+          description="Adds the account's fact card (Knowledge → Fact card) to every call: who they are, what their abbreviation means, safe general answers. Off by default; turn on only after test calls."
         />
 
         <div className="flex flex-col gap-3 rounded-lg border border-zinc-200 p-3 sm:flex-row sm:items-center sm:justify-between">

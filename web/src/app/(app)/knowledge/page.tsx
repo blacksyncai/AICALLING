@@ -4,6 +4,7 @@ import { BookOpen, ExternalLink, Globe, Pencil, RefreshCw, Sparkles, Upload } fr
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
+import { FactCard } from "@/components/knowledge/FactCard";
 import { KnowledgeSections } from "@/components/knowledge/KnowledgeSections";
 import { PendingChanges } from "@/components/knowledge/PendingChanges";
 import { RevisionHistory } from "@/components/knowledge/RevisionHistory";
@@ -208,6 +209,8 @@ export default function KnowledgePage() {
           </div>
         )}
       </Card>
+
+      <FactCard />
 
       {profile.pending_changes.length > 0 && (
         <PendingChanges

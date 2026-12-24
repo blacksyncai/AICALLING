@@ -191,6 +191,11 @@ async def runtime_for(db, agent, *, secrets: bool = False) -> dict:
     """agent_to_runtime plus the account-wide pronunciations (applied after the agent's own)."""
     cfg = with_pronunciations(agent_to_runtime(agent, secrets=secrets),
                               await account_pronunciations(db, getattr(agent, "org_id", None)))
+    from app.services.fact_card import card_for
+
+    card = await card_for(db, agent)
+    if card:
+        cfg["fact_card"] = card
     if secrets and getattr(agent, "org_id", None):
         from app.services.llm_keys import runtime_llm
 
@@ -495,8 +500,12 @@ def build_instructions(cfg: dict, variables: dict | None, channel: str = "phone"
     # before the script than after it (measured on the default fast model).
     variables = with_derived(variables)
     script = render_vars(cfg.get("system_prompt", ""), variables).strip()
+    from app.agent import brain
+
+    card = cfg.get("fact_card") if brain.usable(cfg.get("fact_card")) else None
     parts = [conversation_rules(cfg),
              outbound_call_handling(cfg) if channel == "phone" and call_type == "outbound" else "",
+             brain.render(card, cfg) if card else "",
              ("# YOUR ROLE AND SCRIPT\n" + script) if script else "", guardrails(cfg), _tools_block(cfg, channel)]
 
     from app.agent.expressions import instructions as expression_instructions

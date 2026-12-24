@@ -46,6 +46,8 @@ class Agent(Base):
     first_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
     # Opener A/B test: alternate first lines. Each outbound call picks one of first_message + these at random.
     opener_variants: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Fact card fields that differ for this agent (a second brand on the same account); see app/agent/brain.py.
+    fact_card_overrides: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     knowledge_base: Mapped[str] = mapped_column(Text, nullable=False, default="")
     language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
 
