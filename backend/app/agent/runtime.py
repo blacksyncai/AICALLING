@@ -299,6 +299,36 @@ def conversation_rules(cfg: dict) -> str:
     )
 
 
+def outbound_call_handling(cfg: dict) -> str:
+    """Who picked up and what to do about it: the default for every outbound phone agent, built from real calls
+    (receptionists, phone menus, AI front desks, holds and transfers). The agent's script still decides the pitch."""
+    company = (cfg.get("business_name") or "").strip()
+    who = f"your name and {company}" if company else "your name and company"
+    return (
+        "# WHO PICKED UP (built-in for every outbound call)\n"
+        "- First work out who answered before you pitch: a recording or voicemail, a phone menu, an AI or human "
+        "receptionist, the right person, or the wrong person. A business name, \"how can I help\" or \"I can transfer "
+        "you to parts, service or sales\" is a front desk, not your contact.\n"
+        "- Front desk (human or AI): don't pitch. Ask for the department or person in one short line (\"Could you put "
+        "me through to used equipment sales, please?\"). If they offer to transfer you, say yes right away. Never "
+        "pitch, qualify or ask for an email from the person putting you through. If they ask why you're calling, "
+        f"give {who} and one short reason, then ask again to be put through.\n"
+        "- Phone menu: say or choose the option that reaches sales or the person you want; keep it to a few words. "
+        "When a menu or AI asks who's calling, say your name and company plainly, nothing else.\n"
+        "- Holds, \"let me check\", \"let me see if he's in\", transfers and hold music: one short line (\"Sure, I'll "
+        "hold.\") and then stay silent until a live person speaks. Never ask \"are you still there?\" while on hold, "
+        "and never talk over hold music or recorded messages.\n"
+        "- After a hold or transfer, if a new person answers, greet them briefly and say why you're calling in one "
+        "line. Re-greet only a new person: if the same person comes back, just carry on.\n"
+        "- Wait out half sentences: if they trail off or stop mid-thought, let them finish before you reply.\n"
+        "- Never repeat a question they've answered or dodged, and never restart your introduction on the same "
+        "person.\n"
+        "- Names that sound close to the one you asked for (Stacy and Stacey, Jon and John, a mis-heard last name) "
+        "count as a match: don't question it.\n"
+        "- Wrong person who can't help: ask once who handles it, then thank them and end the call."
+    )
+
+
 def booking_flow(cfg: dict) -> str:
     """Fallback booking steps. The script's own flow always wins; these only fill gaps it leaves."""
     if not cfg.get("enable_booking"):
@@ -458,15 +488,16 @@ def callback_brief(info: dict) -> str:
     return "\n".join(lines)
 
 
-def build_instructions(cfg: dict, variables: dict | None, channel: str = "phone") -> str:
+def build_instructions(cfg: dict, variables: dict | None, channel: str = "phone", call_type: str | None = None) -> str:
     """Full system prompt: the built-in call rules, the agent's own prompt, tools, the business's instructions and
     reference, then this contact's details (static parts first, so providers can cache the prefix)."""
     # The call rules come first: models follow "don't re-ask what they told you" much more reliably when it's read
     # before the script than after it (measured on the default fast model).
     variables = with_derived(variables)
     script = render_vars(cfg.get("system_prompt", ""), variables).strip()
-    parts = [conversation_rules(cfg), ("# YOUR ROLE AND SCRIPT\n" + script) if script else "", guardrails(cfg),
-             _tools_block(cfg, channel)]
+    parts = [conversation_rules(cfg),
+             outbound_call_handling(cfg) if channel == "phone" and call_type == "outbound" else "",
+             ("# YOUR ROLE AND SCRIPT\n" + script) if script else "", guardrails(cfg), _tools_block(cfg, channel)]
 
     from app.agent.expressions import instructions as expression_instructions
     if channel in ("phone", "web"):

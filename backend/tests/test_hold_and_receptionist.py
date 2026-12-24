@@ -44,3 +44,12 @@ def test_reply_delay_seconds():
     t = voice_tuning({"reply_delay_seconds": 0.8, "responsiveness": 0.9})
     assert t["min_delay"] == 0.8 and t["max_delay"] >= 2.3
     assert voice_tuning({"reply_delay_seconds": 9})["min_delay"] == 2.0
+
+
+def test_outbound_calls_get_the_call_handling_block():
+    from app.agent.runtime import build_instructions
+
+    cfg = {"system_prompt": "Pitch financing.", "business_name": "Acme"}
+    assert "# WHO PICKED UP" in build_instructions(cfg, {}, channel="phone", call_type="outbound")
+    assert "# WHO PICKED UP" not in build_instructions(cfg, {}, channel="phone", call_type="inbound")
+    assert "# WHO PICKED UP" not in build_instructions(cfg, {}, channel="web")

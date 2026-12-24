@@ -24,6 +24,19 @@ BOOKING_CLAIM = re.compile(
     r"|booked you|(?:it['’]s|that['’]s|you['’]re) (?:all )?booked"
     r"|(?:i['’]ll|i will|we['’]ll) send (?:you |over )?(?:the|an|a|your)(?: calendar)? invite"
     r"|invite is on (?:its|the) way|(?:i['’]ve |just )sent (?:you )?(?:the|an|a)(?: calendar)? invite)\b", re.IGNORECASE)
+# The same glued seam behind an ellipsis: "Do you have a quick minute?...We need to get email." (Dec 23, Nexlink),
+# or a whole reply that is a note: "...We should wait for them to answer."
+_ELLIPSIS_SEAM = re.compile(r"(?:(?<=[a-z0-9.?!])|^\s*)(?:\.{2,}|…)\s*(?=[A-Z])")
+# Planning said as a sentence of its own: the model talking to itself about the caller ("We need to get email.
+# Let's ask.", "We should wait for them to answer", "The caller hasn't said"). People on the phone say "I" and "you".
+_PLANNING = re.compile(
+    r"(?:^|(?<=[.!?]\s)|(?<=[.!?])|(?<=\n))\s*(?:"
+    r"We (?:should|need to|must|have to|will need to|'ll need to) (?:now )?(?:wait|ask|get|capture|collect|confirm"
+    r"|check|respond|answer|move on|end the call|book|keep|follow|note|record|clarify|acknowledge|offer|transfer|stay)"
+    r"(?! (?:you|your|with|back|in touch|a time|that over)\b)"
+    r"|Let's (?:ask|wait|confirm|respond|check|move on|end|note|record|clarify|acknowledge|offer|capture|collect|get (?!you\b))"
+    r"|(?:Now |So )?(?:[Tt]he )?(?:caller|contact|lead|customer|prospect|user|receptionist) (?:said|says|asked|asks|wants|is|isn't|has|hasn't|didn't|needs|seems)\b"
+    r"|(?:Wait|Waiting) for (?:them|the (?:caller|contact|user|receptionist)) to\b)")
 _MARKERS = re.compile(r"[{}\[\]→]|\((?:Note|wait|waiting|pause|stop)|\bNote:|"
 r"<\||\b(?:assistant|user|system)\s*:|\bThe (?:assistant|user) (?:should|is|wants|said)",
                       re.IGNORECASE)
@@ -57,7 +70,8 @@ class SpeechGuard:
     def _find_cut(self) -> int | None:
         markers = self.buffer.replace("[laughter]", " " * 10) if self.expressions else self.buffer
         hits = [m.start() for m in (_SEAM.search(self.buffer), _MARKERS.search(markers),
-                                    _INTERNAL_NAMES.search(self.buffer), _NOTES.search(self.buffer)) if m]
+                                    _INTERNAL_NAMES.search(self.buffer), _NOTES.search(self.buffer),
+                                    _ELLIPSIS_SEAM.search(self.buffer), _PLANNING.search(self.buffer)) if m]
         claim = BOOKING_CLAIM.search(self.buffer) if self.no_booking_yet else None
         if claim:
             # Drop the whole sentence that makes the claim (and everything after it).

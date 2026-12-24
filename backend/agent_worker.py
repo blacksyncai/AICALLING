@@ -2150,7 +2150,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
         session.on("user_input_transcribed", _on_transcribed)
         session.on("user_state_changed", _on_user_state)
 
-    instructions = build_instructions(cfg, variables, channel=channel)
+    instructions = build_instructions(cfg, variables, channel=channel, call_type=call_type)
     tts_prewarmed = False
     if call_type in ("outbound", "inbound"):
         tts_prewarmed = _prewarm_tts(session_kwargs["tts"], ctx)

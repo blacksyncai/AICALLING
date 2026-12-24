@@ -100,3 +100,17 @@ def test_bracket_emotion_cues_from_the_script_are_spoken_not_dropped():
     assert clean("[emotion: curious] Still selling?") == "Still selling?"
     assert clean("[calm] Okay.") == "Okay."
     assert clean("Sure.[Call ended] bye") == "Sure."
+
+
+def test_spoken_planning_is_dropped():
+    """Dec 23 (Nexlink, Stacy Van call): gpt-oss said its own plan out loud."""
+    from app.agent.speech_guard import clean
+
+    assert clean("...We should wait for them to answer whether it's still available.") == ""
+    assert clean("Do you have a quick minute?...We need to get email. Let's ask.") == "Do you have a quick minute?"
+    assert clean("Got it. We need to confirm the time zone.") == "Got it."
+    assert clean("Sure. The caller said they are busy so we end.") == "Sure."
+    for fine in ["I need to check with my team and get back to you.", "We need to get you set up with the application.",
+                 "Let's get you the application.", "We should get back to you by Monday.", "Sure, I'll hold.",
+                 "Thanks, the contact person is Mike."]:
+        assert clean(fine) == fine
