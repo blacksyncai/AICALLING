@@ -196,6 +196,33 @@ def _clean_body(text: str) -> str:
 # ── AI replies ────────────────────────────────────────────────────────────────
 
 
+async def _ticket_was_offered(db, conv: SupportConversation) -> bool:
+    """The assistant may only open a ticket after offering one, or when the customer asked for one."""
+    rows = (await db.execute(select(SupportMessage).where(
+        SupportMessage.conversation_id == conv.id, SupportMessage.internal.is_(False)))).scalars().all()
+    return any((m.meta or {}).get("offer_ticket") for m in rows if m.sender in ("ai", "system")) or any(
+        "ticket" in (m.body or "").lower() for m in rows if m.sender == "customer")
+
+
+async def _ai_ticket(db, conv: SupportConversation, want: dict):
+    """Open the ticket the assistant asked for. Returns the system message that announces it."""
+    org = await db.get(Organization, conv.org_id)
+    user = await db.get(User, conv.user_id) if conv.user_id else None
+    try:
+        t = await core.create_ticket(db, org=org, user=user, subject=want["subject"], category=want["category"],
+                                     description="Opened by AI support.\n\n" + want["details"], conversation=conv)
+    except Exception as exc:
+        await db.rollback()
+        log.warning("support_ai_ticket_failed", conversation_id=str(conv.id), error=str(exc)[:200])
+        return await core.add_message(db, conv, sender="system", body=(
+            "I couldn't create the ticket just now. Please use Create a ticket below and the team will follow up."),
+            meta={"offer_ticket": True})
+    rows = (await db.execute(select(SupportMessage).where(SupportMessage.conversation_id == conv.id)
+                             .order_by(SupportMessage.seq.desc()).limit(1))).scalars().all()
+    log.info("support_ai_ticket_created", conversation_id=str(conv.id), ticket=t.number)
+    return rows[0] if rows else None
+
+
 async def _ai_events(conv_id: uuid.UUID, user_id: uuid.UUID):
     """Generate the AI reply for the newest customer message. Yields event dicts."""
     async with AsyncSessionLocal() as db:
@@ -247,11 +274,24 @@ async def _ai_events(conv_id: uuid.UUID, user_id: uuid.UUID):
                 "Sorry — I couldn't answer that just now. You can talk to a person or create a ticket and we'll follow up."),
                 meta={"offer_escalation": True, "offer_ticket": True})
         else:
-            body, offer = ai.clean(text)
+            body, offer, offer_ticket = ai.clean_all(text)
+            want = ai.ticket_request(text)
             meta = {"articles": [{"slug": a.slug, "title": a.title} for a in arts]}
             if offer:
                 meta["offer_escalation"] = True
-            msg = await core.add_message(db, conv, sender="ai", body=body, meta=meta, ai_epoch=epoch)
+            if offer_ticket and not conv.ticket_id:
+                meta["offer_ticket"] = True
+            if want and not await _ticket_was_offered(db, conv):
+                want = None  # only after the customer was offered one or asked for one
+                meta["offer_ticket"] = not conv.ticket_id
+            if want and conv.ticket_id:
+                want = None
+                body = (body + "\n\nThere's already a ticket for this conversation, so the team has it.").strip()
+            msg = await core.add_message(db, conv, sender="ai", body=body or "Creating a ticket for you now.",
+                                         meta=meta, ai_epoch=epoch)
+            if msg is not None and want:
+                yield {"type": "message", "message": (await _messages_out(db, [msg], False))[0]}
+                msg = await _ai_ticket(db, conv, want)
         if msg is None:
             yield {"type": "dropped"}  # a person took over while the AI was writing
             return

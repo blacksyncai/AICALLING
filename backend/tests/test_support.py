@@ -346,3 +346,86 @@ def test_ticket_records_whether_we_may_call(client, make_client, fake_ai):
     t2 = c.post("/api/support/tickets", json={"subject": "Billing question", "description": "Invoice copy please",
                                               "category": "billing", "call_ok": False}).json()
     assert t2["call_ok"] is False and t2["call_phone"] is None
+
+
+def _send(c, conv, text):
+    r = c.post(f"/api/support/conversations/{conv['id']}/messages", json={"body": text, "client_id": uuid.uuid4().hex})
+    assert r.status_code == 200, r.text
+    return r.json()["messages"]
+
+
+def test_ai_says_when_it_doesnt_know_and_creates_a_ticket_when_asked(client, make_client, fake_ai):
+    _, c = _customer(client, make_client, "Unsure Co")
+    fake_ai.reply = "I'm not sure about that, and I don't want to guess. Want me to create a ticket? [[OFFER_TICKET]]"
+    conv, r = _start(c, "Can my agent speak Klingon?")
+    ai_msg = r.json()["messages"][-1]
+    assert ai_msg["body"].endswith("Want me to create a ticket?") and ai_msg["meta"]["offer_ticket"]
+    system = fake_ai.calls[-1][0]["content"]
+    assert "Never guess or invent" in system and "[[CREATE_TICKET|" in system and "PRODUCT MAP" in system
+
+    fake_ai.reply = ("Creating a ticket for you now. [[CREATE_TICKET|agent_setup|Klingon language support|"
+                     "Customer wants their agent to speak Klingon and asked if it's supported.]]")
+    msgs = _send(c, conv, "Yes please")
+    assert [m["sender"] for m in msgs][-2:] == ["ai", "system"]
+    assert msgs[-2]["body"] == "Creating a ticket for you now." and "CREATE_TICKET" not in msgs[-2]["body"]
+    number = msgs[-1]["meta"]["ticket"]["number"]
+    mine = c.get("/api/support/tickets").json()["tickets"]
+    t = next(x for x in mine if x["number"] == number)
+    assert t["subject"] == "Klingon language support" and t["category"] == "agent_setup"
+    full = c.get(f"/api/support/tickets/{t['id']}").json()["ticket"]
+    assert "speak Klingon" in full["description"] and "Can my agent speak Klingon?" in full["description"]
+    kinds = [n["kind"] for n in client.get("/api/admin/support/notifications").json()["notifications"] if n["ticket_id"] == t["id"]]
+    assert "new_ticket" in kinds
+
+    # Asking again doesn't open a second ticket.
+    _send(c, conv, "Make another one")
+    assert len(c.get("/api/support/tickets").json()["tickets"]) == 1
+
+
+def test_ai_cannot_open_a_ticket_nobody_offered_or_asked_for(client, make_client, fake_ai):
+    _, c = _customer(client, make_client, "No Offer Co")
+    fake_ai.reply = "Done. [[CREATE_TICKET|billing|Refund|Wants a refund.]]"
+    _, r = _start(c, "Hello")
+    msg = r.json()["messages"][-1]
+    assert msg["sender"] == "ai" and msg["meta"]["offer_ticket"] and "CREATE_TICKET" not in msg["body"]
+    assert c.get("/api/support/tickets").json()["tickets"] == []
+    # Asking for one directly is enough.
+    fake_ai.reply = "Creating it now. [[CREATE_TICKET|billing|Refund request|Customer asked for a refund.]]"
+    conv, r = _start(c, "Please open a ticket for a refund")
+    assert r.json()["messages"][-1]["meta"]["ticket"]["number"]
+
+
+def test_support_ai_knows_later_features():
+    from app.services.support.kb_seed import ARTICLES
+
+    slugs = {a["slug"] for a in ARTICLES}
+    for s in ("bsa-speech-recognition", "smart-callbacks", "carrier-call-forwarding-codes", "gohighlevel-setup",
+              "import-from-crm-pipelines", "crm-script-variables", "connect-chatgpt-or-claude", "radar-automations",
+              "number-rotation-and-warmup", "hide-card-numbers", "do-not-call-and-opt-outs"):
+        assert s in slugs
+    crm = next(a for a in ARTICLES if a["slug"] == "connect-your-crm")
+    assert "Salesforce" in crm["body"] and "Lofty" in crm["body"]
+    terms = ai._terms("How do I import my GHL pipeline stages?")
+    assert "gohighlevel" in terms and "stage" in terms
+
+
+def test_support_search_finds_the_right_article(client):
+    async def go(db):
+        out = {}
+        for q in ("How do I forward my Verizon number?", "import contacts from a GHL pipeline stage",
+                  "my agent mishears names", "connect ChatGPT", "people calling me back"):
+            out[q] = [a.slug for a in await ai.search_articles(db, q)]
+        return out
+    found = _db(go)
+    assert "carrier-call-forwarding-codes" in found["How do I forward my Verizon number?"]
+    assert "import-from-crm-pipelines" in found["import contacts from a GHL pipeline stage"]
+    assert "words-to-listen-for" in found["my agent mishears names"]
+    assert "connect-chatgpt-or-claude" in found["connect ChatGPT"]
+    assert "smart-callbacks" in found["people calling me back"]
+
+
+def test_markers_never_show():
+    body, offer, ticket = ai.clean_all("Sure. [[OFFER_TICKET]] [[OFFER_PERSON]] [[CREATE_TICKET|other|x|y]]")
+    assert body == "Sure." and offer and ticket
+    assert ai.clean_all("Okay [[CREATE_TICKET|other|cut off")[0] == "Okay"
+    assert ai.ticket_request("[[CREATE_TICKET|nonsense|Subj|Details]]")["category"] == "other"

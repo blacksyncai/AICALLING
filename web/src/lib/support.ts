@@ -112,8 +112,9 @@ export const categoryLabel = (k: string) => TICKET_CATEGORIES.find(([v]) => v ==
 /** Text of an AI reply as it streams in: no escalation marker, no markdown (the chat shows plain text). */
 export const cleanAi = (t: string) =>
   t
-    .replace(/\[\[OFFER_PERSON\]\]/g, "")
-    .replace(/\[\[[A-Z_]*\]?$/, "")
+    .replace(/\[\[(OFFER_PERSON|OFFER_TICKET)\]\]/g, "")
+    .replace(/\[\[CREATE_TICKET[^\]]*(\]\]?|$)/g, "")
+    .replace(/\[\[?[A-Z_]*\]?$/, "")
     .replace(/\*\*|__/g, "")
     .replace(/^#{1,6}\s+/gm, "")
     .replace(/^(\s*)[*•]\s+/gm, "$1- ")

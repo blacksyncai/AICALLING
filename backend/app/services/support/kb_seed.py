@@ -435,6 +435,22 @@ _PREVIOUS_BODIES: dict[str, list[str]] = {
 }
 
 
+def _add_later_articles() -> None:
+    """Articles for later features, and refreshed copies of early ones (the old text still upgrades if unedited)."""
+    from app.services.support.kb_more import MORE_ARTICLES, UPDATED
+
+    have = {a["slug"] for a in ARTICLES}
+    ARTICLES.extend(a for a in MORE_ARTICLES if a["slug"] not in have)
+    for a in ARTICLES:
+        new = UPDATED.get(a["slug"])
+        if new and a["body"] != new["body"]:
+            _PREVIOUS_BODIES.setdefault(a["slug"], []).append(a["body"])
+            a.update(new)
+
+
+_add_later_articles()
+
+
 async def seed(db: AsyncSession) -> int:
     """Add articles the help center doesn't have yet (by slug) and refresh unedited copies of updated ones."""
     rows = {a.slug: a for a in (await db.execute(select(KbArticle))).scalars().all()}
