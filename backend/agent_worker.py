@@ -1658,8 +1658,9 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
         if fetched:
             # Keep what the dispatcher set for this call: the cap (credits / trial) and, for a recognized
             # callback, its brief and opening line (the stored agent's opening is written for outbound calls).
-            keep = {k: cfg[k] for k in ("max_duration_seconds", "callback") if cfg.get(k)}
-            if (cfg.get("callback") or cfg.get("opener_variant") is not None) and cfg.get("first_message"):
+            keep = {k: cfg[k] for k in ("max_duration_seconds", "callback", "caller_lookup_brief") if cfg.get(k)}
+            if (cfg.get("callback") or cfg.get("opener_variant") is not None or metadata.get("lookup_pending")) \
+                    and cfg.get("first_message"):
                 keep["first_message"] = cfg["first_message"]  # a callback's opening, or this call's A/B opener
             cfg = {**fetched, **keep}
     variables = metadata.get("variables") or {}
@@ -2761,6 +2762,49 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
             session.generate_reply(instructions="Greet the contact and begin the conversation.", **cue)
     except RuntimeError as exc:  # they hung up before the opening line (the session already closed)
         log.info("opening_skipped", room=ctx.room.name, reason=str(exc)[:80])
+    if call_type == "inbound" and metadata.get("lookup_pending") and run.call_log_id:
+        _keep(asyncio.create_task(_finish_caller_lookup(ctx, session, agent, cfg, variables, run.call_log_id)))
+
+
+async def _api_get(path: str, *, timeout: float = 5.0) -> httpx.Response:
+    return await _api_client().get(f"{settings.api_base_url}{path}", headers=settings.internal_headers, timeout=timeout)
+
+
+async def _finish_caller_lookup(ctx, session, agent, cfg: dict, variables: dict, call_log_id: str) -> None:
+    """The agent said the hold line ("give me a second while I pull up your info"): wait for the slow caller
+    lookup, give the agent what it found, then carry on the greeting."""
+    import time as _time
+    from app.agent.runtime import build_instructions
+
+    state: dict = {"status": "pending"}
+    deadline = _time.monotonic() + 9.0
+    while _time.monotonic() < deadline:
+        await asyncio.sleep(0.5)
+        try:
+            resp = await _api_get(f"/internal/calls/{call_log_id}/caller-lookup")
+            state = resp.json() if resp.status_code == 200 else {"status": "none"}
+        except Exception:
+            continue
+        if state.get("status") != "pending":
+            break
+    found = state.get("status") == "found" and isinstance(state.get("variables"), dict)
+    log.info("caller_lookup_late", room=ctx.room.name, found=found, status=state.get("status"))
+    try:
+        if found:
+            merged = {**variables, **{k: v for k, v in state["variables"].items() if v}}
+            variables.update(merged)
+            await agent.update_instructions(build_instructions({**cfg, "caller_lookup_brief": state.get("brief") or ""},
+                                                               merged, channel="phone", call_type="inbound"))
+            first = merged.get("first_name") or merged.get("name") or ""
+            session.generate_reply(instructions=(
+                "You now have the caller's details. Thank them for waiting"
+                + (f", greet {first} by first name" if first and first != "there" else "")
+                + " and ask how you can help. One or two short sentences."))
+        else:
+            session.generate_reply(instructions="Thank the caller for waiting and ask how you can help. One short sentence. "
+                                                "Don't mention looking anything up.")
+    except RuntimeError as exc:  # they hung up meanwhile
+        log.info("caller_lookup_late_skipped", room=ctx.room.name, reason=str(exc)[:80])
 
 
 async def _wait_for_sip_answer(ctx: JobContext, timeout: float = 50.0) -> None:

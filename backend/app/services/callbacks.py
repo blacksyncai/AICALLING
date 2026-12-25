@@ -334,7 +334,9 @@ async def set_settings(db: AsyncSession, org, body: dict) -> dict:
         agent = await db.get(Agent, uuid.UUID(out["fallback_agent_id"]))
         if agent is None or agent.org_id != org.id:
             raise ValueError("Pick one of your agents as the fallback.")
-    org.callback_settings = out
+    # Caller lookup settings live alongside (services/caller_lookup): keep them.
+    keep = {k: v for k, v in (org.callback_settings or {}).items() if k == "lookup"}
+    org.callback_settings = {**out, **keep}
     return out
 
 

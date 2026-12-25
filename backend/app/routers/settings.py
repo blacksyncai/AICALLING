@@ -529,6 +529,56 @@ async def save_pronunciations(body: PronunciationsIn, ctx: ManagerDep, db: DbDep
     return {"pronunciations": ctx.org.pronunciations or []}
 
 
+# ── Caller lookup (before the agent answers) ─────────────────────────────────
+
+
+@router.get("/caller-lookup")
+async def get_caller_lookup(ctx: CtxDep, db: DbDep):
+    """Look up inbound callers in a connected CRM and/or the account's own URL before the agent speaks."""
+    from sqlalchemy import select
+
+    from app.models.crm import CrmConnection
+    from app.services import caller_lookup
+    from app.services.crm.providers import PROVIDERS
+
+    conns = (await db.execute(select(CrmConnection).where(CrmConnection.org_id == ctx.org.id))).scalars().all()
+    crms = [{"key": c.provider, "name": PROVIDERS[c.provider].name} for c in conns
+            if c.provider in PROVIDERS and getattr(PROVIDERS[c.provider], "can_map_fields", False)]
+    return {**caller_lookup.settings_for(ctx.org), "crms": crms}
+
+
+@router.put("/caller-lookup")
+async def save_caller_lookup(body: dict, ctx: ManagerDep, db: DbDep):
+    from app.services import caller_lookup
+
+    try:
+        out = await caller_lookup.save(db, ctx.org, body or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    await db.commit()
+    return out
+
+
+@router.post("/caller-lookup/test")
+async def test_caller_lookup(body: dict, ctx: ManagerDep):
+    """Run the lookup for one phone number now, as an inbound call would (nothing is called or saved)."""
+    from app.services import caller_lookup
+    from app.services.contacts import normalize_phone
+
+    phone = normalize_phone(str((body or {}).get("phone") or ""))
+    if not phone:
+        raise HTTPException(status_code=400, detail="Enter a phone number to look up.")
+    cfg = caller_lookup.raw_settings(ctx.org)
+    if not (cfg["crm"] or cfg["url"]):
+        raise HTTPException(status_code=400, detail="Turn on a CRM or a lookup URL first.")
+    budget = caller_lookup.HOLD_SECONDS if cfg["hold"] else caller_lookup.LOOKUP_SECONDS
+    found = await caller_lookup.lookup(ctx.org.id, cfg, "+" + phone.lstrip("+"), "", budget=budget)
+    if not found:
+        return {"found": False, "budget_ms": int(budget * 1000)}
+    return {"found": True, "sources": found["sources"], "ms": found["ms"], "fields": found["variables"],
+            "notes": found["notes"], "within_instant_budget": found["ms"] <= caller_lookup.LOOKUP_SECONDS * 1000}
+
+
 # ── Smart Callback Recognition ────────────────────────────────────────────────
 
 

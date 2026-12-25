@@ -117,6 +117,18 @@ async def inbound_call(body: InboundCallIn, db: Annotated[AsyncSession, Depends(
     return routed
 
 
+@router.get("/calls/{call_log_id}/caller-lookup")
+async def caller_lookup_state(call_log_id: uuid.UUID, db: Annotated[AsyncSession, Depends(get_db)]):
+    """A slow caller lookup's answer, once it lands (the agent is saying the hold line meanwhile)."""
+    from app.models.call_log import CallLog
+
+    call = await db.get(CallLog, call_log_id)
+    if call is None:
+        raise HTTPException(status_code=404, detail="Call not found")
+    await db.refresh(call, ["extracted_data"])
+    return (call.extracted_data or {}).get("_caller_lookup") or {"status": "none"}
+
+
 @router.post("/calls/{call_log_id}/outcome")
 async def call_outcome(
     call_log_id: str,

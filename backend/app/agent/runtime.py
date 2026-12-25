@@ -525,6 +525,8 @@ def build_instructions(cfg: dict, variables: dict | None, channel: str = "phone"
 
     if isinstance(cfg.get("callback"), dict):
         parts.append(callback_brief(cfg["callback"]))
+    if cfg.get("caller_lookup_brief"):
+        parts.append(str(cfg["caller_lookup_brief"]))
 
     lang = cfg.get("language") or "en"
     if lang not in ("en", "multi"):

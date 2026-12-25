@@ -160,6 +160,23 @@ Every call from `GET /calls`, `GET /calls/{id}`, the `call.completed` webhook an
 - API and MCP reads return a link valid for 7 days, renewed on each read. Links in `call.completed` and in BlackSync CRM call activities last a year.
 - While the recording is still processing, the link answers `404` with `"error": "processing"` and `Retry-After: 30`.
 
+## Caller lookup (inbound calls)
+
+Phone Numbers → **Caller lookup**. Before the agent says hello, BlackSync looks the caller's number up in a connected
+CRM (GoHighLevel and the other CRMs that map fields) and/or a URL you host. What it finds fills the opening line's
+`{{fields}}` (`{{first_name}}`, `{{full_name}}`, any custom field by its slug, GoHighLevel's `{{stage}}`,
+`{{pipeline}}` and custom fields) and gives the agent a short note about the caller.
+
+- Time limit: 2 seconds before the agent answers. With **Give slow lookups more time** on, a lookup that isn't back
+  by then gets up to 8 seconds more: the agent says a hold line ("Give me just a second while I pull up your info"),
+  then greets the caller with what was found.
+- Your URL gets a POST: `{"event": "caller.lookup", "caller_phone": "+1…", "our_number": "+1…", "sent_at": "…"}`,
+  signed like webhooks (`X-BlackSync-Signature: sha256=<HMAC-SHA256 of the raw body with the lookup secret>`).
+- Reply `200` with `{"found": true, "first_name": "…", "full_name": "…", "email": "…", "fields": {"lead_source":
+  "Zillow"}, "notes": "…"}`. Anything else (404, `{"found": false}`, an error, too slow) means not found and the
+  agent answers as usual.
+- **Test a number** runs the lookup for one phone number and shows the fields and how long it took.
+
 ## Webhooks
 
 Register a URL under **Integrations → Webhooks**. Events:

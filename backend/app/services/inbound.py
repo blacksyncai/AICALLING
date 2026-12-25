@@ -201,6 +201,16 @@ async def route_call(db: AsyncSession, to_number: str, from_number: str, room: s
         return None
     cb = callbacks.settings_for(org)
     caller = normalize_phone(from_number or "")
+    # Caller lookup (connected CRM and/or the account's URL) runs alongside everything below.
+    from app.services import caller_lookup
+
+    lookup_cfg = caller_lookup.raw_settings(org)
+    lookup_task = None
+    if caller and (lookup_cfg["crm"] or lookup_cfg["url"]):
+        budget = caller_lookup.HOLD_SECONDS if lookup_cfg["hold"] else caller_lookup.LOOKUP_SECONDS
+        lookup_task = asyncio.create_task(caller_lookup.lookup(row.org_id, lookup_cfg, "+" + caller.lstrip("+"),
+                                                               row.number, budget=budget))
+    lookup_started = datetime.now(timezone.utc)
     match = None
     # Bandwidth numbers reach LiveKit only through the outbound-call bridge (a late hand-off isn't a callback).
     if cb["enabled"] and caller and row.carrier != "bandwidth":
@@ -219,6 +229,8 @@ async def route_call(db: AsyncSession, to_number: str, from_number: str, room: s
     elif cb["enabled"]:
         agent = await callbacks.original_agent(db, row.org_id, match, cb)
     if agent is None:
+        if lookup_task is not None:
+            lookup_task.cancel()
         if match is not None and not via_campaign:
             await callbacks.record_missed(db, row.org_id, match, caller or from_number, row.number, room,
                                           "no agent is available to answer callbacks")
@@ -288,17 +300,51 @@ async def route_call(db: AsyncSession, to_number: str, from_number: str, room: s
         task.add_done_callback(_BACKGROUND.discard)
     use_vars = lead is not None and (match is None or cb["use_variables"])
     variables = lead_variables(lead) if use_vars else {"phone": caller}
+    found, lookup_pending = None, False
+    if lookup_task is not None:
+        left = caller_lookup.LOOKUP_SECONDS - (datetime.now(timezone.utc) - lookup_started).total_seconds()
+        done, _ = await asyncio.wait({lookup_task}, timeout=max(0.05, left))
+        if done:
+            try:
+                found = lookup_task.result()
+            except Exception:
+                found = None
+        elif lookup_cfg["hold"]:
+            # Still looking: the agent says the hold line, and picks the answer up when it lands.
+            lookup_pending = True
+            call.extracted_data = {**(call.extracted_data or {}), "_caller_lookup": {"status": "pending"}}
+            await db.commit()
+            from app.services.outbound_call import _BACKGROUND
+
+            late = asyncio.create_task(caller_lookup.finish_late(call.id, lookup_task))
+            _BACKGROUND.add(late)
+            late.add_done_callback(_BACKGROUND.discard)
+        else:
+            lookup_task.cancel()
+    if found:
+        variables = {**variables, **{k: v for k, v in found["variables"].items() if v}}
+        call.extracted_data = {**(call.extracted_data or {}), "_caller_lookup": {
+            "status": "found", "sources": found["sources"], "ms": found["ms"]}}
+        await db.commit()
     log.info("inbound_call_routed", to=row.number, agent=agent.name, call_log_id=str(call.id), known_caller=bool(lead),
              callback=match.confidence if match else None, variables=sorted(variables)[:20])
     from app.agent.runtime import runtime_for
     cfg = await runtime_for(db, agent, secrets=True)
     cfg["max_duration_seconds"] = min(cfg.get("max_duration_seconds") or 600, max_seconds)
+    if found:
+        cfg["caller_lookup_brief"] = caller_lookup.brief(found)
+    if lookup_pending:
+        cfg["first_message"] = lookup_cfg["hold_line"] or caller_lookup.DEFAULT_HOLD_LINE
     if match is not None:
         info = callbacks.brief(match, org.name or "", cb)
         if not use_vars:
             info["first_name"] = ""
         cfg["callback"] = info
-        if not via_campaign or not (cfg.get("first_message") or "").strip():
+        if found and not info.get("first_name") and found["variables"].get("first_name"):
+            info["first_name"] = found["variables"]["first_name"]
+        if lookup_pending:
+            pass  # the hold line stays; the callback greeting would promise a name we don't have yet
+        elif not via_campaign or not (cfg.get("first_message") or "").strip():
             # The agent's own opening is written for calls it places ("Hi, this is Sofia calling about...").
             cfg["first_message"] = callbacks.greeting(info, cfg.get("language"))
     from app.services import telephony
@@ -307,5 +353,6 @@ async def route_call(db: AsyncSession, to_number: str, from_number: str, room: s
     trunk_id = outbound_trunk(await telephony.carrier_of(db, row.org_id, row.number))
     return {"agent": cfg, "agent_id": str(agent.id), "call_type": "inbound",
             "call_log_id": str(call.id), "variables": variables,
+            **({"lookup_pending": True} if lookup_pending else {}),
             # How the worker dials a teammate for a warm transfer: out through this number's carrier.
             **({"dial": {"trunk_id": trunk_id, "from": row.number}} if trunk_id else {})}
