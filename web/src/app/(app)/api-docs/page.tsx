@@ -253,7 +253,7 @@ const found = await r.json();
           <Table
             head={["Event", "When"]}
             rows={[
-              [<C key="a">call.completed</C>, "Every finished call: outcome, summary, sentiment, collected details, contact, agent, campaign"],
+              [<C key="a">call.completed</C>, "Every finished call: direction, caller number, outcome, summary, transcript, sentiment, collected details, contact, agent, campaign"],
               [<C key="b">meeting.booked</C>, "A call booked a meeting (meeting_time, meeting_link)"],
               [<C key="c">contact.qualified</C>, "A call ended with the person interested, qualified, booked or transferred"],
               [<C key="d">contact.created</C>, "A contact was added (import, form, API)"],

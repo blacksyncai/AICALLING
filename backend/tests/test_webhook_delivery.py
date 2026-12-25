@@ -159,3 +159,41 @@ def test_delivery_log_and_resend(client, make_client, monkeypatch):
     other = _login(make_client, other_email)
     assert other.get(f"/api/integrations/webhooks/{hook['id']}/deliveries").status_code == 404
     assert other.post(f"/api/integrations/webhooks/{hook['id']}/deliveries/{did}/resend").status_code == 404
+
+
+def test_call_completed_event_has_the_caller_number_and_transcript_for_inbound_calls(client, monkeypatch):
+    import asyncio
+    import uuid as _uuid
+    from datetime import datetime, timezone
+
+    from app.database import AsyncSessionLocal
+    from app.models.call_log import CallLog
+    from app.services import accounts, outbound_call
+
+    org_id = _uuid.UUID(client.get("/api/auth/me").json()["org"]["id"])
+    sent = []
+
+    async def fake_emit(org, event, data):
+        sent.append((event, data))
+    monkeypatch.setattr(accounts, "emit_event", fake_emit)
+    monkeypatch.setattr(outbound_call, "emit_event", fake_emit, raising=False)
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            call = CallLog(org_id=org_id, livekit_room_name=f"r-{_uuid.uuid4().hex}", call_type="inbound",
+                           status="completed", outcome="interested", summary="Asked about pricing.",
+                           from_phone="+15125550199", to_phone="+17373654598",
+                           transcript=[{"role": "user", "text": "Hi, how much is it?"},
+                                       {"role": "assistant", "text": "<emotion value=\"happy\"/>Happy to help."}],
+                           started_at=datetime.now(timezone.utc), ended_at=datetime.now(timezone.utc))
+            db.add(call)
+            await db.commit()
+            return call.id
+    call_id = asyncio.run(go())
+    asyncio.run(outbound_call.emit_call_events(call_id))
+    data = next(d for e, d in sent if e == "call.completed")
+    assert data["direction"] == "inbound" and data["caller_phone"] == "+15125550199"
+    assert data["contact_phone"] == "+15125550199" and data["our_number"] == "+17373654598"
+    assert data["to_phone"] == "+17373654598"  # unchanged for existing integrations
+    assert data["call_id"] == str(call_id) and data["summary"]
+    assert data["transcript"] == [{"role": "user", "text": "Hi, how much is it?"}, {"role": "assistant", "text": "Happy to help."}]

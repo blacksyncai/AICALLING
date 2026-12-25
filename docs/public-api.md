@@ -173,6 +173,11 @@ Register a URL under **Integrations → Webhooks**. Events:
 
 Body: `{"id": "evt_…", "event": "...", "created_at": "...", "data": {...}}`.
 
+`call.completed` data includes `call_id`, `direction` (`outbound`, `inbound` or `web`), `caller_phone` (the number
+that called in, inbound only), `contact_phone` (the other party on any call), `our_number`, `to_phone` (the number
+dialed: our own number on inbound calls), `summary`, `outcome`, `extracted_data`, `transcript`
+(`[{"role", "text"}]`) and `recording_url`. No polling needed.
+
 Headers:
 
 | Header | Value |

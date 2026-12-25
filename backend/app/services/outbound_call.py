@@ -1303,6 +1303,17 @@ async def repair_contact_statuses() -> int:
     return fixed
 
 
+def _transcript_for_event(turns) -> list[dict]:
+    """The call's transcript as [{role, text}], without voice tags."""
+    from app.routers.calls import _without_voice_tags
+
+    out = []
+    for t in _without_voice_tags(turns or []):
+        if isinstance(t, dict) and (t.get("text") or t.get("content")):
+            out.append({"role": t.get("role") or t.get("speaker") or "", "text": t.get("text") or t.get("content")})
+    return out
+
+
 async def emit_call_events(call_id: uuid.UUID) -> None:
     """call.completed for every finished phone call, plus meeting.booked when one was booked."""
     from app.database import AsyncSessionLocal
@@ -1346,6 +1357,14 @@ async def emit_call_events(call_id: uuid.UUID) -> None:
         "recording_url": recordings.link_for(call, recordings.STORED_LINK_TTL_SECONDS),
     }
     data["callback"] = bool(call.call_type == "inbound" and call.callback_match)
+    # Who called whom. to_phone stays as it was (the number dialed; our own number on inbound calls).
+    inbound = call.call_type == "inbound"
+    data["direction"] = call.call_type or "outbound"
+    data["from_phone"] = call.from_phone
+    data["caller_phone"] = call.from_phone if inbound else None
+    data["contact_phone"] = (call.from_phone if inbound else call.to_phone) or (lead.phone if lead else None)
+    data["our_number"] = call.to_phone if inbound else call.from_phone
+    data["transcript"] = _transcript_for_event(call.transcript)
     await emit_event(call.org_id, "call.completed", data)
     push = True
     if data["callback"]:  # the account can keep callback results out of its CRM
