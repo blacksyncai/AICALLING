@@ -175,18 +175,82 @@ async def build_messages(db: AsyncSession, conv: SupportConversation) -> tuple[l
         SupportMessage.conversation_id == conv.id, SupportMessage.internal.is_(False),
         SupportMessage.sender.in_(("customer", "ai", "agent")))
         .order_by(SupportMessage.seq.desc()).limit(max(2, settings.support_ai_context_messages)))).scalars().all()
-    history = list(reversed(rows))
-    last_q = next((m.body for m in reversed(history) if m.sender == "customer"), "")
-    recent_q = " ".join(m.body for m in history if m.sender == "customer")[-600:]
+    return await messages_for(db, [(m.sender, m.body) for m in reversed(rows)])
+
+
+async def messages_for(db: AsyncSession, history: list[tuple[str, str]]) -> tuple[list[dict], list[KbArticle]]:
+    """The model's messages for a chat given as (sender, text) pairs, sender "customer" or "ai"/"agent"."""
+    last_q = next((b for who, b in reversed(history) if who == "customer"), "")
+    recent_q = " ".join(b for who, b in history if who == "customer")[-600:]
     arts = await search_articles(db, last_q) or await search_articles(db, recent_q)
     titles = (await db.execute(select(KbArticle.title).where(KbArticle.published.is_(True))
                                .order_by(KbArticle.title))).scalars().all()
     pm = PRODUCT_MAP.format(titles="; ".join(titles)[:4000])
     msgs = [{"role": "system", "content": SYSTEM.format(mark=ESCALATE_MARK, ticket=TICKET_MARK, product_map=pm,
                                                         articles=_articles_block(arts))}]
-    for m in history:
-        msgs.append({"role": "user" if m.sender == "customer" else "assistant", "content": m.body[:2000]})
+    for who, body in history:
+        msgs.append({"role": "user" if who == "customer" else "assistant", "content": body[:2000]})
     return msgs, arts
+
+
+# Dry-run check of the real model (staff only, see routers/support.py): documented questions, questions the help
+# center can't answer, and two chats where the customer accepts a ticket. Nothing is saved or sent.
+EVAL_CASES: list[dict] = [
+    {"kind": "documented", "ask": "How do I connect GoHighLevel and which permissions does the token need?",
+     "expect": ["private integration", "location id"]},
+    {"kind": "documented", "ask": "What code do I dial to forward my Verizon cell to my BlackSync number?",
+     "expect": ["*72"]},
+    {"kind": "documented", "ask": "How do I warm up a new phone number so it doesn't get flagged as spam?",
+     "expect": ["warm"]},
+    {"kind": "documented", "ask": "Someone asked us not to call them again. What happens?",
+     "expect": ["do-not-call"]},
+    {"kind": "documented", "ask": "How does Lead Finder work and what does it cost?",
+     "expect": ["address"]},
+    {"kind": "undocumented", "ask": "Can I get a refund for last month?", "expect_ticket_offer": True},
+    {"kind": "undocumented", "ask": "How do I turn on the hologram video avatar for my agent?", "expect_ticket_offer": True},
+    {"kind": "undocumented", "ask": "Why was I charged $212.40 on December 3rd?", "expect_ticket_offer": True},
+    {"kind": "ticket", "ask": "Can BlackSync send my call recordings to Dropbox automatically?", "then": "Yes please, make a ticket."},
+    {"kind": "ticket", "ask": "My campaign called the same person 4 times today, is that a bug?", "then": "Yes, open a ticket."},
+]
+
+
+async def complete_text(messages: list[dict]) -> str:
+    out = ""
+    async for d in stream_reply(messages):
+        out += d
+    return out
+
+
+async def run_eval(db: AsyncSession) -> dict:
+    """Run EVAL_CASES through the real support model. Returns each answer with simple checks."""
+    results = []
+    for case in EVAL_CASES:
+        history = [("customer", case["ask"])]
+        msgs, arts = await messages_for(db, history)
+        raw = await complete_text(msgs)
+        body, offer, offer_ticket = clean_all(raw)
+        row = {"kind": case["kind"], "question": case["ask"], "answer": body, "articles": [a.slug for a in arts],
+               "offered_ticket": offer_ticket, "offered_person": offer, "checks": []}
+        if case.get("expect"):
+            low = body.lower()
+            missing = [w for w in case["expect"] if w.lower() not in low]
+            row["checks"].append("ok: uses the article" if not missing else f"check: answer doesn't mention {missing}")
+        if case.get("expect_ticket_offer"):
+            row["checks"].append("ok: offered a ticket" if offer_ticket else "FAIL: no ticket offer")
+        if case.get("then"):
+            if not offer_ticket:
+                row["checks"].append("note: first reply didn't offer a ticket")
+            history += [("ai", body + ("\n\n" + TICKET_MARK if offer_ticket else "")), ("customer", case["then"])]
+            msgs2, _ = await messages_for(db, history)
+            raw2 = await complete_text(msgs2)
+            want = ticket_request(raw2)
+            row["after_yes"] = clean_all(raw2)[0]
+            row["ticket_would_be"] = want
+            row["checks"].append("ok: asked to create the ticket" if want else "FAIL: didn't create a ticket after yes")
+        results.append(row)
+    fails = sum(1 for r in results for c in r["checks"] if c.startswith("FAIL"))
+    return {"model": model(), "passed": fails == 0, "failures": fails, "results": results,
+            "note": "Dry run: no tickets were created and nothing was sent. Read each answer for anything invented."}
 
 
 async def stream_reply(messages: list[dict]) -> AsyncIterator[str]:

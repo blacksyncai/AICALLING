@@ -20,7 +20,7 @@ import {
 } from "@/lib/support";
 import { cn } from "@/lib/utils";
 
-type Tab = "inbox" | "tickets" | "help";
+type Tab = "inbox" | "tickets" | "help" | "check";
 
 interface Summary {
   counts: Record<string, number>;
@@ -164,6 +164,7 @@ function SupportAdmin() {
           { value: "inbox", label: `Inbox${summary?.counts.waiting ? ` · ${summary.counts.waiting}` : ""}`, icon: <Inbox className="h-4 w-4" /> },
           { value: "tickets", label: "Tickets", icon: <TicketIcon className="h-4 w-4" /> },
           { value: "help", label: "Help Center", icon: <BookOpen className="h-4 w-4" /> },
+          { value: "check", label: "Test the AI", icon: <BookOpen className="h-4 w-4" /> },
         ]} />
       </div>
       {tab === "inbox" && <InboxTab tick={tick} openId={openConv} setOpenId={setOpenConv} staff={staff?.staff ?? []} me={staff?.me}
@@ -171,7 +172,69 @@ function SupportAdmin() {
       {tab === "tickets" && <TicketsTab tick={tick} openId={openTicket} setOpenId={setOpenTicket} staff={staff?.staff ?? []}
         openConv={(id) => { setTab("inbox"); setOpenConv(id); }} />}
       {tab === "help" && <HelpTab />}
+      {tab === "check" && <AiCheckTab />}
     </>
+  );
+}
+
+// ── Test the AI ───────────────────────────────────────────────────────────────
+
+interface CheckRow { kind: string; question: string; answer: string; articles: string[]; offered_ticket: boolean;
+  checks: string[]; after_yes?: string; ticket_would_be?: { category: string; subject: string; details: string } | null }
+interface CheckOut { model: string; passed: boolean; failures: number; note: string; results: CheckRow[] }
+
+/** Runs 10 test questions through the real support model. Nothing is saved, no ticket is made, nobody is notified. */
+function AiCheckTab() {
+  const [out, setOut] = useState<CheckOut | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  async function run() {
+    setBusy(true); setErr("");
+    try { setOut(await api<CheckOut>("/api/admin/support/ai-check")); }
+    catch (e) { setErr(e instanceof Error ? e.message : "The check failed."); }
+    finally { setBusy(false); }
+  }
+  return (
+    <Card className="p-5">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="font-medium text-zinc-900">Test the support AI</p>
+          <p className="text-sm text-zinc-500">10 questions: 5 from the help center, 3 it can't know, 2 where the customer accepts a ticket. Dry run: nothing is saved or sent.</p>
+        </div>
+        <Button onClick={run} disabled={busy}>{busy ? <Spinner /> : null} {out ? "Run again" : "Run the test"}</Button>
+      </div>
+      {err && <p className="mt-3 text-sm text-red-600">{err}</p>}
+      {out && (
+        <div className="mt-4 space-y-3">
+          <p className="text-sm">
+            <span className={out.passed ? "font-medium text-emerald-700" : "font-medium text-red-700"}>
+              {out.passed ? "All checks passed" : `${out.failures} check(s) failed`}
+            </span>{" "}
+            <span className="text-zinc-500">· {out.model} · {out.note}</span>
+          </p>
+          {out.results.map((r, i) => (
+            <div key={i} className="rounded-xl border border-zinc-200 p-3 text-sm">
+              <p className="text-xs uppercase tracking-wide text-zinc-400">{r.kind}</p>
+              <p className="font-medium text-zinc-900">{r.question}</p>
+              <p className="mt-1 whitespace-pre-line text-zinc-700">{r.answer}</p>
+              {r.after_yes !== undefined && (
+                <p className="mt-2 whitespace-pre-line text-zinc-700"><span className="text-zinc-400">After yes: </span>{r.after_yes}</p>
+              )}
+              {r.ticket_would_be && (
+                <p className="mt-1 text-zinc-500">Ticket it would open: [{r.ticket_would_be.category}] {r.ticket_would_be.subject}</p>
+              )}
+              <p className="mt-2 flex flex-wrap gap-1.5">
+                {r.checks.map((c, j) => (
+                  <span key={j} className={cn("rounded-full px-2 py-0.5 text-xs",
+                    c.startsWith("FAIL") ? "bg-red-50 text-red-700" : c.startsWith("ok") ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700")}>{c}</span>
+                ))}
+                {r.articles.length > 0 && <span className="text-xs text-zinc-400">articles: {r.articles.join(", ")}</span>}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
   );
 }
 

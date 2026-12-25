@@ -429,3 +429,24 @@ def test_markers_never_show():
     assert body == "Sure." and offer and ticket
     assert ai.clean_all("Okay [[CREATE_TICKET|other|cut off")[0] == "Okay"
     assert ai.ticket_request("[[CREATE_TICKET|nonsense|Subj|Details]]")["category"] == "other"
+
+
+def test_staff_ai_check_runs_the_real_model_path_without_saving_anything(client, make_client, monkeypatch):
+    monkeypatch.setattr(ai, "available", lambda: True)
+
+    async def stream(messages):
+        last = messages[-1]["content"]
+        if "Yes" in last:
+            yield "Creating it now. [[CREATE_TICKET|other|Test|Customer wants this.]]"
+        elif "refund" in last or "hologram" in last or "charged" in last or "Dropbox" in last or "bug" in last:
+            yield "I'm not sure about that. Want me to create a ticket? [[OFFER_TICKET]]"
+        else:
+            yield "Use a private integration token and your location id. Dial *72. Warm up new numbers. They're marked do-not-call. Search an address."
+    monkeypatch.setattr(ai, "stream_reply", stream)
+    before = client.get("/api/admin/support/tickets").json()
+    out = client.get("/api/admin/support/ai-check").json()
+    assert out["passed"] and len(out["results"]) == 10
+    assert out["results"][8]["ticket_would_be"]["subject"] == "Test"
+    assert client.get("/api/admin/support/tickets").json() == before  # nothing saved
+    _, c = _customer(client, make_client, "Not Staff Co")
+    assert c.get("/api/admin/support/ai-check").status_code in (401, 403)

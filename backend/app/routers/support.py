@@ -636,6 +636,18 @@ FILTERS = {
 }
 
 
+@admin_router.get("/ai-check")
+async def ai_check(admin: AdminDep, db: DbDep):
+    """Staff only: run the support AI's test questions against the real model. Saves nothing, sends nothing."""
+    if not ai.available():
+        raise HTTPException(status_code=503, detail="AI support isn't available (no model key).")
+    try:
+        return await ai.run_eval(db)
+    except Exception as exc:
+        log.warning("support_ai_check_failed", error=str(exc)[:200])
+        raise HTTPException(status_code=502, detail=f"The model call failed: {str(exc)[:160]}")
+
+
 @admin_router.get("/summary")
 async def staff_summary(admin: AdminDep, db: DbDep):
     await core.mark_present(db, admin.id)
