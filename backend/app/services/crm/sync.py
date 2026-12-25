@@ -101,7 +101,9 @@ def call_info(data: dict) -> CallInfo:
     base = (app_settings.app_url or "").rstrip("/")
     return CallInfo(
         call_id=str(data.get("call_id") or ""), outcome=data.get("outcome") or "", summary=data.get("summary") or "",
-        duration_seconds=int(data.get("duration_seconds") or 0), phone=data.get("to_phone") or "",
+        duration_seconds=int(data.get("duration_seconds") or 0),
+        # The other party: on inbound calls to_phone is our own number, so prefer contact_phone.
+        phone=data.get("contact_phone") or data.get("to_phone") or "",
         agent_name=data.get("agent_name") or "", meeting_time=data.get("meeting_time") or "",
         meeting_link=data.get("meeting_link") or "", started_at=started,
         url=f"{base}/calls/{data.get('call_id')}" if base and data.get("call_id") else "",
@@ -109,6 +111,7 @@ def call_info(data: dict) -> CallInfo:
         # Internal "_" keys (booking state, dial errors…) never go into CRM notes.
         extracted={k: v for k, v in (data.get("extracted_data") or {}).items() if not str(k).startswith("_")},
         direction="inbound" if data.get("direction") == "inbound" else "outbound",
+        # Text only: the call.completed event's transcript list isn't put into CRM notes.
         transcript=data.get("transcript") if isinstance(data.get("transcript"), str) else "",
         response_analysis=data.get("response_analysis") or {},
     )

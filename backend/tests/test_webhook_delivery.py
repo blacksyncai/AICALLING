@@ -197,3 +197,14 @@ def test_call_completed_event_has_the_caller_number_and_transcript_for_inbound_c
     assert data["to_phone"] == "+17373654598"  # unchanged for existing integrations
     assert data["call_id"] == str(call_id) and data["summary"]
     assert data["transcript"] == [{"role": "user", "text": "Hi, how much is it?"}, {"role": "assistant", "text": "Happy to help."}]
+
+
+def test_crm_sync_uses_the_caller_not_our_number_for_inbound_calls():
+    from app.services.crm.sync import call_info
+
+    info = call_info({"call_id": "x", "direction": "inbound", "to_phone": "+17373654598", "contact_phone": "+15125550199",
+                      "transcript": [{"role": "user", "text": "Hi"}, {"role": "assistant", "text": "Hello!"}]})
+    assert info.phone == "+15125550199" and info.direction == "inbound"
+    assert info.transcript == ""  # CRM notes keep their old contents
+    old = call_info({"call_id": "y", "to_phone": "+15125550100", "transcript": "Agent: hey"})
+    assert old.phone == "+15125550100" and old.transcript == "Agent: hey" and old.direction == "outbound"
