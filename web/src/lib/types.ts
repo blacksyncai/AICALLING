@@ -415,6 +415,8 @@ export interface Session {
   impersonating: boolean;
   memberships: { org_id: string; org_name: string; role: Role }[];
   auth_provider: "clerk" | "password";
+  /** Features switched on for this person in this account (e.g. Sparky while it rolls out). */
+  features?: { sparky?: boolean };
 }
 
 export interface Member extends User {

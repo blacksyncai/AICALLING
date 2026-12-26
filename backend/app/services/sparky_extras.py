@@ -150,7 +150,7 @@ async def send_due_reports(now: datetime | None = None) -> int:
             user, org = await db.get(User, r.user_id), await db.get(Organization, r.org_id)
             if user is None or org is None or not user.email:
                 continue
-            if sp.ADMIN_ONLY and not user.is_superadmin:
+            if not await sp.has_access(db, org.id, user):
                 continue  # Sparky isn't open to this person
             try:
                 data = await report_data(db, org.id, 1)
@@ -193,3 +193,42 @@ def follow_up_html(body: str, user, org) -> str:
     note = html.escape(f"Sent by {user.full_name or user.email} at {org.name}. Reply to this email to reach them.")
     return (f'<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#18181b;">{inner}'
             f'<p style="margin:24px 0 0 0;font-size:12px;color:#71717a;">{note}</p></div>')
+
+
+async def account_snapshot(db, ctx) -> str:
+    """A compact picture of the account for Sparky's system prompt, so it knows the agents, campaigns, numbers and
+    balance without spending steps looking them up (ids included, so it never has to ask for one)."""
+    from sqlalchemy import func, select
+
+    from app.models.agent import Agent
+    from app.models.billing import PhoneNumber
+    from app.models.campaign import Campaign
+    from app.models.crm import CrmConnection
+    from app.models.lead import Lead
+
+    org = ctx.org
+    agents = (await db.execute(select(Agent.id, Agent.name, Agent.status).where(Agent.org_id == org.id)
+                               .order_by(Agent.created_at.desc()).limit(15))).all()
+    camps = (await db.execute(select(Campaign.id, Campaign.name, Campaign.status, Campaign.direction)
+                              .where(Campaign.org_id == org.id, Campaign.status != "archived")
+                              .order_by(Campaign.created_at.desc()).limit(15))).all()
+    nums = (await db.execute(select(PhoneNumber.id, PhoneNumber.number, PhoneNumber.inbound_agent_id)
+                             .where(PhoneNumber.org_id == org.id, PhoneNumber.status == "active").limit(30))).all()
+    contacts = (await db.execute(select(func.count()).select_from(Lead).where(Lead.org_id == org.id))).scalar() or 0
+    crms = (await db.execute(select(CrmConnection.provider, CrmConnection.status)
+                             .where(CrmConnection.org_id == org.id))).all()
+    agent_names = {a.id: a.name for a in agents}
+    credits = "unlimited" if org.unlimited_credits else f"{float(org.credits_balance or 0):,.0f}"
+    lines = [f"Calling credits: {credits}. Contacts: {contacts:,}. Time zone: {org.timezone or 'America/New_York'}.",
+             f"Your role here: {ctx.role}. " + ("Can buy numbers and spend from the wallet." if ctx.can_manage else
+                                                 "A member: can't buy numbers or spend from the wallet; say an owner "
+                                                 "or admin can.")]
+    lines.append("Agents: " + ("; ".join(f"{a.name} [{a.status}] id={a.id}" for a in agents) or "none yet"))
+    lines.append("Campaigns: " + ("; ".join(f"{c.name} [{c.status}{', inbound' if c.direction == 'inbound' else ''}]"
+                                            f" id={c.id}" for c in camps) or "none yet"))
+    lines.append("Phone numbers: " + ("; ".join(
+        f"{n.number} id={n.id}" + (f" answers with {agent_names.get(n.inbound_agent_id, 'an agent')}"
+                                   if n.inbound_agent_id else "") for n in nums) or "none yet"))
+    lines.append("CRMs: " + (", ".join(f"{c.provider}{'' if c.status == 'connected' else ' (error)'}" for c in crms)
+                             or "none connected"))
+    return "\n".join(lines)

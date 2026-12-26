@@ -88,6 +88,8 @@ async def session_payload(db: AsyncSession, user: User, request: Request | None 
         .where(Membership.user_id == user.id).order_by(Organization.name)
     )).all()
     bound = await request_brand(db, request) if request else None
+    from app.routers.sparky import has_access as sparky_access
+
     return {
         "branding": await effective_brand(db, org.id) if org else public_brand(None),
         "user": user_to_dict(user),
@@ -97,6 +99,7 @@ async def session_payload(db: AsyncSession, user: User, request: Request | None 
         "memberships": [{"org_id": str(o.id), "org_name": o.name, "role": m.role} for m, o in rows
                         if not bound or o.id == bound.org_id],
         "auth_provider": "clerk" if settings.clerk_enabled else "password",
+        "features": {"sparky": await sparky_access(db, org.id if org else None, user)},
     }
 
 

@@ -79,6 +79,11 @@ DEFAULTS: dict = {
     "sales_booking_url": "https://cal.com/hamza-basal-v1hqkl/onboarding-call",
     "onboarding_booking_url": "https://cal.com/hamza-basal-v1hqkl/onboarding-call",
     "expert_booking_url": "https://cal.com/hamza-basal-v1hqkl/onboarding-call",
+    # Who gets Sparky: "admins" (BlackSync staff only), "beta" (staff + the accounts in sparky_beta_orgs) or "all".
+    "sparky_access": "admins",
+    "sparky_beta_orgs": [],
+    # Most Sparky replies one account can get per day (each reply may take several model steps).
+    "sparky_daily_limit": 300,
 }
 
 

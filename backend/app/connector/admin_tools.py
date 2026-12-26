@@ -579,3 +579,59 @@ async def admin_set_prospector_key(s: Session, args: dict) -> dict:
         raise ToolError(str(e.detail))
     return {"connected": out["connected"], "key_hint": out["key_hint"], "treg_balance_usd": out.get("balance_usd"),
             "note": "Prospector is on for every account."}
+
+
+@admin_tool("admin_sparky_access", "Who gets Sparky",
+            """Shows or changes who can use Sparky, the in-app assistant. mode: "admins" (BlackSync staff only),
+"beta" (staff + chosen accounts) or "all" (every account). add_account_id / remove_account_id manage the beta list.
+With no arguments it only shows the current setting. Changes are audited.""",
+            {"mode": {"type": "string", "enum": ["admins", "beta", "all"]},
+             "add_account_id": STR, "remove_account_id": STR}, read_only=False)
+async def admin_sparky_access(s: Session, args: dict) -> dict:
+    from app.services.billing import settings_store
+
+    mode = await settings_store.get(s.db, "sparky_access")
+    beta = [str(x) for x in (await settings_store.get(s.db, "sparky_beta_orgs") or [])]
+    changed = False
+    for key, add in (("add_account_id", True), ("remove_account_id", False)):
+        if args.get(key):
+            org = await _org(s, args, key)
+            if add and str(org.id) not in beta:
+                beta.append(str(org.id))
+            elif not add and str(org.id) in beta:
+                beta.remove(str(org.id))
+            changed = True
+    if changed:
+        await settings_store.set_value(s.db, "sparky_beta_orgs", beta, s.user.id, "Sparky beta accounts changed")
+    if args.get("mode") and args["mode"] != mode:
+        if args["mode"] not in ("admins", "beta", "all"):
+            raise ToolError('mode is "admins", "beta" or "all".')
+        mode = args["mode"]
+        await settings_store.set_value(s.db, "sparky_access", mode, s.user.id, f"Sparky access set to {mode}")
+        changed = True
+    if changed:
+        await s.db.commit()
+    names = {str(o.id): o.name for o in (await s.db.execute(
+        select(Organization).where(Organization.id.in_([uuid.UUID(x) for x in beta])))).scalars()} if beta else {}
+    return {"mode": mode, "beta_accounts": [{"id": x, "name": names.get(x)} for x in beta], "changed": changed,
+            "meaning": {"admins": "Only BlackSync staff see Sparky.",
+                        "beta": "Staff and the beta accounts listed see Sparky.",
+                        "all": "Every account sees Sparky."}[mode]}
+
+
+@admin_tool("admin_sparky_check", "Test Sparky",
+            """Runs Sparky's self-check in one account: about 11 real one-message chats against the real model (call
+review, pricing, daily report, meetings, staying on topic, ignoring instructions hidden in data, test calls,
+buying, follow-up emails, editing an opening line). Lookups run for real (read-only); anything that would change the
+account stops at its approval card and is never approved, so nothing is changed, sent, bought or dialed. Returns
+pass/fail per case with the tools used, the approval card and the reply. Takes a minute or two.""",
+            {"account_id": {"type": "string", "description": "The account to run it in (from admin_list_accounts)."},
+             "only": {"type": "array", "items": {"type": "string"}, "description": "Only these case names."}},
+            ["account_id"])
+async def admin_sparky_check(s: Session, args: dict) -> dict:
+    from app.routers.sparky import run_eval
+
+    org = await _org(s, args)
+    ctx = Context(user=s.user, org=org, role="superadmin")
+    only = [str(x) for x in args.get("only") or []] or None
+    return await run_eval(s.db, ctx, only)
