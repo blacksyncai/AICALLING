@@ -8,12 +8,13 @@
 
 import { motion } from "motion/react";
 import {
-  Briefcase, CalendarCheck, ChevronRight, Copy, Headset, Home, MoreHorizontal, Pin, PinOff, Plus, Power, Search, Sparkles, Trash2,
+  Briefcase, CalendarCheck, ChevronRight, Copy, FolderInput, Headset, Home, MoreHorizontal, Pin, PinOff, Plus, Power, Search, Sparkles, Trash2,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { useToast } from "@/components/toast";
+import { useSession } from "@/lib/session";
 import { del, post } from "@/lib/api";
 import type { Agent } from "@/lib/types";
 import { cn, timeAgo } from "@/lib/utils";
@@ -88,6 +89,10 @@ function AgentRow({ agent, onChanged }: { agent: Agent; onChanged: () => void })
   const [activating, setActivating] = useState(false);
   const live = agent.status === "active";
   const calls = agent.stats?.calls ?? 0;
+  const { session } = useSession();
+  const isDemo = agent.folder === "demo";
+  // Staff sort demo agents out of the main list; anyone can move one back out.
+  const canFolder = isDemo || !!session?.user.is_superadmin;
 
   // Go live; if something still needs fixing, open the agent where it lists them (with "Ignore and launch").
   async function activate() {
@@ -181,6 +186,18 @@ function AgentRow({ agent, onChanged }: { agent: Agent; onChanged: () => void })
             >
               <Copy className="h-4 w-4" /> Duplicate
             </button>
+            {canFolder && (
+              <button
+                className="flex w-full items-center gap-2 px-3 py-2 text-sm text-zinc-200 hover:bg-white/5"
+                onClick={async () => {
+                  setMenu(false);
+                  await post(`/api/agents/${agent.id}/folder`, { folder: isDemo ? "" : "demo" }).catch((e) => toast(e.message, "error"));
+                  onChanged();
+                }}
+              >
+                <FolderInput className="h-4 w-4" /> {isDemo ? "Move out of Demos" : "Move to Demos"}
+              </button>
+            )}
             <button
               className="flex w-full items-center gap-2 px-3 py-2 text-sm text-red-400 hover:bg-red-500/10"
               onClick={async () => {
@@ -215,22 +232,27 @@ function SearchBox({ value, onChange, placeholder, autoFocus }: { value: string;
   );
 }
 
-export type AgentView = "live" | "drafts" | "all";
+export type AgentView = "live" | "drafts" | "all" | "demos";
 
 export function AgentStack({ agents, onChanged, onNew, view, onView }: {
   agents: Agent[]; onChanged: () => void; onNew: () => void; view: AgentView; onView: (v: AgentView) => void;
 }) {
   const [query, setQuery] = useState("");
-  const liveCount = agents.filter((a) => a.status === "active").length;
-  const counts: Record<AgentView, number> = { live: liveCount, drafts: agents.length - liveCount, all: agents.length };
+  // Demo / test agents sit in their own tab, out of Live, Drafts and All.
+  const main = useMemo(() => agents.filter((a) => a.folder !== "demo"), [agents]);
+  const demoCount = agents.length - main.length;
+  const liveCount = main.filter((a) => a.status === "active").length;
+  const counts: Record<AgentView, number> = { live: liveCount, drafts: main.length - liveCount, all: main.length, demos: demoCount };
   const shown = useMemo(
-    () => agents.filter((a) => (view === "all" || (view === "live") === (a.status === "active")) && matches(a, query)),
-    [agents, query, view],
+    () => (view === "demos" ? agents.filter((a) => a.folder === "demo") : main.filter((a) => view === "all" || (view === "live") === (a.status === "active")))
+      .filter((a) => matches(a, query)),
+    [agents, main, query, view],
   );
   const tabs: { key: AgentView; label: string }[] = [
     { key: "live", label: "Live" },
     { key: "drafts", label: "Drafts" },
     { key: "all", label: "All" },
+    ...(demoCount > 0 || view === "demos" ? [{ key: "demos" as AgentView, label: "Demos" }] : []),
   ];
 
   return (
@@ -268,6 +290,9 @@ export function AgentStack({ agents, onChanged, onNew, view, onView }: {
           </button>
         </div>
         <SearchBox value={query} onChange={setQuery} placeholder={view === "drafts" ? "Search drafts…" : "Search agents…"} />
+        {view === "demos" && counts.demos > 0 && (
+          <p className="mt-3 text-xs text-zinc-500">Demo and test agents, kept out of your main list. They still work as before.</p>
+        )}
         {view === "drafts" && counts.drafts > 0 && (
           <p className="mt-3 text-xs text-zinc-500">Drafts aren&apos;t taking calls yet. Test them, then hit Activate to put them live.</p>
         )}
@@ -292,6 +317,8 @@ export function AgentStack({ agents, onChanged, onNew, view, onView }: {
                   </button>
                 )}
               </>
+            ) : view === "demos" ? (
+              "No demo agents."
             ) : (
               "No drafts — every agent is live."
             )}

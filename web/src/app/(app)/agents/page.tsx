@@ -26,8 +26,8 @@ function Agents() {
   const pathname = usePathname();
   const raw = useSearchParams().get("view");
   // The view lives in the URL so the sidebar's "Drafts" link opens it. With nothing live yet, start on drafts.
-  const live = agents?.filter((a) => a.status === "active").length ?? 0;
-  const view: AgentView = raw === "drafts" || raw === "all" || raw === "live" ? raw : agents && live === 0 ? "drafts" : "live";
+  const live = agents?.filter((a) => a.status === "active" && a.folder !== "demo").length ?? 0;
+  const view: AgentView = raw === "drafts" || raw === "all" || raw === "live" || raw === "demos" ? raw : agents && live === 0 ? "drafts" : "live";
   const setView = (v: AgentView) => router.replace(`${pathname}?view=${v}`, { scroll: false });
 
   return (

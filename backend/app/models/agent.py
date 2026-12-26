@@ -86,6 +86,8 @@ class Agent(Base):
     screener_action: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # Pinned agents list first on the Agents page.
     pinned: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # A folder on the Agents page: "demo" keeps demo / test agents out of the main list. None = the main list.
+    folder: Mapped[str | None] = mapped_column(String(32), nullable=True)
     max_duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=600)
     # What the agent does, as a short badge ("Expired Listings"). Set by the builder; when a person
     # edits it, specialty_custom is set and regeneration never overwrites it.

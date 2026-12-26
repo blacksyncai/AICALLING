@@ -635,3 +635,70 @@ async def admin_sparky_check(s: Session, args: dict) -> dict:
     ctx = Context(user=s.user, org=org, role="superadmin")
     only = [str(x) for x in args.get("only") or []] or None
     return await run_eval(s.db, ctx, only)
+
+
+@admin_tool("admin_sort_demo_agents", "Sort demo agents into the Demos folder",
+            """Splits an account's agents into the ones really working and the demo / test ones, and (with apply=true)
+moves the demo ones into the Agents page's Demos folder. An agent stays in the main list if, in the last `days` days
+(default 14), it made or took real phone calls (browser tests don't count), or it's on a running campaign, or it
+answers a phone number. keep_ids always stay; demo_ids always move. Only where the agent is listed changes: nothing
+is paused, edited or deleted, and "Move out of Demos" puts one back. Without apply it only shows the split.""",
+            {"account_id": STR, "days": {"type": "integer", "minimum": 1, "maximum": 90},
+             "apply": {"type": "boolean"},
+             "keep_ids": {"type": "array", "items": {"type": "string"}},
+             "demo_ids": {"type": "array", "items": {"type": "string"}}},
+            ["account_id"], read_only=False)
+async def admin_sort_demo_agents(s: Session, args: dict) -> dict:
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import or_
+
+    from app.models.agent import Agent
+    from app.models.billing import PhoneNumber
+    from app.models.call_log import CallLog
+    from app.models.campaign import Campaign
+
+    org = await _org(s, args)
+    days = _int(args, "days", 14, 1, 90)
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    keep_ids = {str(x) for x in args.get("keep_ids") or []}
+    demo_ids = {str(x) for x in args.get("demo_ids") or []}
+    agents = (await s.db.execute(select(Agent).where(Agent.org_id == org.id))).scalars().all()
+    calls = dict((await s.db.execute(
+        select(CallLog.agent_id, func.count()).where(
+            CallLog.org_id == org.id, CallLog.agent_id.isnot(None), CallLog.started_at >= since,
+            or_(CallLog.call_type.is_(None), CallLog.call_type != "web"))
+        .group_by(CallLog.agent_id))).all())
+    running = set((await s.db.execute(select(Campaign.agent_id).where(
+        Campaign.org_id == org.id, Campaign.status == "running", Campaign.agent_id.isnot(None)))).scalars())
+    inbound = set((await s.db.execute(select(PhoneNumber.inbound_agent_id).where(
+        PhoneNumber.org_id == org.id, PhoneNumber.status == "active",
+        PhoneNumber.inbound_agent_id.isnot(None)))).scalars())
+    keep, demo = [], []
+    for a in agents:
+        reasons = []
+        if calls.get(a.id):
+            reasons.append(f"{calls[a.id]} phone calls in {days} days")
+        if a.id in running:
+            reasons.append("on a running campaign")
+        if a.id in inbound:
+            reasons.append("answers a phone number")
+        if str(a.id) in keep_ids:
+            reasons.append("kept by hand")
+        row = {"id": str(a.id), "name": a.name, "status": a.status, "folder": a.folder or ""}
+        if str(a.id) in demo_ids or not reasons:
+            demo.append({**row, "why": "moved by hand" if str(a.id) in demo_ids else "no real activity"})
+        else:
+            keep.append({**row, "why": ", ".join(reasons)})
+    moved = 0
+    if args.get("apply"):
+        want = {d["id"] for d in demo}
+        for a in agents:
+            new = "demo" if str(a.id) in want else None
+            if (a.folder or None) != new:
+                a.folder = new
+                moved += 1
+        await s.db.commit()
+    return {"account": org.name, "days": days, "applied": bool(args.get("apply")), "changed": moved,
+            "main_list": sorted(keep, key=lambda r: r["name"].lower()),
+            "demos": sorted(demo, key=lambda r: r["name"].lower())}

@@ -195,6 +195,7 @@ def agent_to_dict(a: Agent, stats: dict | None = None) -> dict:
         "transfer_handoff": a.transfer_handoff or "",
         "transfer_ring_seconds": a.transfer_ring_seconds or 20,
         "pinned": bool(a.pinned),
+        "folder": a.folder or "",
         "calcom_key_set": bool(a.calcom_api_key_enc),
         "calendar_provider": a.calendar_provider or "calcom",
         "ai_disclosure": a.ai_disclosure is not False,
@@ -537,6 +538,22 @@ async def restore_version(agent_id: uuid.UUID, version_id: uuid.UUID, ctx: CtxDe
 
 class PinRequest(BaseModel):
     pinned: bool
+
+
+class FolderRequest(BaseModel):
+    folder: str = ""  # "demo" or "" (the main list)
+
+
+@router.post("/{agent_id}/folder")
+async def set_agent_folder(agent_id: uuid.UUID, body: FolderRequest, ctx: CtxDep, db: DbDep):
+    """Move an agent into the Demos folder or back to the main list. Only where it's listed changes."""
+    if body.folder not in ("", "demo"):
+        raise HTTPException(status_code=400, detail="Folder is 'demo' or empty.")
+    agent = await _get_agent(db, ctx, agent_id)
+    await db.execute(update(Agent).where(Agent.id == agent.id)
+                     .values(folder=body.folder or None, updated_at=agent.updated_at))
+    await db.commit()
+    return {"folder": body.folder}
 
 
 @router.post("/{agent_id}/pin")

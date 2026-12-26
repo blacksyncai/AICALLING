@@ -36,6 +36,8 @@ export interface Agent {
   voicemail_action?: "hang_up" | "leave_message" | "ignore";
   screener_action?: "answer" | "hang_up";
   pinned?: boolean;
+  /** "demo" = listed under the Agents page's Demos tab instead of the main list. */
+  folder?: string;
   voicemail_message?: string;
   transfer_number: string;
   transfer_mode?: "cold" | "warm";
