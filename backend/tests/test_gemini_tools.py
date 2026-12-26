@@ -48,11 +48,11 @@ def test_gemini_models_for_agents(monkeypatch):
     from app.config import settings
 
     monkeypatch.setattr(settings, "gemini_api_key", "", raising=False)
-    assert not {"gemini-2.5-flash", "gemini-2.5-flash-lite"} & {m["id"] for m in models.model_catalog()}
+    assert not {"gemini-3.5-flash-lite", "gemini-3.1-flash-lite"} & {m["id"] for m in models.model_catalog()}
     monkeypatch.setattr(settings, "gemini_api_key", "g-key", raising=False)
     catalog = {m["id"]: m for m in models.model_catalog()}
-    assert catalog["gemini-2.5-flash"]["provider"] == "Google" and "gemini-2.5-flash-lite" in catalog
-    key, base, temp = models.llm_endpoint("gemini-2.5-flash")
+    assert catalog["gemini-3.5-flash-lite"]["provider"] == "Google" and "gemini-3.1-flash-lite" in catalog
+    key, base, temp = models.llm_endpoint("gemini-3.5-flash-lite")
     assert key == "g-key" and base.startswith("https://generativelanguage.googleapis.com/") and temp
-    assert models.reasoning_effort_for("gemini-2.5-flash") == "none"
-    assert "gemini-2.5-flash" in models.NEEDS_USER_TURN
+    assert models.reasoning_effort_for("gemini-3.5-flash-lite") == "none"
+    assert "gemini-3.5-flash-lite" in models.NEEDS_USER_TURN

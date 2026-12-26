@@ -77,18 +77,18 @@ LLM_MODELS: list[dict] = [
         "recommended_for": ["general"],
     },
     {
-        "id": "gemini-2.5-flash",
+        "id": "gemini-3.5-flash-lite",
         "group": "recommended",
-        "name": "Gemini 2.5 Flash",
+        "name": "Gemini 3.5 Flash-Lite",
         "provider": "Google",
-        "description": "Google's fast Gemini model. Quick, natural replies and reliable tool use (booking, transfers).",
+        "description": "Google's newest fast Gemini. Quick, natural replies and reliable tool use (booking, transfers).",
         "speed": "fast",
         "tags": ["fast"],
         "recommended_for": ["general", "booking"],
     },
     {
-        "id": "gemini-2.5-flash-lite",
-        "name": "Gemini 2.5 Flash-Lite",
+        "id": "gemini-3.1-flash-lite",
+        "name": "Gemini 3.1 Flash-Lite",
         "provider": "Google",
         "description": "Google's lightest Gemini: the lowest latency and cost, for simple, high-volume scripts.",
         "speed": "fast",
@@ -233,7 +233,7 @@ GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GROQ_MODELS = {"qwen/qwen3.8-27b"}
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 # Google Gemini through its OpenAI-compatible endpoint (key: GEMINI_API_KEY, a Google AI Studio key).
-GEMINI_MODELS = {"gemini-2.5-flash", "gemini-2.5-flash-lite"}
+GEMINI_MODELS = {"gemini-3.5-flash-lite", "gemini-3.1-flash-lite"}
 MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
 # Mistral models, branded "BlackSync Flash" (Ministral 3B/8B/14B, Mistral Small, Mistral Medium).
 MISTRAL_MODELS = {"ministral-8b-latest", "ministral-3b-latest", "ministral-14b-latest", "mistral-small-latest",
@@ -256,7 +256,7 @@ def reasoning_effort_for(model_id: str | None) -> str | None:
     """Reasoning setting a live call wants: as little as the model allows (it's pure latency on a call)."""
     model_id = model_id or ""
     if model_id in GROQ_MODELS or model_id in GEMINI_MODELS:
-        return "none"  # Gemini 2.5 Flash thinks by default; "none" turns it off for live calls
+        return "none"  # Gemini Flash-Lite can think; "none" turns it off for live calls
     if model_id.startswith("gpt-oss"):
         return "low"
     if model_id in MISTRAL_REASONING_MODELS:

@@ -44,7 +44,7 @@ def _key() -> str:
 
 
 def _model(args: dict) -> str:
-    model = str(args.get("model") or settings.gemini_model or "gemini-2.5-pro").strip()
+    model = str(args.get("model") or settings.gemini_model or "gemini-3.8-flash").strip()
     return model.removeprefix("models/")
 
 
@@ -90,7 +90,7 @@ async def _generate(model: str, parts: list[dict], args: dict) -> dict:
 
 
 OPTIONS = {
-    "model": {"type": "string", "description": "Gemini model id, e.g. gemini-2.5-pro (default) or gemini-2.5-flash. "
+    "model": {"type": "string", "description": "Gemini model id, e.g. gemini-3.8-flash (default) or gemini-3.5-flash-lite. "
                                                "gemini_models lists them."},
     "system": {"type": "string", "description": "Optional system instruction."},
     "temperature": {"type": "number", "minimum": 0, "maximum": 2},

@@ -12,7 +12,7 @@ def test_lowest_rate_follows_offered_models(monkeypatch):
     assert _lowest_rate(DEFAULT_MODEL_RATES) == 0.8  # Gemini 2.5 Flash-Lite
     assert without_gemini >= 0.8
     # Admin-edited rates are what customers see.
-    assert _lowest_rate({**DEFAULT_MODEL_RATES, "gemini-2.5-flash-lite": 0.7}) == 0.7
+    assert _lowest_rate({**DEFAULT_MODEL_RATES, "gemini-3.1-flash-lite": 0.7}) == 0.7
 
 
 def test_rates_endpoint_has_the_headline(client):
