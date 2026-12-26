@@ -192,15 +192,21 @@ def test_sparky_sets_up_booking_only_on_connected_calendars(client, agent_id, na
     assert "9:00-17:00" in sparky.describe("set_booking_hours", {"start_hour": 9, "end_hour": 17})
 
 
-def test_clerk_emails_lose_the_big_logo():
+def test_clerk_emails_put_details_first_and_logo_small_at_the_bottom():
     from app.services.clerk_emails import drop_logo, to_send
 
-    html = '<td><img src="https://img.clerk.com/logo.png" width="160"></td><h1>New sign in</h1><p>Amman</p>'
-    assert drop_logo(html) == "<td></td><h1>New sign in</h1><p>Amman</p>"
+    html = ('<html><body><td><img src="https://img.clerk.com/logo.png" width="160" style="width:160px"></td>'
+            '<h1>New sign in</h1><p>Google, Chrome, Amman</p></body></html>')
+    out = drop_logo(html)
+    assert out.index("New sign in") < out.index("logo.png")  # details come before the logo
+    assert 'width="160"' not in out and "height:22px" in out and "BlackSync AI" in out
+    assert out.count("<img") == 1 and out.endswith("</body></html>")
     assert drop_logo("123456") == "123456"
+    assert "New sign in" in drop_logo("<td><img src=x></td><h1>New sign in</h1>")
     ev = {"type": "email.created", "data": {"to_email_address": "a@b.com", "subject": "New sign in",
                                             "body": html, "delivered_by_clerk": False}}
-    assert "img" not in to_send(ev)[2]
+    sent = to_send(ev)[2]
+    assert sent.index("New sign in") < sent.index("<img")
 
 
 def test_half_set_up_nango_integrations_stay_hidden(monkeypatch):
@@ -256,3 +262,8 @@ def test_meetings_page_connects_google_through_nango(client, nango_apps, monkeyp
     assert all(a["connection"] is None for a in client.get("/api/apps").json()["apps"] if a["key"] == "google_calendar")
     assert asyncio.run(gcal.revoke(gcal.NangoCalendar(type("C", (), {"org_id": None, "account_label": "", "settings": {},
                                                                      "created_at": None})()))) is None
+
+
+def test_oauth_callback_passes_straight_on_to_nango(client):
+    r = client.get("/api/apps/oauth/callback?code=abc&state=xyz", follow_redirects=False)
+    assert r.status_code == 308 and r.headers["location"] == "https://api.nango.dev/oauth/callback?code=abc&state=xyz"

@@ -6,7 +6,8 @@ Apps connected through Nango that aren't CRMs (Google Calendar, Outlook, Calendl
 from __future__ import annotations
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -18,6 +19,16 @@ from app.services.crm.http import CrmError, nango
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/apps", tags=["integrations"])
+
+NANGO_CALLBACK = "https://api.nango.dev/oauth/callback"
+
+
+@router.get("/oauth/callback", include_in_schema=False)
+async def oauth_callback(request: Request):
+    """Nango's custom callback URL: Google, Microsoft, Zoom etc. send the user back to blacksync.si (so their
+    sign-in screens name our domain, not nango.dev), and we pass everything straight on to Nango."""
+    q = request.url.query
+    return RedirectResponse(NANGO_CALLBACK + (f"?{q}" if q else ""), status_code=308)
 
 
 def _app(key: str) -> dict:

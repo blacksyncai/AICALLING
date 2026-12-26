@@ -57,9 +57,26 @@ def to_send(event: dict) -> tuple[str, str, str] | None:
 _IMG = re.compile(r"<img\b[^>]*>", re.I)
 
 
+_SIZE = re.compile(r"""\s(?:width|height|style)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""", re.I)
+_BODY_END = re.compile(r"</body\s*>", re.I)
+
+
 def drop_logo(html: str) -> str:
-    """Clerk's templates open with the app logo at full size, which pushes the details (device, location, the
-    code) below the fold on a phone. Take that first image out; the sender name already says BlackSync."""
+    """Clerk's templates open with the app logo at full size, which pushes the details (sign-in method, device,
+    location, the code) below the fold on a phone. Keep the details first: move the logo to the bottom as a
+    small BlackSync sign-off, and add a thin black bar on top for branding that takes no room."""
     if "<" not in html:
         return html  # plain text
-    return _IMG.sub("", html, count=1)
+    m = _IMG.search(html)
+    if not m:
+        return html
+    html = html[:m.start()] + html[m.end():]
+    small = _SIZE.sub("", m.group(0)).replace("<img", '<img height="22" style="height:22px;width:auto;vertical-align:middle;border:0"', 1)
+    footer = ('<div style="margin:28px 0 8px;padding-top:16px;border-top:1px solid #eee;text-align:center;'
+              'font:12px/1.4 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:#888">'
+              f'{small} <span style="vertical-align:middle;color:#111;font-weight:600">BlackSync AI</span></div>')
+    bar = '<div style="height:4px;background:#111;line-height:4px;font-size:0">&nbsp;</div>'
+    end = _BODY_END.search(html)
+    html = html[:end.start()] + footer + html[end.start():] if end else html + footer
+    body = re.search(r"<body\b[^>]*>", html, re.I)
+    return html[:body.end()] + bar + html[body.end():] if body else bar + html
