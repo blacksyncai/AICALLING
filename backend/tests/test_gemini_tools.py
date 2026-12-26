@@ -48,11 +48,41 @@ def test_gemini_models_for_agents(monkeypatch):
     from app.config import settings
 
     monkeypatch.setattr(settings, "gemini_api_key", "", raising=False)
-    assert not {"gemini-3.5-flash-lite", "gemini-3.1-flash-lite"} & {m["id"] for m in models.model_catalog()}
+    assert not {"gemini-3.1-flash-lite"} & {m["id"] for m in models.model_catalog()}
     monkeypatch.setattr(settings, "gemini_api_key", "g-key", raising=False)
     catalog = {m["id"]: m for m in models.model_catalog()}
-    assert catalog["gemini-3.5-flash-lite"]["provider"] == "Google" and "gemini-3.1-flash-lite" in catalog
-    key, base, temp = models.llm_endpoint("gemini-3.5-flash-lite")
+    assert catalog["gemini-3.1-flash-lite"]["provider"] == "Google"
+    key, base, temp = models.llm_endpoint("gemini-3.1-flash-lite")
     assert key == "g-key" and base.startswith("https://generativelanguage.googleapis.com/") and temp
-    assert models.reasoning_effort_for("gemini-3.5-flash-lite") == "none"
-    assert "gemini-3.5-flash-lite" in models.NEEDS_USER_TURN
+    assert models.reasoning_effort_for("gemini-3.1-flash-lite") == "none"
+    assert "gemini-3.1-flash-lite" in models.NEEDS_USER_TURN
+
+
+def test_gemini_key_saved_in_portal_turns_on_the_brain(monkeypatch):
+    from app.agent import models
+    from app.config import settings
+    from app.services import secret_store
+
+    monkeypatch.setattr(settings, "gemini_api_key", "", raising=False)
+    monkeypatch.setitem(secret_store._cache, "gemini_api_key", "stored-key")
+    assert models.gemini_key() == "stored-key"
+    assert "gemini-3.1-flash-lite" in {m["id"] for m in models.model_catalog()}
+    assert models.llm_endpoint("gemini-3.1-flash-lite")[0] == "stored-key"
+    monkeypatch.setattr(settings, "gemini_api_key", "env-key", raising=False)
+    assert models.gemini_key() == "env-key"  # the environment variable always wins
+
+
+def test_set_gemini_key_refuses_bad_input(monkeypatch):
+    import asyncio
+
+    import pytest
+
+    from app.config import settings
+    from app.connector import gemini_tools
+    from app.connector.tools import ToolError
+
+    with pytest.raises(ToolError):
+        asyncio.run(gemini_tools.admin_set_gemini_key(None, {"api_key": "short"}))
+    monkeypatch.setattr(settings, "gemini_api_key", "env-key", raising=False)
+    with pytest.raises(ToolError, match="environment variable"):
+        asyncio.run(gemini_tools.admin_set_gemini_key(None, {"api_key": "x" * 40}))

@@ -2923,9 +2923,34 @@ def _amd_llm():
     return None
 
 
+_SECRETS_LOADED_AT = 0.0
+
+
+async def _load_stored_secrets() -> None:
+    """Keys saved in the admin portal (e.g. the Gemini key) live in the API's encrypted store, not this process's
+    environment. Load them once per job process; if the Gemini key is still missing, look again at most once a
+    minute so a key saved after the worker started is picked up without a redeploy."""
+    global _SECRETS_LOADED_AT
+    import time as _time
+
+    from app.services import secret_store
+
+    if _SECRETS_LOADED_AT and (secret_store.get("gemini_api_key") or _time.monotonic() - _SECRETS_LOADED_AT < 60):
+        return
+    _SECRETS_LOADED_AT = _time.monotonic()
+    try:
+        from app.database import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as db:
+            await secret_store.load_all(db)
+    except Exception as exc:  # never block a call on this
+        log.warning("stored_secrets_load_failed", error=type(exc).__name__)
+
+
 async def entrypoint(ctx: JobContext) -> None:
     """Called by the LiveKit worker for every new room/job."""
     await ctx.connect()
+    await _load_stored_secrets()
 
     raw_metadata = ctx.room.metadata or "{}"
     try:

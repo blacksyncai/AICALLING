@@ -37,10 +37,13 @@ def _public(url: str) -> None:
 
 
 def _key() -> str:
-    if not settings.gemini_api_key:
+    from app.agent.models import gemini_key
+
+    key = gemini_key()
+    if not key:
         raise ToolError("Gemini isn't set up on the server: add GEMINI_API_KEY (a Google AI Studio key) "
                         "to the backend's environment and redeploy.")
-    return settings.gemini_api_key
+    return key
 
 
 def _model(args: dict) -> str:
@@ -90,7 +93,7 @@ async def _generate(model: str, parts: list[dict], args: dict) -> dict:
 
 
 OPTIONS = {
-    "model": {"type": "string", "description": "Gemini model id, e.g. gemini-3.8-flash (default) or gemini-3.5-flash-lite. "
+    "model": {"type": "string", "description": "Gemini model id, e.g. gemini-3.8-flash (default) or gemini-3.1-flash-lite. "
                                                "gemini_models lists them."},
     "system": {"type": "string", "description": "Optional system instruction."},
     "temperature": {"type": "number", "minimum": 0, "maximum": 2},
@@ -142,3 +145,35 @@ async def gemini_models(s: Session, args: dict) -> dict:
     return {"default": settings.gemini_model, "models": [
         {"id": m["name"].removeprefix("models/"), "name": m.get("displayName"),
          "input_tokens": m.get("inputTokenLimit"), "output_tokens": m.get("outputTokenLimit")} for m in models]}
+
+
+@admin_tool("admin_set_gemini_key", "Turn on Gemini (Google AI Studio key)",
+            """Saves the Google AI Studio key that powers the Gemini agent brain and the gemini_* tools, for every
+account. The key is checked with Google first, stored encrypted and never shown again. Audited.""",
+            {"api_key": {"type": "string", "description": "The Google AI Studio (Gemini API) key."}}, ["api_key"],
+            read_only=False)
+async def admin_set_gemini_key(s: Session, args: dict) -> dict:
+    from app.models.billing import BillingAudit
+    from app.services import secret_store
+
+    key = str(args.get("api_key") or "").strip()
+    if len(key) < 20 or any(c.isspace() for c in key):
+        raise ToolError("That doesn't look like a Gemini API key.")
+    if settings.gemini_api_key:
+        raise ToolError("The key is set by the GEMINI_API_KEY environment variable: change it there.")
+    if not secret_store.available():
+        raise ToolError("Secure storage isn't set up on the server (SECRETS_ENCRYPTION_KEY).")
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            r = await client.get(f"{API}/models", params={"pageSize": 1}, headers={"x-goog-api-key": key})
+    except httpx.HTTPError:
+        raise ToolError("Google didn't answer. Try again in a minute.")
+    if r.status_code != 200:
+        raise ToolError(f"Google rejected that key (HTTP {r.status_code}).")
+    await secret_store.put(s.db, "gemini_api_key", key)
+    hint = f"…{key[-4:]}"
+    s.db.add(BillingAudit(admin_id=s.user.id, target="pricing", previous="", adjustment="gemini_connected",
+                          new=hint, reason="Gemini API key saved"))
+    await s.db.commit()
+    return {"connected": True, "key_hint": hint,
+            "note": "Gemini 3.1 Flash-Lite is now offered as an agent brain; new calls pick the key up on their own."}

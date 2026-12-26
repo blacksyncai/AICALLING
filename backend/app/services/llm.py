@@ -263,7 +263,7 @@ ANALYSIS_PRIMARY = "mistral-small-latest"
 ANALYSIS_BACKUPS = ("qwen/qwen3.8-27b",)
 # Real conversations (a live person spoke) decide the lead's next step, so they get a stronger reviewer; the many
 # voicemail / no-answer calls stay on the cheap one.
-CONVERSATION_MODELS = ("gpt-4.1", "gpt-4.1-mini", "gemini-3.5-flash-lite")
+CONVERSATION_MODELS = ("gpt-4.1", "gpt-4.1-mini", "gemini-3.1-flash-lite")
 
 
 def _short_error(exc: Exception) -> str:
