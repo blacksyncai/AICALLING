@@ -39,6 +39,8 @@ async def nango_integrations() -> list[dict]:
         return _nango_cache["items"]
     try:
         items = (await nango("GET", "/integrations")).get("data") or []
+        # Half set up (e.g. no OAuth client yet): leave it out so no one gets a Connect button that fails.
+        items = [it for it in items if not it.get("missing_fields")]
     except CrmError as exc:
         log.warning("nango_integrations_failed", error=str(exc))
         items = []

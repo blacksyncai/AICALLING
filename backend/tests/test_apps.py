@@ -201,3 +201,21 @@ def test_clerk_emails_lose_the_big_logo():
     ev = {"type": "email.created", "data": {"to_email_address": "a@b.com", "subject": "New sign in",
                                             "body": html, "delivered_by_clerk": False}}
     assert "img" not in to_send(ev)[2]
+
+
+def test_half_set_up_nango_integrations_stay_hidden(monkeypatch):
+    import asyncio
+
+    from app.config import settings
+    from app.routers import crm
+
+    async def fake(method, path, json=None, params=None):
+        return {"data": [{"unique_key": "z", "provider": "zoom", "missing_fields": ["oauth_client_id"]},
+                         {"unique_key": "g", "provider": "google-calendar", "missing_fields": []}]}
+
+    monkeypatch.setattr(settings, "nango_secret_key", "nango-test")
+    monkeypatch.setattr(crm, "nango", fake)
+    monkeypatch.setitem(crm._nango_cache, "at", 0.0)
+    items = asyncio.run(crm.nango_integrations())
+    monkeypatch.setitem(crm._nango_cache, "at", 0.0)
+    assert [i["provider"] for i in items] == ["google-calendar"]
