@@ -219,3 +219,40 @@ def test_half_set_up_nango_integrations_stay_hidden(monkeypatch):
     items = asyncio.run(crm.nango_integrations())
     monkeypatch.setitem(crm._nango_cache, "at", 0.0)
     assert [i["provider"] for i in items] == ["google-calendar"]
+
+
+def test_meetings_page_connects_google_through_nango(client, nango_apps, monkeypatch):
+    import asyncio
+
+    from app.config import settings
+    from app.services import google_calendar as gcal
+
+    monkeypatch.setattr(settings, "google_client_id", "")
+    monkeypatch.setattr(settings, "google_client_secret", "")
+    st = client.get("/api/calendar/google").json()
+    assert st["configured"] and not st["connected"]
+    assert client.post("/api/calendar/google/connect").json() == {"nango": "google_calendar"}
+    _connect(client, "google_calendar")
+    st = client.get("/api/calendar/google").json()
+    assert st["connected"] and st["email"] == "owner@acme.com"
+
+    seen = []
+
+    async def fake_token(conn):
+        return "nango-token"
+
+    async def fake_call(conn, method, path, **kw):
+        seen.append(await gcal._access_token(conn))
+        return {"items": [{"id": "e1", "summary": "Dentist", "start": {"dateTime": "2027-01-04T10:00:00Z"},
+                           "end": {"dateTime": "2027-01-04T11:00:00Z"}}]}
+
+    monkeypatch.setattr(apps, "token", fake_token)
+    monkeypatch.setattr(gcal, "_call", fake_call)
+    ev = client.get("/api/calendar/events", params={"start": "2027-01-04T00:00:00Z", "end": "2027-01-05T00:00:00Z"}).json()
+    assert ev["connected"] and ev["events"][0]["title"] == "Dentist" and seen == ["nango-token"]
+
+    assert client.delete("/api/calendar/google").status_code == 204
+    assert not client.get("/api/calendar/google").json()["connected"]
+    assert all(a["connection"] is None for a in client.get("/api/apps").json()["apps"] if a["key"] == "google_calendar")
+    assert asyncio.run(gcal.revoke(gcal.NangoCalendar(type("C", (), {"org_id": None, "account_label": "", "settings": {},
+                                                                     "created_at": None})()))) is None

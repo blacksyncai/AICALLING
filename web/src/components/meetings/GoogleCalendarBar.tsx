@@ -2,6 +2,7 @@
 
 import { CalendarCheck2, Loader2, RefreshCw, Unplug } from "lucide-react";
 import { useState } from "react";
+import { connectApp } from "@/components/integrations/AppsCard";
 import { useToast } from "@/components/toast";
 import { del, post } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -28,7 +29,15 @@ export function GoogleCalendarBar({ status, onChanged }: { status: GoogleStatus 
   async function connect() {
     setBusy("connect");
     try {
-      window.location.href = (await post<{ url: string }>("/api/calendar/google/connect")).url;
+      const r = await post<{ url?: string; nango?: string }>("/api/calendar/google/connect");
+      if (r.nango) {
+        // Google sign-in through Nango (the same connection agents book with): a popup, no page change.
+        if (await connectApp(r.nango)) toast("Google Calendar connected");
+        onChanged();
+        setBusy(null);
+        return;
+      }
+      if (r.url) window.location.href = r.url;
     } catch (e) {
       toast((e as Error).message, "error");
       setBusy(null);

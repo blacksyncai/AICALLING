@@ -29,7 +29,7 @@ def _base(request: Request) -> str:
 async def google_status(ctx: CtxDep, db: DbDep):
     conn = await gcal.connection(db, ctx.org.id)
     return {
-        "configured": gcal.configured(),
+        "configured": gcal.configured() or await gcal.nango_available(),
         "connected": conn is not None,
         "email": conn.email if conn else None,
         "connected_at": conn.created_at.isoformat() if conn and conn.created_at else None,
@@ -40,6 +40,8 @@ async def google_status(ctx: CtxDep, db: DbDep):
 @router.post("/google/connect")
 async def google_connect(request: Request, ctx: ManagerDep):
     if not gcal.configured():
+        if await gcal.nango_available():
+            return {"nango": "google_calendar"}  # the page opens the Nango sign-in (same as Integrations)
         raise HTTPException(status_code=409, detail="Google Calendar isn't set up on this server yet.")
     state = gcal.make_state(ctx.org.id, ctx.user.id, "/meetings")
     return {"url": gcal.auth_url(state, _base(request))}
@@ -77,6 +79,12 @@ async def google_callback(request: Request, db: DbDep, code: str = "", state: st
 
 @router.delete("/google", status_code=204)
 async def google_disconnect(ctx: ManagerDep, db: DbDep):
+    conn = await gcal.connection(db, ctx.org.id)
+    if isinstance(conn, gcal.NangoCalendar):
+        from app.routers.apps import disconnect
+
+        await disconnect("google_calendar", ctx, db)
+        return
     conn = await db.get(CalendarConnection, ctx.org.id)
     if conn is None:
         return

@@ -111,7 +111,26 @@ def _refresh_token(conn: CalendarConnection) -> str:
         raise CalendarError("The saved Google connection can't be read. Please reconnect Google Calendar.") from exc
 
 
-async def _access_token(conn: CalendarConnection) -> str:
+class NangoCalendar:
+    """The Google Calendar connected through Nango (Integrations → Calendars), used here the same way as the older
+    direct connection. Nango holds and refreshes the token."""
+
+    def __init__(self, app_conn):
+        self.app = app_conn
+        self.org_id = app_conn.org_id
+        self.email = app_conn.account_label or ""
+        self.calendar_id = (app_conn.settings or {}).get("calendar_id") or "primary"
+        self.created_at = app_conn.created_at
+
+
+async def _access_token(conn) -> str:
+    if isinstance(conn, NangoCalendar):
+        from app.services import apps
+
+        try:
+            return await apps.token(conn.app)
+        except apps.AppError as exc:
+            raise CalendarError("Google Calendar access was removed. Reconnect it on the Meetings page.") from exc
     cached = _tokens.get(conn.org_id)
     if cached and cached[1] > time.time() + 60:
         return cached[0]
@@ -128,7 +147,9 @@ async def _access_token(conn: CalendarConnection) -> str:
     return d["access_token"]
 
 
-async def revoke(conn: CalendarConnection) -> None:
+async def revoke(conn) -> None:
+    if isinstance(conn, NangoCalendar):
+        return  # disconnecting removes the Nango connection (see routers/calendar.py)
     _tokens.pop(conn.org_id, None)
     try:
         async with httpx.AsyncClient(timeout=10) as c:
@@ -137,10 +158,14 @@ async def revoke(conn: CalendarConnection) -> None:
         log.info("gcal_revoke_skipped", error=str(exc))
 
 
-async def _call(conn: CalendarConnection, method: str, path: str, **kw) -> dict:
+async def _call(conn, method: str, path: str, **kw) -> dict:
     token = await _access_token(conn)
     async with httpx.AsyncClient(timeout=15) as c:
         r = await c.request(method, API + path, headers={"Authorization": f"Bearer {token}"}, **kw)
+    if r.status_code == 401 and isinstance(conn, NangoCalendar):
+        from app.services import apps
+
+        apps._tok.pop(conn.app.nango_connection_id, None)
     if r.status_code in (200, 201):
         return r.json()
     if r.status_code in (204, 410) or (method == "DELETE" and r.status_code == 404):
@@ -212,10 +237,25 @@ async def delete_event(conn: CalendarConnection, event_id: str) -> None:
     await _call(conn, "DELETE", f"/calendars/{_cal(conn)}/events/{quote(event_id, safe='')}?sendUpdates=none")
 
 
-async def connection(db: AsyncSession, org_id: uuid.UUID) -> CalendarConnection | None:
-    if not configured():
-        return None
-    return await db.get(CalendarConnection, org_id)
+async def connection(db: AsyncSession, org_id: uuid.UUID):
+    """The account's Google Calendar: the older direct connection if this server has it set up, else the one
+    connected through Nango."""
+    if configured():
+        conn = await db.get(CalendarConnection, org_id)
+        if conn is not None:
+            return conn
+    from app.services import apps
+
+    app_conn = await apps.get(db, org_id, "google_calendar")
+    return NangoCalendar(app_conn) if app_conn else None
+
+
+async def nango_available() -> bool:
+    """Google Calendar can be connected through Nango (the integration is set up there)."""
+    from app.config import settings as _s
+    from app.services import apps
+
+    return bool(_s.nango_secret_key) and "google_calendar" in await apps.enabled_integrations()
 
 
 def now() -> datetime:
