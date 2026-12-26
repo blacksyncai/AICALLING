@@ -689,6 +689,10 @@ class FollowUpBoss(Provider):
     description = "Log AI calls and notes on the person, create new people, import leads and auto-call new ones."
     auth_fields = [AuthField("api_key", "API key", placeholder="fka_…", help="Follow Up Boss → Admin → API → Create API key.")]
     docs_url = "https://docs.followupboss.com"
+    nango_providers = ("followupboss",)  # "Sign in with Follow Up Boss" once the Nango integration is set up
+
+    def nango_headers(self):
+        return {"X-System": "BlackSync"}
 
     def native_http(self, secret, config):
         return NativeHttp("https://api.followupboss.com", basic=(secret, ""),

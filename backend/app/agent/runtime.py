@@ -142,7 +142,7 @@ def agent_to_runtime(agent, *, secrets: bool = False) -> dict:
         "calendar_provider": getattr(agent, "calendar_provider", None) or "calcom",
         "calendar_timezone": getattr(agent, "calendar_timezone", None) or "",
         "calcom_key_set": bool(getattr(agent, "calcom_api_key_enc", None))
-        or getattr(agent, "calendar_provider", None) == "ghl",
+        or getattr(agent, "calendar_provider", None) in ("ghl", "google", "outlook"),
         "transfer_number": agent.transfer_number or "",
         "transfer_mode": getattr(agent, "transfer_mode", None) or "warm",
         "transfer_handoff": getattr(agent, "transfer_handoff", None) or "",
@@ -166,6 +166,14 @@ def agent_to_runtime(agent, *, secrets: bool = False) -> dict:
 
             # GHL credentials stay on the API server: the worker only says which agent's calendar to use.
             cfg["calcom_api_key"] = ghl_key(agent.id)
+        elif getattr(agent, "calendar_provider", None) in ("google", "outlook") or (
+                getattr(agent, "calendar_provider", None) == "calendly" and not cfg["calcom_api_key"]):
+            from app.services.calendar import app_key
+
+            # Google / Outlook / Calendly connected under Integrations: the API server books with that connection.
+            cfg["calcom_api_key"] = app_key(agent.id)
+            if not cfg["calcom_event_type_id"]:
+                cfg["calcom_event_type_id"] = "primary"
     return cfg
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import re
 import time
 
 from app.config import settings
@@ -50,4 +51,15 @@ def to_send(event: dict) -> tuple[str, str, str] | None:
     to, subject, html = d.get("to_email_address"), d.get("subject"), d.get("body") or d.get("body_plain")
     if not (to and subject and html):
         return None
-    return to, subject, html
+    return to, subject, drop_logo(html)
+
+
+_IMG = re.compile(r"<img\b[^>]*>", re.I)
+
+
+def drop_logo(html: str) -> str:
+    """Clerk's templates open with the app logo at full size, which pushes the details (device, location, the
+    code) below the fold on a phone. Take that first image out; the sender name already says BlackSync."""
+    if "<" not in html:
+        return html  # plain text
+    return _IMG.sub("", html, count=1)

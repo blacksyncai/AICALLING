@@ -843,8 +843,14 @@ async def analyze_and_store(call_log_id: str, force: bool = False) -> None:
 
 def calendar_connected(agent) -> bool:
     """The agent books through a calendar of its own (booking on, with a key and an event type saved)."""
-    return bool(agent is not None and getattr(agent, "enable_booking", False)
-                and getattr(agent, "calcom_api_key_enc", None) and getattr(agent, "calcom_event_type_id", None))
+    if agent is None or not getattr(agent, "enable_booking", False):
+        return False
+    provider = getattr(agent, "calendar_provider", None)
+    if provider in ("google", "outlook"):  # booked through a connection (Integrations), not a saved key
+        return True
+    if provider == "calendly" and getattr(agent, "calcom_event_type_id", None):
+        return True  # token on the agent, or the Calendly account connected under Integrations
+    return bool(getattr(agent, "calcom_api_key_enc", None) and getattr(agent, "calcom_event_type_id", None))
 
 
 def booking_status(call_log, agent) -> str | None:

@@ -349,6 +349,8 @@ for r in (number_registration, auth, account, activity, admin, agents, agent_bui
     app.include_router(r.router)
 app.include_router(phone_numbers.admin_router)
 app.include_router(white_label.router)
+from app.routers import apps as apps_router  # noqa: E402
+app.include_router(apps_router.router)
 app.include_router(account_tree.router)
 app.include_router(billing.admin_router)
 app.include_router(support.admin_router)

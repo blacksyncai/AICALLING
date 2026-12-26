@@ -65,6 +65,7 @@ SPARKY_TOOLS = (
     "lead_finder_status", "lookup_property", "save_lookup_to_contacts",
     "get_script_guide", "update_agent", "call_with_agent", "list_appointments",
     "check_availability", "list_crm_integrations", "crm_activity", "get_business_profile",
+    "list_apps", "set_agent_calendar", "set_booking_hours",
 )
 MAX_STEPS = 8            # model turns per request
 MAX_RESULT_CHARS = 8000  # one tool result, as the model sees it
@@ -150,6 +151,14 @@ Agents (the AI callers):
 - Test an agent: call_with_agent to the user's own phone only. Ask for their number if you don't have it.
 - Who answers a number (inbound) is set on [Phone numbers](/phone-numbers); you can't change it. Meetings:
   list_appointments / check_availability. CRM sync health: list_crm_integrations, crm_activity.
+
+Setting up an account (walk them through it one step at a time, doing what you can yourself):
+1) get_started for the checklist. 2) Calendar: list_apps; if Google/Outlook/Calendly isn't connected, give its
+   connect_link as a markdown link ("[Connect Google Calendar](/integrations?connect=google_calendar)") and say
+   they'll sign in once. When connected, set_agent_calendar (and set_booking_hours if they give hours). 3) Email:
+   connecting Gmail or Outlook makes follow-up emails go from their own inbox. 4) Zoom: once connected, booked
+   meetings get a Zoom link. 5) CRM: [Integrations](/integrations). 6) A test call to their own phone, then a
+   number and a campaign. You can't sign in for them; never ask for passwords or tokens in chat.
 
 Judgment:
 - Do only what was asked. Never email, call, buy or start anything the user didn't ask for; suggest it in one line
@@ -368,7 +377,7 @@ async def send_follow_up_emails(s: Session, args: dict) -> dict:
 
     from app.models.lead import Lead
     from app.models.sparky import SparkyEmail
-    from app.services import email
+    from app.services import apps, email
     from app.services.sparky_extras import (FOLLOW_UP_BATCH, FOLLOW_UP_DAILY_CAP, REPEAT_DAYS, follow_up_html,
                                             sender_for)
 
@@ -376,7 +385,8 @@ async def send_follow_up_emails(s: Session, args: dict) -> dict:
     items = [x for x in (args.get("emails") or []) if isinstance(x, dict)][:FOLLOW_UP_BATCH]
     if not items:
         raise ToolError("No emails to send.")
-    if not email.email_enabled():
+    inbox = await apps.email_sender(s.db, ctx.org.id)
+    if inbox is None and not email.email_enabled():
         raise ToolError("Email sending isn't set up on BlackSync yet, so nothing was sent.")
     now = datetime.now(timezone.utc)
     used = int((await s.db.execute(select(func.count()).select_from(SparkyEmail).where(
@@ -405,10 +415,19 @@ async def send_follow_up_emails(s: Session, args: dict) -> dict:
         if used >= FOLLOW_UP_DAILY_CAP:
             skipped.append({"name": lead.name, "why": f"daily limit of {FOLLOW_UP_DAILY_CAP} follow-up emails reached"})
             continue
-        ok = await email.send_email(lead.email.strip(), subject, follow_up_html(body, s.user, ctx.org),
-                                    sender=sender_for(s.user, ctx.org), kind="sparky_follow_up",
-                                    reply_to=s.user.email, text_body=body,
-                                    idempotency_key=f"sparky-fu:{lead.id}:{now.date().isoformat()}")
+        if inbox is not None:  # the account's own Gmail / Outlook: replies land straight in their inbox
+            try:
+                await apps.send_email(inbox, lead.email.strip(), subject, follow_up_html(body, s.user, ctx.org),
+                                      text=body)
+                ok = True
+            except apps.AppError as exc:
+                log.warning("sparky_inbox_send_failed", app=inbox.app, error=str(exc)[:200])
+                ok = False
+        else:
+            ok = await email.send_email(lead.email.strip(), subject, follow_up_html(body, s.user, ctx.org),
+                                        sender=sender_for(s.user, ctx.org), kind="sparky_follow_up",
+                                        reply_to=s.user.email, text_body=body,
+                                        idempotency_key=f"sparky-fu:{lead.id}:{now.date().isoformat()}")
         if not ok:
             skipped.append({"name": lead.name, "why": "the email service didn't accept it"})
             continue
@@ -417,10 +436,111 @@ async def send_follow_up_emails(s: Session, args: dict) -> dict:
         await s.db.commit()
         used += 1
         sent.append({"name": lead.name, "email": lead.email})
-    return {"sent": sent, "skipped": skipped, "replies_go_to": s.user.email}
+    return {"sent": sent, "skipped": skipped,
+            "sent_from": inbox.account_label if inbox is not None else "BlackSync on your behalf",
+            "replies_go_to": (inbox.account_label if inbox is not None else "") or s.user.email}
+
+
+async def list_apps(s: Session, args: dict) -> dict:
+    """Calendars, email and Zoom: which are switched on, which this account has connected, and the link to connect."""
+    from app.routers.apps import list_apps as _list
+
+    ctx = s.need_account()
+    out = []
+    for a in await _list(s.db, ctx.org.id):
+        c = a["connection"]
+        out.append({"app": a["key"], "name": a["name"], "kind": a["category"],
+                    "connected_as": (c or {}).get("label") or ("connected" if c else None),
+                    "settings": (c or {}).get("settings") or None,
+                    "connect_link": None if c else (f"/integrations?connect={a['key']}" if a["enabled"] else None),
+                    "available": a["enabled"]})
+    return {"apps": out, "crm_link": "/integrations",
+            "note": "Connecting opens a sign-in window for the user; share connect_link as a markdown link. "
+                    "available=false means BlackSync hasn't switched that app on yet."}
+
+
+async def set_agent_calendar(s: Session, args: dict) -> dict:
+    """Point an agent's booking at a connected calendar (Google, Outlook or Calendly) and turn booking on."""
+    from app.models.agent import Agent
+    from app.services import agent_calendar, apps
+
+    ctx = s.need_manager()
+    try:
+        agent = await s.db.get(Agent, uuid.UUID(str(args.get("agent_id"))))
+    except (ValueError, TypeError):
+        agent = None
+    if agent is None or agent.org_id != ctx.org.id:
+        raise ToolError("That agent isn't in this account.")
+    provider = str(args.get("calendar") or "")
+    app_key = {"google": "google_calendar", "outlook": "outlook", "calendly": "calendly"}.get(provider)
+    if not app_key:
+        raise ToolError("calendar is google, outlook or calendly.")
+    if not await apps.get(s.db, ctx.org.id, app_key):
+        raise ToolError(f"{apps.APPS[app_key]['name']} isn't connected yet. Share the link from list_apps first.")
+    etype = str(args.get("event_type_id") or "").strip()
+    if provider == "calendly" and not etype:
+        raise ToolError("Calendly needs event_type_id (the event type to book).")
+    agent.calendar_provider, agent.enable_booking = provider, True
+    agent.calcom_event_type_id = etype if provider == "calendly" else "primary"
+    agent.calcom_api_key_enc = None  # the connection books; no token on the agent
+    if args.get("timezone"):
+        agent.calendar_timezone = str(args["timezone"])[:64]
+    copied = 0
+    if args.get("all_agents"):
+        copied = await agent_calendar.use_everywhere(s.db, ctx.org.id, agent)
+    await s.db.commit()
+    return {"agent": agent.name, "calendar": apps.APPS[app_key]["name"], "booking": "on", "also_updated_agents": copied}
+
+
+async def set_booking_hours(s: Session, args: dict) -> dict:
+    """When agents may book on a connected Google / Outlook calendar: meeting length, hours, days and video link."""
+    from app.services import apps
+
+    ctx = s.need_manager()
+    key = {"google": "google_calendar", "outlook": "outlook"}.get(str(args.get("calendar") or ""))
+    conn = await apps.get(s.db, ctx.org.id, key) if key else None
+    if conn is None:
+        raise ToolError("Connect Google Calendar or Outlook first.")
+    changes = {k: args[k] for k in ("minutes", "start_hour", "end_hour", "days", "video", "notice_hours") if k in args}
+    new = {**apps.cal_settings(conn), **changes}
+    if int(new["end_hour"]) <= int(new["start_hour"]):
+        raise ToolError("The day has to end after it starts.")
+    conn.settings = {**(conn.settings or {}), **changes}
+    await s.db.commit()
+    return {"calendar": conn.account_label or apps.APPS[key]["name"], "settings": apps.cal_settings(conn)}
 
 
 EXTRA_TOOLS = {
+    "list_apps": {
+        "description": "Calendars (Google, Outlook, Calendly), email (Gmail, Outlook) and Zoom: what's connected, "
+                       "booking hours, and a connect_link for what isn't. Use it when setting up booking or email.",
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        "handler": list_apps, "title": "Check connected apps",
+    },
+    "set_agent_calendar": {
+        "description": "Make an agent book onto a CONNECTED calendar and turn booking on. calendar: google | outlook "
+                       "| calendly (calendly also needs event_type_id). all_agents copies it to every agent.",
+        "parameters": {"type": "object", "properties": {
+            "agent_id": {"type": "string"}, "calendar": {"type": "string", "enum": ["google", "outlook", "calendly"]},
+            "event_type_id": {"type": "string"}, "timezone": {"type": "string", "description": "IANA zone."},
+            "all_agents": {"type": "boolean"}}, "required": ["agent_id", "calendar"], "additionalProperties": False},
+        "handler": set_agent_calendar, "title": "Set the agent's calendar", "approval": True,
+    },
+    "set_booking_hours": {
+        "description": "Booking rules on a connected Google / Outlook calendar: minutes (length), start_hour, "
+                       "end_hour (local 0-24), days (0=Mon..6=Sun), notice_hours, video (auto=Zoom if connected | "
+                       "zoom | meet | teams | none).",
+        "parameters": {"type": "object", "properties": {
+            "calendar": {"type": "string", "enum": ["google", "outlook"]},
+            "minutes": {"type": "integer", "minimum": 10, "maximum": 240},
+            "start_hour": {"type": "integer", "minimum": 0, "maximum": 23},
+            "end_hour": {"type": "integer", "minimum": 1, "maximum": 24},
+            "days": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}},
+            "notice_hours": {"type": "integer", "minimum": 0, "maximum": 168},
+            "video": {"type": "string", "enum": ["auto", "zoom", "meet", "teams", "none"]}},
+            "required": ["calendar"], "additionalProperties": False},
+        "handler": set_booking_hours, "title": "Set booking hours", "approval": True,
+    },
     "review_calls": {
         "description": "One-shot review of outbound calls over the last N days: pickup rate, outcomes, results per "
                        "campaign, calls per caller number per day, how many numbers the account has, and the hot "
@@ -606,6 +726,20 @@ def describe(name: str, args: dict) -> str:
             return "Stop the daily report email"
         return (f"Email me the daily report every day at {max(0, min(23, _int(args.get('hour'), 8))):02d}:00"
                 + (f" ({args['timezone']})" if args.get("timezone") else " (account time zone)"))
+    if name == "set_agent_calendar":
+        cal = {"google": "Google Calendar", "outlook": "Outlook", "calendly": "Calendly"}.get(str(args.get("calendar")), "a calendar")
+        return (f"Book this agent's meetings on {cal} and turn booking on"
+                + (" (every agent)" if args.get("all_agents") else "")
+                + (f", times in {args['timezone']}" if args.get("timezone") else ""))
+    if name == "set_booking_hours":
+        days = args.get("days")
+        names = "Mon Tue Wed Thu Fri Sat Sun".split()
+        bits = [f"{args['minutes']}-min meetings" if args.get("minutes") else "",
+                f"{args.get('start_hour', '?')}:00-{args.get('end_hour', '?')}:00" if "start_hour" in args or "end_hour" in args else "",
+                ", ".join(names[d] for d in days if 0 <= d <= 6) if isinstance(days, list) else "",
+                f"{args['notice_hours']}h notice" if "notice_hours" in args else "",
+                f"video: {args['video']}" if args.get("video") else ""]
+        return "Booking rules: " + (" · ".join(b for b in bits if b) or "no change")
     if name == "update_agent":
         agent = str(args.get("name") or "").strip()
         changes = []

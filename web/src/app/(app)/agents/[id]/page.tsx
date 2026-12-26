@@ -1,6 +1,7 @@
 "use client";
 
 import { OpenerTest } from "@/components/agents/OpenerTest";
+import type { AppRow } from "@/components/integrations/AppsCard";
 import type { Entitlements } from "@/components/billing/types";
 import { canManage, useSession } from "@/lib/session";
 import { ArrowLeft, ArrowUpRight, BookOpen, Brain, Check, Eye, FlaskConical, MessageSquare, Mic, Pause, Phone, Plus, Power, Sparkles, Trash2, Upload, Wrench, Zap } from "lucide-react";
@@ -822,13 +823,22 @@ type CalendlyType = { id: string; name: string; duration: number | null; schedul
 function CalcomSettings({ draft, set }: { draft: Agent; set: <K extends keyof Agent>(key: K, value: Agent[K]) => void }) {
   const calendly = draft.calendar_provider === "calendly";
   const ghl = draft.calendar_provider === "ghl";
+  const appCal = draft.calendar_provider === "google" || draft.calendar_provider === "outlook";
+  const { data: appsData } = useSWR<{ apps: AppRow[] }>("/api/apps", fetcher);
+  const conn = (key: string) => appsData?.apps.find((a) => a.key === key)?.connection ?? null;
+  const appConn = appCal ? conn(draft.calendar_provider === "google" ? "google_calendar" : "outlook") : null;
+  const calendlyConn = conn("calendly");
   const keySaved = !!draft.calcom_key_set && draft.calcom_api_key === undefined;
   const removing = draft.calcom_api_key === "";
-  const ready = ghl ? !!draft.calcom_event_type_id : (keySaved || !!draft.calcom_api_key) && !!draft.calcom_event_type_id;
+  const ready = ghl
+    ? !!draft.calcom_event_type_id
+    : appCal
+      ? !!appConn
+      : (keySaved || !!draft.calcom_api_key || (calendly && !!calendlyConn)) && !!draft.calcom_event_type_id;
   const tz = draft.calendar_timezone ?? "";
-  const name = ghl ? "GoHighLevel" : calendly ? "Calendly" : "Cal.com";
+  const name = ghl ? "GoHighLevel" : draft.calendar_provider === "google" ? "Google Calendar" : draft.calendar_provider === "outlook" ? "Outlook" : calendly ? "Calendly" : "Cal.com";
 
-  function switchTo(provider: "calcom" | "calendly" | "ghl") {
+  function switchTo(provider: "calcom" | "calendly" | "ghl" | "google" | "outlook") {
     if (provider === (draft.calendar_provider ?? "calcom")) return;
     set("calendar_provider", provider);
     // A key and event type belong to one calendar: start clean on the other.
@@ -840,7 +850,7 @@ function CalcomSettings({ draft, set }: { draft: Agent; set: <K extends keyof Ag
     <Card className="space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex rounded-full bg-zinc-100 p-0.5" role="tablist" aria-label="Calendar">
-          {([["calcom", "Cal.com"], ["calendly", "Calendly"], ["ghl", "GoHighLevel"]] as const).map(([value, label]) => (
+          {([["google", "Google"], ["outlook", "Outlook"], ["calendly", "Calendly"], ["calcom", "Cal.com"], ["ghl", "GoHighLevel"]] as const).map(([value, label]) => (
             <button
               key={value}
               type="button"
@@ -857,13 +867,41 @@ function CalcomSettings({ draft, set }: { draft: Agent; set: <K extends keyof Ag
           ))}
         </div>
         <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", ready ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700")}>
-          {ready ? `${name} connected` : ghl ? "Pick a GoHighLevel calendar" : calendly ? "Needs token and event type" : "Needs API key and event type"}
+          {ready ? `${name} connected` : ghl ? "Pick a GoHighLevel calendar" : appCal ? `Connect ${name} first` : calendly ? (calendlyConn ? "Pick an event type" : "Needs Calendly connected") : "Needs API key and event type"}
         </span>
       </div>
       {ghl ? (
         <div className="grid gap-4 sm:grid-cols-2">
           <GhlCalendarPicker draft={draft} set={set} />
           <TimezonePicker value={tz} onChange={(v) => set("calendar_timezone", v)} />
+        </div>
+      ) : appCal ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            label={name}
+            hint={appConn ? "Books only in open time, inside the hours set under Integrations." : "Sign in once under Integrations; every agent can then book with it."}
+          >
+            {appConn ? (
+              <div className="flex h-10 items-center justify-between rounded-lg bg-zinc-50 px-3 text-sm text-zinc-700 ring-1 ring-zinc-200">
+                <span className="truncate">{appConn.label || "Connected"}</span>
+                <Link href="/integrations" className="shrink-0 text-xs font-medium text-brand-600 hover:text-brand-700">Booking hours</Link>
+              </div>
+            ) : (
+              <Link
+                href={`/integrations?connect=${draft.calendar_provider === "google" ? "google_calendar" : "outlook"}`}
+                className="flex h-10 items-center justify-center rounded-lg bg-zinc-900 px-3 text-sm font-medium text-white hover:bg-zinc-800"
+              >
+                Connect {name}
+              </Link>
+            )}
+          </Field>
+          <TimezonePicker value={tz} onChange={(v) => set("calendar_timezone", v)} />
+        </div>
+      ) : calendly && calendlyConn && !draft.calcom_key_set && !draft.calcom_api_key ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <CalendlyEventType key="calendly-app" provider="calendly" draft={draft} set={set} canLoad />
+          <TimezonePicker value={tz} onChange={(v) => set("calendar_timezone", v)} />
+          <p className="text-xs text-zinc-500 sm:col-span-2">Using the Calendly account connected under Integrations ({calendlyConn.label || "connected"}).</p>
         </div>
       ) : (
       <>

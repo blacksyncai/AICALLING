@@ -207,7 +207,8 @@ async def account_snapshot(db, ctx) -> str:
     from app.models.lead import Lead
 
     org = ctx.org
-    agents = (await db.execute(select(Agent.id, Agent.name, Agent.status).where(Agent.org_id == org.id)
+    agents = (await db.execute(select(Agent.id, Agent.name, Agent.status, Agent.enable_booking,
+                                      Agent.calendar_provider).where(Agent.org_id == org.id)
                                .order_by(Agent.created_at.desc()).limit(15))).all()
     camps = (await db.execute(select(Campaign.id, Campaign.name, Campaign.status, Campaign.direction)
                               .where(Campaign.org_id == org.id, Campaign.status != "archived")
@@ -231,4 +232,10 @@ async def account_snapshot(db, ctx) -> str:
                                    if n.inbound_agent_id else "") for n in nums) or "none yet"))
     lines.append("CRMs: " + (", ".join(f"{c.provider}{'' if c.status == 'connected' else ' (error)'}" for c in crms)
                              or "none connected"))
+    from app.models.apps import AppConnection
+
+    connected = (await db.execute(select(AppConnection.app).where(AppConnection.org_id == org.id))).scalars().all()
+    lines.append("Apps (calendar/email/Zoom): " + (", ".join(connected) or "none connected"))
+    booking = [f"{a.name}: {a.calendar_provider or 'calcom'}" for a in agents if a.enable_booking]
+    lines.append("Agents that book meetings: " + ("; ".join(booking) or "none"))
     return "\n".join(lines)

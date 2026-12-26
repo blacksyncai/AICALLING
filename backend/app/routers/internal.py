@@ -218,3 +218,79 @@ async def ghl_calendar(agent_id: uuid.UUID, op: str, payload: dict, db: Annotate
         return {"error": "rejected", "message": exc.reason, "slot_taken": exc.slot_taken, "status": exc.status}
     except CalendarUnavailable as exc:
         return {"error": "unavailable", "message": str(exc)}
+
+
+# ── Apps through Nango (Google Calendar, Outlook, Calendly over OAuth): tokens stay on the API server ─────────
+
+
+@router.post("/app-calendar/{agent_id}/{op}")
+async def app_calendar(agent_id: uuid.UUID, op: str, payload: dict, db: Annotated[AsyncSession, Depends(get_db)]):
+    """slots | book on the agent's own account's connected calendar app. Same error shape as /ghl-calendar."""
+    import datetime as _dt
+
+    from app.models.account import Organization
+    from app.services import apps
+    from app.services import calendar as cal
+    from app.services.calendar import BookingRejected, CalendarUnavailable
+
+    agent = await db.get(Agent, agent_id)
+    if not agent:
+        return {"error": "unavailable", "message": "Agent not found"}
+    org = await db.get(Organization, agent.org_id)
+    tz = agent.calendar_timezone or (org.timezone if org else None) or ""
+    provider = agent.calendar_provider or ""
+    try:
+        if provider == "calendly":
+            key = await apps.calendly_token(db, agent.org_id)
+            etype = (agent.calcom_event_type_id or "").strip()
+            if not etype:
+                raise CalendarUnavailable("No Calendly event type is picked for this agent")
+            if op == "slots":
+                today = _dt.datetime.now(_dt.timezone.utc).date()
+                first = today
+                try:
+                    if payload.get("preferred_date"):
+                        first = max(_dt.date.fromisoformat(str(payload["preferred_date"])[:10]), today)
+                except ValueError:
+                    pass
+                try:
+                    starts = await cal._calendly_starts(key, etype, first)
+                except Exception as exc:
+                    raise CalendarUnavailable("Availability could not be verified") from exc
+                picks = cal.choose_slots(starts, tz, str(payload.get("preferred_date") or ""),
+                                         str(payload.get("time_of_day") or ""), str(payload.get("time") or ""),
+                                         set(payload.get("exclude") or []), int(payload.get("count") or 3))
+                return {"slots": [{"start": x, "label": cal._label(x, tz)} for x in picks]}
+            if op == "book":
+                try:
+                    receipt = await cal._calendly_book(key, etype, str(payload.get("start") or ""),
+                                                       str(payload.get("email") or ""), str(payload.get("name") or ""),
+                                                       tz, str(payload.get("phone") or ""))
+                except CalendarUnavailable:
+                    raise
+                except Exception as exc:
+                    raise CalendarUnavailable("Booking result unavailable; do not retry automatically") from exc
+                return {"receipt": receipt or "booked"}
+            return {"error": "rejected", "message": f"Unknown operation {op}"}
+        app_name = apps.CALENDAR_PROVIDERS.get(provider)
+        conn = await apps.get(db, agent.org_id, app_name) if app_name else None
+        if not conn:
+            raise CalendarUnavailable("Calendar is not connected")
+        if op == "slots":
+            return {"slots": await apps.slots(conn, tz, preferred_date=str(payload.get("preferred_date") or ""),
+                                              time_of_day=str(payload.get("time_of_day") or ""),
+                                              time_=str(payload.get("time") or ""),
+                                              exclude=set(payload.get("exclude") or []),
+                                              count=int(payload.get("count") or 3))}
+        if op == "book":
+            business = ((agent.builder or {}).get("business_name") or (org.name if org else "")) or ""
+            receipt = await apps.book(db, conn, str(payload.get("start") or ""), tz=tz,
+                                      name=str(payload.get("name") or ""), email=str(payload.get("email") or ""),
+                                      phone=str(payload.get("phone") or ""), business=business)
+            log.info("app_calendar_booked", agent=str(agent.id), app=conn.app)
+            return {"receipt": receipt}
+        return {"error": "rejected", "message": f"Unknown operation {op}"}
+    except BookingRejected as exc:
+        return {"error": "rejected", "message": exc.reason, "slot_taken": exc.slot_taken, "status": exc.status}
+    except CalendarUnavailable as exc:
+        return {"error": "unavailable", "message": str(exc)}

@@ -123,7 +123,7 @@ class AgentUpdate(BaseModel):
     voice_tuning: VoiceTuning | None = None
     background_audio: bool | None = None
     enable_booking: bool | None = None
-    calendar_provider: str | None = Field(default=None, pattern="^(calcom|calendly|ghl)$")
+    calendar_provider: str | None = Field(default=None, pattern="^(calcom|calendly|ghl|google|outlook)$")
     calcom_event_type_id: str | None = Field(default=None, max_length=64)
     # Write-only: "" removes the saved key.
     calcom_api_key: str | None = Field(default=None, max_length=200)
@@ -416,8 +416,16 @@ async def calendly_event_types(agent_id: uuid.UUID, body: CalendlyIn, ctx: CtxDe
     key = body.api_key.strip()
     if not key and agent.calendar_provider == "calendly":
         key = decrypt_value(agent.calcom_api_key_enc) or ""
+    if not key:  # Calendly connected under Integrations (sign-in): use that connection
+        from app.services import apps
+        from app.services.calendar import CalendarUnavailable
+
+        try:
+            key = await apps.calendly_token(db, ctx.org.id)
+        except CalendarUnavailable:
+            key = ""
     if not key:
-        raise HTTPException(status_code=400, detail="Paste your Calendly personal access token first.")
+        raise HTTPException(status_code=400, detail="Connect Calendly under Integrations, or paste a personal access token.")
     try:
         return {"event_types": await list_types(key)}
     except httpx.HTTPStatusError as exc:
