@@ -200,6 +200,16 @@ LLM_MODELS: list[dict] = [
         "recommended_for": [],
     },
     {
+        "id": "inkling-2-small",
+        "locked": True,
+        "name": "BlackSync Super Intelligence · Preview",
+        "provider": "BlackSync",
+        "description": "A new, larger reasoning brain on the same supercomputer hardware (preview, may end Jan 13, 2027).",
+        "speed": "fast",
+        "tags": ["fast"],
+        "recommended_for": ["complex_scripts"],
+    },
+    {
         "id": "qwen/qwen3.8-27b",
         "locked": True,
         "name": "BlackSync Ultra Fast",
@@ -215,10 +225,10 @@ LLM_MODELS: list[dict] = [
 ANTHROPIC_OPENAI_BASE_URL = "https://api.anthropic.com/v1"
 CEREBRAS_BASE_URL = "https://api.cerebras.ai/v1"
 # Served on Cerebras wafer-scale hardware, branded as BlackSync's own models.
-CEREBRAS_MODELS = {"gpt-oss-120b", "qwen-3.8-27b"}
+CEREBRAS_MODELS = {"gpt-oss-120b", "qwen-3.8-27b", "inkling-2-small"}
 # Models whose chat template rejects a request with no user message (Cerebras answers 400 "No user
 # query found"), e.g. the agent's opening line. The voice worker adds a short cue turn for them.
-NEEDS_USER_TURN: set[str] = {"qwen-3.8-27b"}  # Claude and Mistral models are added below (same rule).
+NEEDS_USER_TURN: set[str] = {"qwen-3.8-27b", "inkling-2-small"}  # Claude and Mistral models are added below (same rule).
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 # Served on Groq's LPU hardware, branded "BlackSync Ultra Fast".
 GROQ_MODELS = {"qwen/qwen3.8-27b"}
@@ -255,7 +265,7 @@ def reasoning_effort_for(model_id: str | None) -> str | None:
     model_id = model_id or ""
     if model_id in GROQ_MODELS or model_id in GEMINI_MODELS:
         return "none"  # Gemini Flash-Lite can think; "none" turns it off for live calls
-    if model_id.startswith("gpt-oss"):
+    if model_id.startswith("gpt-oss") or model_id == "inkling-2-small":
         return "low"
     if model_id in MISTRAL_REASONING_MODELS:
         return MISTRAL_REASONING_EFFORT
