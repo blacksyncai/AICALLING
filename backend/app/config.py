@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
     twilio_phone_number: str = ""
+    # Organization UUID -> approved SIP host -> authorized E.164 numbers
+    sip_authorizations: dict[str, dict[str, list[str]]] = {}
     lc_number_orgs: str = ""
     lc_trusted_trunks: str = ""
     lc_verification_interval: int = 60

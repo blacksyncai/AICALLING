@@ -24,6 +24,7 @@ class VoiceConnection(Base):
     account_sid: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     # Fernet-encrypted Twilio auth token or SIP password. Never returned by the API.
     secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sip_password_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     # SIP host calls are sent to: acme.pstn.twilio.com or sip.telnyx.com.
     address: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     auth_username: Mapped[str] = mapped_column(String(128), nullable=False, default="")

@@ -10,6 +10,7 @@ router = APIRouter(prefix="/api/voice-connection", tags=["Your carrier"])
 class ConnectIn(BaseModel):
     provider: str = Field(max_length=16)
     account_sid: str = Field(default="", max_length=64)
+    sip_password: str = Field(default="", max_length=256)
     secret: str = Field(default="", max_length=256)
     address: str = Field(default="", max_length=255)
     auth_username: str = Field(default="", max_length=128)

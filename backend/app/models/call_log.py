@@ -6,7 +6,7 @@ voice test calls, and text playground sessions alike.
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, Float, DateTime, ForeignKey, Index, Integer, JSON, String, Text, Uuid
+from sqlalchemy import Boolean, BigInteger, Float, DateTime, ForeignKey, Index, Integer, JSON, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -103,6 +103,7 @@ class CallLog(Base):
     # Credits billed for this call (set once, so re-reported outcomes never double-bill).
     credits_charged: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Credits set aside when the call was dialed (released when it's billed), and the agent's burn rate then.
+    customer_carrier: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     credits_reserved: Mapped[int | None] = mapped_column(Integer, nullable=True)
     credit_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
     # Exact credits this call used, in thousandths (AI time + phone line fee), set when it's billed.

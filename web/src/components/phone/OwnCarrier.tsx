@@ -16,6 +16,7 @@ export function OwnCarrier({ refresh }: { refresh: () => void }) {
   const [provider, setProvider] = useState("twilio");
   const [sid, setSid] = useState("");
   const [secret, setSecret] = useState("");
+  const [password, setPassword] = useState("");
   const [address, setAddress] = useState("");
   const [username, setUsername] = useState("");
   const [text, setText] = useState("");
@@ -31,6 +32,7 @@ export function OwnCarrier({ refresh }: { refresh: () => void }) {
     setNotice("");
     try {
       await action();
+      setSecret(""); setPassword(""); setText("");
       await mutate();
       refresh();
     } catch (e) {
@@ -41,8 +43,8 @@ export function OwnCarrier({ refresh }: { refresh: () => void }) {
   }
   function connect() {
     void run(() => put(path, {
-      provider, account_sid: provider === "twilio" ? sid : "", secret,
-      address: provider === "sip" ? address : "", auth_username: provider === "sip" ? username : "",
+      provider, account_sid: provider === "twilio" ? sid : "", secret: provider === "twilio" ? secret : password,
+      address, auth_username: username, sip_password: provider === "twilio" ? password : "",
       numbers: numbers(),
     }));
   }
@@ -52,12 +54,12 @@ export function OwnCarrier({ refresh }: { refresh: () => void }) {
 
   if (!data.connected) return <Card className="mb-6 space-y-4 p-5 text-sm">
     <h2 className="text-lg font-semibold">Call from your own carrier</h2>
-    <p>Connect the phone provider you already pay for and your calls go out through it, with your numbers as the caller ID. Audio still runs through BlackSync; the public call is yours.</p>
+    <p>Connect the phone provider you already pay for and your calls go out through it, with your numbers as the caller ID. Your carrier bills calls made with these numbers. BlackSync charges for AI usage.</p>
     <div className="grid gap-3 sm:grid-cols-2">
       <label className="space-y-1">Provider
-        <Select value={provider} onChange={e => setProvider(e.target.value)}>
+        <Select value={provider} onChange={e => { setProvider(e.target.value); setSecret(""); setPassword(""); setAddress(""); setUsername(""); }}>
           <option value="twilio">Twilio</option>
-          <option value="sip">Another SIP provider</option>
+          <option value="sip">Another SIP provider (requires approval)</option>
         </Select>
       </label>
       {provider === "twilio" ? <>
@@ -67,18 +69,17 @@ export function OwnCarrier({ refresh }: { refresh: () => void }) {
         <label className="space-y-1">Auth Token
           <Input type="password" value={secret} onChange={e => setSecret(e.target.value)} aria-label="Auth Token" />
         </label>
-        <p className="text-xs text-zinc-500">Leave the SIP address blank to use your Twilio Elastic SIP trunk. Create one in Twilio first.</p>
-      </> : <>
+        <p className="text-xs text-zinc-500">Create an Elastic SIP trunk in Twilio and attach a credential list under Termination. Enter that list’s username and password below. With one trunk you can leave the address blank. Leave numbers blank to import up to 200 voice numbers.</p>
+      </> : <p>Contact support to approve your SIP host and numbers first.</p>}
         <label className="space-y-1">SIP address
-          <Input value={address} onChange={e => setAddress(e.target.value)} placeholder="sip.telnyx.com" aria-label="SIP address" />
+          <Input value={address} onChange={e => setAddress(e.target.value)} placeholder={provider === "twilio" ? "acme.pstn.twilio.com" : "sip.telnyx.com"} aria-label="SIP address" />
         </label>
-        <label className="space-y-1">Username
+        <label className="space-y-1">SIP username
           <Input value={username} onChange={e => setUsername(e.target.value)} aria-label="SIP username" />
         </label>
-        <label className="space-y-1">Password
-          <Input type="password" value={secret} onChange={e => setSecret(e.target.value)} aria-label="SIP password" />
+        <label className="space-y-1">SIP password
+          <Input type="password" value={password} onChange={e => setPassword(e.target.value)} aria-label="SIP password" />
         </label>
-      </>}
     </div>
     <label className="block space-y-1">Your numbers, one per line
       <textarea className="w-full rounded-lg border p-3" rows={3} value={text} onChange={e => setText(e.target.value)} aria-label="Your numbers" placeholder="+14155550123" />

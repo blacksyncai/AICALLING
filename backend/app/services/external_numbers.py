@@ -23,7 +23,7 @@ def enabled(org):
 
 def opted_in(conn):
     """The account turned its own numbers on from Phone numbers → Your own numbers."""
-    return bool(((conn.settings or {}).get("lc_numbers") or {}).get("enabled"))
+    return bool(conn and ((conn.settings or {}).get("lc_numbers") or {}).get("enabled"))
 
 
 def set_opted_in(conn, on, user_id=None):
@@ -31,9 +31,15 @@ def set_opted_in(conn, on, user_id=None):
         "enabled": bool(on), "at": datetime.now(timezone.utc).isoformat(), "by": str(user_id or "")}}
 
 
+def callback_origin():
+    if settings.api_base_url.startswith("https://"):
+        return settings.api_base_url
+    return settings.app_url.strip().rstrip("/")
+
+
 def ready():
     return bool(settings.twilio_ready and settings.livekit_sip_outbound_trunk_id
-                and settings.api_base_url.startswith("https://") and secret_store.available())
+                and callback_origin().startswith("https://") and secret_store.available())
 
 
 async def connection(db, org):
@@ -96,7 +102,7 @@ async def active(db, org):
 
 
 def callback(attempt):
-    return f"{settings.api_base_url}/api/lc-numbers/result/{attempt}"
+    return f"{callback_origin()}/api/lc-numbers/result/{attempt}"
 
 
 def fail(row, reason):

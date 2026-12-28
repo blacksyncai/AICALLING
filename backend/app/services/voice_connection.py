@@ -23,7 +23,7 @@ log = structlog.get_logger(__name__)
 
 PROVIDERS = ("twilio", "sip")
 TWILIO_API = "https://api.twilio.com/2010-04-01"
-TWILIO_TRUNKS = "https://voice.twilio.com/v1/Trunks"
+TWILIO_TRUNKS = "https://trunking.twilio.com/v1/Trunks"
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$", re.I)
 
 
@@ -40,7 +40,10 @@ def ready() -> bool:
 
 
 def numbers_of(conn) -> list[str]:
-    return [str(n) for n in (conn.numbers or []) if n]
+    numbers = [str(n) for n in (conn.numbers or []) if n]
+    if conn.provider == "sip":
+        return [n for n in numbers if n in approved_sip(conn.org_id, conn.address)]
+    return numbers
 
 
 async def dial_trunk(db, org_id, from_number) -> str:
@@ -61,10 +64,13 @@ async def own_numbers(db, org_id) -> list:
     return [SimpleNamespace(number=n) for n in numbers_of(conn)] if conn and conn.trunk_id else []
 
 
-async def phone_fee_waived(db, org_id) -> bool:
-    """Calls on the account's own carrier are not a BlackSync phone line, so no per-minute line fee."""
-    conn = await get(db, org_id)
-    return bool(conn and conn.trunk_id)
+def approved_sip(org_id, address):
+    return settings.sip_authorizations.get(str(org_id), {}).get(address, [])
+
+
+def check_numbers(numbers, allowed):
+    if not numbers or not set(numbers).issubset(allowed):
+        raise VoiceError("Select at least one voice number authorized for this carrier account.")
 
 
 def _host(value: str) -> str:
@@ -105,6 +111,8 @@ async def twilio_numbers(sid: str, token: str) -> list[str]:
                               {"PageSize": 1000})
     out = set()
     for row in data.get("incoming_phone_numbers") or []:
+        if not (row.get("capabilities") or {}).get("voice"):
+            continue
         try:
             out.add(validate_e164(row.get("phone_number") or ""))
         except ValueError:
@@ -112,13 +120,19 @@ async def twilio_numbers(sid: str, token: str) -> list[str]:
     return sorted(out)
 
 
-async def twilio_address(sid: str, token: str) -> str:
-    """The termination address of the account's Elastic SIP trunk."""
-    data = await _twilio_json(TWILIO_TRUNKS, sid, token, {"PageSize": 50})
-    domain = next((t.get("domain_name") for t in data.get("trunks") or [] if t.get("domain_name")), None)
-    if not domain:
-        raise VoiceError("Create an Elastic SIP trunk in your Twilio account first, then connect again.")
-    return _host(f"{domain}.pstn.twilio.com")
+async def twilio_address(sid: str, token: str, requested: str = "") -> str:
+    data = await _twilio_json(TWILIO_TRUNKS, sid, token, {"PageSize": 1000})
+    hosts = set()
+    for trunk in data.get("trunks") or []:
+        domain = trunk.get("domain_name")
+        if domain:
+            host = _host(domain)
+            hosts.add(host if host.endswith(".pstn.twilio.com") else host + ".pstn.twilio.com")
+    if requested and _host(requested) in hosts:
+        return _host(requested)
+    if not requested and len(hosts) == 1:
+        return next(iter(hosts))
+    raise VoiceError("Enter the termination address of an Elastic SIP trunk in this Twilio account.")
 
 
 def _transport(provider: str):
@@ -146,7 +160,7 @@ async def write_trunk(conn: VoiceConnection, password: str) -> str:
         created = await lk.sip.create_outbound_trunk(api.CreateSIPOutboundTrunkRequest(trunk=info))
         return created.sip_trunk_id
     except Exception as exc:
-        log.warning("voice_trunk_failed", org_id=str(conn.org_id), error=str(exc)[:200])
+        log.warning("voice_trunk_failed", org_id=str(conn.org_id), error=type(exc).__name__)
         raise VoiceError("We couldn't set up your calling trunk just now. Try again in a moment.") from exc
     finally:
         await lk.aclose()
@@ -160,23 +174,27 @@ async def connect(db, org, body, user_id=None) -> VoiceConnection:
     if provider not in PROVIDERS:
         raise VoiceError("Pick Twilio or another SIP provider.")
     conn = await get(db, org.id)
-    secret = (body.secret or "").strip()
-    if not secret and conn is not None and conn.provider == provider:
-        secret = secret_store.decrypt_value(conn.secret_enc) if conn.secret_enc else ""
-    sid = (body.account_sid or "").strip()
-    if not sid and conn is not None and conn.provider == "twilio":
-        sid = conn.account_sid
-    address = (body.address or "").strip()
-    auth_username = (body.auth_username or "").strip()[:128]
+    if not ready():
+        raise VoiceError("Carrier setup is unavailable. Contact BlackSync support.")
+    secret = body.secret.strip()
+    sid = body.account_sid.strip() if provider == "twilio" else ""
+    auth_username = body.auth_username.strip()
     label = ""
     if provider == "twilio":
-        if not sid or not secret:
+        if not re.fullmatch(r"AC[a-fA-F0-9]{32}", sid) or not secret:
             raise VoiceError("Enter your Twilio Account SID and Auth Token.")
+        password = body.sip_password
+        if not auth_username or not password or password == secret:
+            raise VoiceError("Enter separate Twilio SIP credential list credentials.")
         label = await twilio_label(sid, secret)
-        if not address:
-            address = await twilio_address(sid, secret)
-    elif not address:
-        raise VoiceError("Enter the SIP address your carrier gave you.")
+        address = await twilio_address(sid, secret, body.address.strip())
+        allowed = await twilio_numbers(sid, secret)
+    else:
+        address = _host(body.address)
+        password = secret
+        allowed = approved_sip(org.id, address)
+        if not allowed:
+            raise VoiceError("Contact support to approve this SIP host and its numbers.")
     numbers = []
     for raw in body.numbers or []:
         try:
@@ -185,19 +203,22 @@ async def connect(db, org, body, user_id=None) -> VoiceConnection:
             raise VoiceError(f"{raw!r} is not a valid phone number, e.g. +14155550123.") from exc
         if number not in numbers:
             numbers.append(number)
-    address = _host(address)
+    if not numbers and provider == "twilio" and len(allowed) <= 200:
+        numbers = allowed
+    check_numbers(numbers, allowed)
     candidate = conn or VoiceConnection(org_id=org.id, provider=provider)
     previous = (candidate.provider, candidate.account_sid, candidate.address, candidate.auth_username,
                 numbers_of(candidate))
     candidate.provider, candidate.account_sid, candidate.address = provider, sid, address
     candidate.auth_username, candidate.numbers = auth_username, numbers
     try:
-        candidate.trunk_id = await write_trunk(candidate, secret)
+        candidate.trunk_id = await write_trunk(candidate, password)
     except VoiceError:
         candidate.provider, candidate.account_sid, candidate.address = previous[0], previous[1], previous[2]
         candidate.auth_username, candidate.numbers = previous[3], previous[4]
         raise
-    candidate.secret_enc = secret_store.encrypt_value(secret)
+    candidate.secret_enc = secret_store.encrypt_value(secret) if provider == "twilio" else None
+    candidate.sip_password_enc = secret_store.encrypt_value(password)
     candidate.account_label, candidate.last_error = label, None
     candidate.verified_at = datetime.now(timezone.utc)
     if conn is None:
@@ -220,8 +241,15 @@ async def set_numbers(db, org_id, numbers: list[str]) -> VoiceConnection:
             raise VoiceError(f"{raw!r} is not a valid phone number, e.g. +14155550123.") from exc
         if number not in clean:
             clean.append(number)
+    if conn.provider == "twilio":
+        token = secret_store.decrypt_value(conn.secret_enc)
+        await twilio_address(conn.account_sid, token, conn.address)
+        allowed = await twilio_numbers(conn.account_sid, token)
+    else:
+        allowed = approved_sip(org_id, conn.address)
+    check_numbers(clean, allowed)
     conn.numbers = clean
-    conn.trunk_id = await write_trunk(conn, secret_store.decrypt_value(conn.secret_enc) if conn.secret_enc else "")
+    conn.trunk_id = await write_trunk(conn, secret_store.decrypt_value(conn.sip_password_enc))
     await db.commit()
     return conn
 
@@ -240,7 +268,7 @@ async def disconnect(db, org) -> None:
         try:
             await lk.sip.delete_trunk(api.DeleteSIPTrunkRequest(sip_trunk_id=conn.trunk_id))
         except Exception as exc:  # the trunk may already be gone; the row must still be removed
-            log.warning("voice_trunk_delete_failed", org_id=str(org.id), error=str(exc)[:200])
+            log.warning("voice_trunk_delete_failed", org_id=str(org.id), error=type(exc).__name__)
         finally:
             await lk.aclose()
     await db.delete(conn)

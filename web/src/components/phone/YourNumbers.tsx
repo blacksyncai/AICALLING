@@ -39,11 +39,13 @@ export function YourNumbers({ refresh }: { refresh: () => void }) {
   }
   if (!data.connected) return <Card className="mb-6 space-y-3 p-5 text-sm">
     <h2 className="text-lg font-semibold">Use your own numbers</h2>
+    <p>BlackSync’s Twilio account carries outbound calls using your verified LC caller ID. BlackSync phone and AI charges apply.</p>
     <p>Keep your LC Phone lines in HighLevel and let your agents call from them here. Connect your HighLevel / LeadConnector location to start.</p>
     <Link className="inline-block font-medium underline" href="/integrations/highlevel">Connect GoHighLevel / LeadConnector</Link>
   </Card>;
   if (!data.enabled) return <Card className="mb-6 space-y-3 p-5 text-sm">
     <h2 className="text-lg font-semibold">Use your own numbers</h2>
+    <p>BlackSync’s Twilio account carries outbound calls using your verified LC caller ID. BlackSync phone and AI charges apply.</p>
     <p>Connected to location <span className="font-mono">{data.location}</span>. Turn this on to import the numbers you already own and verify each one before calling.</p>
     <Button disabled={busy} onClick={() => void run(() => post(path + "/enable", {}))}>Turn on my own numbers</Button>
     {!data.ready && <p role="alert">Carrier verification needs setup by BlackSync support.</p>}
@@ -71,7 +73,7 @@ export function YourNumbers({ refresh }: { refresh: () => void }) {
           void run(() => del(path + "/enable"));
       }}>Turn off</button>
     </div>
-    <p>Keep your numbers in LC Phone. Connecting a location lets you import numbers. Verify each one separately before calling.</p>
+    <p>BlackSync’s Twilio account carries calls using your verified LC caller ID. BlackSync phone and AI charges apply. Connecting a location lets you import numbers. Verify each one separately before calling.</p>
     <Link className="inline-block font-medium underline" href="/integrations/highlevel">
       {data.location ? "Manage HighLevel location · " + data.location : "Connect GoHighLevel / LeadConnector"}
     </Link>
