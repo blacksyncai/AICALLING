@@ -112,10 +112,14 @@ async def my_numbers(ctx: CtxDep, db: DbDep):
 
     pricing["included_on_plan"] = await entitlements.included_numbers(db, ctx.org)
     from app.services.external_numbers import active
+    from app.services.voice_connection import own_numbers
     health = await _health(db, ctx.org.id, numbers)
     return {
         "external": [{"id": r.id, "number": r.number, "label": r.label or "LC Phone", "status": "active"}
-                     for r in await active(db, ctx.org.id)],
+                     for r in await active(db, ctx.org.id)]
+                    + [{"id": "own:" + n.number, "number": n.number, "label": "Your carrier", "status": "active"}
+                       for n in await own_numbers(db, ctx.org.id)
+                       if n.number not in {p.number for p in numbers}],
         "pricing": pricing,
         "numbers": [{**telephony.number_to_dict(n), "registration": registration_status.get(n.id),
                      "health": health.get(n.number)} for n in numbers],

@@ -5,6 +5,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import useSWR from "swr";
 import { useToast } from "@/components/toast";
 import { YourNumbers } from "@/components/phone/YourNumbers";
+import { OwnCarrier } from "@/components/phone/OwnCarrier";
 import { TextingCard } from "@/components/phone/TextingCard";
 import { TextAutomations } from "@/components/phone/TextAutomations";
 import { NumberPackCard } from "@/components/phone/NumberPackCard";
@@ -146,6 +147,7 @@ export default function PhoneNumbersPage() {
         </div>
       )}
       {manager && <YourNumbers refresh={() => void mutate()} />}
+      {manager && <OwnCarrier refresh={() => void mutate()} />}
       {manager && data.numbers.length === 0 && <div className="mb-6">{getNumber}</div>}
       <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <NumbersList numbers={data.numbers} manager={manager} refresh={() => void mutate()} />

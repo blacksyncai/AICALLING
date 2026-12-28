@@ -274,10 +274,13 @@ async def reserve_for_call(db: AsyncSession, org: Organization, agent, requested
     from app.services.accounts import InsufficientCredits
     from app.services.billing import settings_store
 
+    from app.services.voice_connection import phone_fee_waived
+
     rate = await rate_for_agent(db, agent)
     if org.unlimited_credits:
         return requested_seconds, rate, 0
-    per_min = rate + float(await settings_store.get(db, "phone_minute_fee") or 0)  # AI + phone line
+    line_fee = 0.0 if await phone_fee_waived(db, org.id) else float(await settings_store.get(db, "phone_minute_fee") or 0)
+    per_min = rate + line_fee  # AI + phone line (the account's own carrier is its own line)
     await expire_due(db, org)
     await db.refresh(org, ["credits_balance"])
     available = (org.credits_balance or 0) - await reserved_in_flight(db, org.id)
@@ -355,7 +358,9 @@ async def charge_call(db: AsyncSession, call: CallLog) -> CallUsage | None:
     ai_milli = round(billable * rate * 1000 / 60)
     fee_milli = 0
     if phone and seconds:
-        fee = float(await settings_store.get(db, "phone_minute_fee") or 0)
+        from app.services.voice_connection import phone_fee_waived
+
+        fee = 0.0 if await phone_fee_waived(db, org.id) else float(await settings_store.get(db, "phone_minute_fee") or 0)
         fee_milli = math.ceil(seconds / 60) * round(fee * 1000)
     exact_milli = ai_milli + fee_milli
     call.credits_used_milli = exact_milli

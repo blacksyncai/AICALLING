@@ -610,7 +610,8 @@ def number_to_dict(n: PhoneNumber) -> dict:
 
 async def outbound_numbers(db, org_id):
     from app.services.external_numbers import active
-    return [*await active_numbers(db, org_id), *await active(db, org_id)]
+    from app.services.voice_connection import own_numbers
+    return [*await active_numbers(db, org_id), *await active(db, org_id), *await own_numbers(db, org_id)]
 
 
 def local_choices(pool, target):

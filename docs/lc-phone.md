@@ -2,6 +2,8 @@
 
 The feature uses the customer’s existing LC Phone location for inventory and forwarding. BlackSync places outbound calls on its own Twilio Elastic SIP route. Customers keep LC Phone in HighLevel and supply no Twilio credentials.
 
+An account that owns its numbers at its own carrier should use [bring your own carrier](bring-your-own-carrier.md) instead: LC Phone numbers cannot leave GHL, so they cannot be routed through another carrier.
+
 ## Operator setup
 
 1. Each account turns the feature on itself under **Phone numbers → Your own numbers**, once it has connected a location. Nothing is sent to an account until it does. `LC_NUMBER_ORGS` is now an operator override: list organization UUIDs there to force the feature on for an account that cannot turn it on itself, and BlackSync support then manages that account's toggle. An org named there cannot turn the feature off from the app. Removing an ID disables its external caller IDs; clear any affected agent defaults and campaign pools first.
