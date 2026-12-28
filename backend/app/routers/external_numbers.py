@@ -35,6 +35,8 @@ async def connected(db, org):
     conn = await lc.connection(db, org)
     if not conn or not (conn.config or {}).get("location_id"):
         raise HTTPException(409, "Connect a HighLevel location first.")
+    if not (lc.enabled(org) or lc.opted_in(conn)):
+        raise HTTPException(409, "Turn your own numbers on first.")
     return conn
 
 
@@ -47,17 +49,51 @@ async def destinations(db, org):
 @router.get("")
 async def listing(ctx: ManagerDep, db: DbDep):
     org = ctx.org.id
-    if not lc.enabled(org):
-        return {"enabled": False}
-    conn = await lc.connection(db, org)
-    location = (conn.config or {}).get("location_id") if conn else None
+    conn = await lc.location(db, org)
+    if not conn:
+        return {"enabled": False, "connected": False, "ready": lc.ready()}
+    location = conn.config["location_id"]
+    if not (lc.enabled(org) or lc.opted_in(conn)):
+        return {"enabled": False, "connected": True, "ready": lc.ready(), "location": location}
     targets = await destinations(db, org)
-    rows = await db.scalars(select(Number).where(*lc.scope(conn)).order_by(Number.number)) if location else []
-    return {"enabled": True, "ready": lc.ready(), "location": location, "targets": targets,
+    rows = await db.scalars(select(Number).where(*lc.scope(conn)).order_by(Number.number))
+    return {"enabled": True, "connected": True, "ready": lc.ready(), "location": location, "targets": targets,
             "numbers": [{"id": r.id, "number": r.number, "label": r.label, "status": r.status,
                          "error": r.error, "destination": r.destination if r.destination in targets else None,
                          "code": secret_store.decrypt_value(r.code_enc) if r.status == "calling" else None}
                         for r in rows]}
+
+
+@router.post("/enable")
+async def enable(ctx: ManagerDep, db: DbDep):
+    """An account turns on its own numbers: import, verify and call from its LC Phone lines."""
+    conn = await lc.location(db, ctx.org.id)
+    if not conn:
+        raise HTTPException(409, "Connect a HighLevel location first.")
+    lc.set_opted_in(conn, True, ctx.user.id)
+    await db.commit()
+    return {"enabled": True}
+
+
+@router.delete("/enable")
+async def disable(ctx: ManagerDep, db: DbDep):
+    org = ctx.org.id
+    conn = await lc.connection(db, org)
+    if not conn:
+        return {"enabled": False}
+    if lc.enabled(org):
+        raise HTTPException(409, "BlackSync support manages your own numbers. Ask them to turn this off.")
+    rows = list(await db.scalars(select(Number).where(*lc.scope(conn))))
+    lc.set_opted_in(conn, False, ctx.user.id)
+    await db.execute(update(Agent).where(Agent.org_id == org,
+                                         Agent.caller_number.in_([r.number for r in rows])).values(caller_number=None))
+    await db.execute(update(Number).where(*lc.scope(conn), Number.status.in_(("queued", "calling", "requesting")))
+                     .values(status="pending", code_enc=None, attempt=None, call_sid=None,
+                             requested_at=None, error=""))
+    await db.commit()
+    for number in [r.number for r in rows if r.status == "active"]:
+        await lc.retract(number)
+    return {"enabled": False}
 
 
 @router.post("")
@@ -110,19 +146,26 @@ async def result(attempt: uuid.UUID, request: Request, db: DbDep):
     if not row or row.call_sid != form.get("CallSid") or row.account_sid != form.get("AccountSid"):
         return {"accepted": False}
     requested = row.requested_at.replace(tzinfo=timezone.utc) if row.requested_at else None
+    activated = False
     if not requested or datetime.now(timezone.utc) - requested > timedelta(minutes=10):
         lc.fail(row, "Verification expired. Retry when ready.")
     elif form.get("VerificationStatus") == "success" and form.get("OutgoingCallerIdSid"):
         row.status, row.verified_at = "active", datetime.now(timezone.utc)
         row.caller_sid, row.code_enc = form["OutgoingCallerIdSid"], None
+        activated = True
     else:
         lc.fail(row, "Carrier verification failed. Answer the next call and enter its new code.")
+    number = row.number
     await db.commit()
+    if activated:
+        await lc.publish(number)
     return {"accepted": True}
 
 
 async def owned(db, org, key):
-    conn = await connected(db, org)
+    conn = await lc.location(db, org)
+    if not conn:
+        raise HTTPException(409, "Connect a HighLevel location first.")
     row = await db.scalar(select(Number).where(*lc.scope(conn), Number.id == key).with_for_update())
     if not row:
         raise HTTPException(404)
@@ -142,7 +185,10 @@ async def forward(key: uuid.UUID, body: Forward, ctx: ManagerDep, db: DbDep):
 @router.delete("/{key}")
 async def remove(key: uuid.UUID, ctx: ManagerDep, db: DbDep):
     row = await owned(db, ctx.org.id, key)
+    number, published = row.number, row.status == "active"
     await db.execute(update(Agent).filter_by(org_id=ctx.org.id, caller_number=row.number).values(caller_number=None))
     await db.delete(row)
     await db.commit()
+    if published:
+        await lc.retract(number)
     return {"removed": True}

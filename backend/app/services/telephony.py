@@ -244,6 +244,11 @@ async def _livekit_numbers(add: list[str] | None = None, remove: list[str] | Non
         await lk.aclose()
 
 
+async def allow_caller_ids(add: list[str] | None = None, remove: list[str] | None = None) -> None:
+    """Put caller IDs on the outbound trunk's allowed list, or take them off (best effort)."""
+    await _livekit_numbers(add=add, remove=remove)
+
+
 # ── Account numbers ───────────────────────────────────────────────────────────
 
 

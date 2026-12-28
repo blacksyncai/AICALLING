@@ -8,8 +8,8 @@ import { Button, Card, Input, Select } from "@/components/ui";
 
 const path = "/api/lc-numbers";
 type Inventory = {
-  enabled: boolean; ready: boolean; location?: string;
-  targets: Record<string, string>;
+  enabled: boolean; connected?: boolean; ready: boolean; location?: string;
+  targets?: Record<string, string>;
   numbers: { id: string; number: string; label: string; status: string; error: string; code?: string; destination?: string }[];
 };
 
@@ -22,8 +22,8 @@ export function YourNumbers({ refresh }: { refresh: () => void }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   if (error) return <p role="alert">Unable to load your own numbers.</p>;
-  if (!data?.enabled) return null;
-  const pending = data.numbers.filter(n => ["pending", "failed"].includes(n.status));
+  if (!data) return null;
+  const pending = (data.numbers ?? []).filter(n => ["pending", "failed"].includes(n.status));
   async function run(action: () => Promise<unknown>) {
     setBusy(true);
     setNotice("");
@@ -37,6 +37,19 @@ export function YourNumbers({ refresh }: { refresh: () => void }) {
       setBusy(false);
     }
   }
+  if (!data.connected) return <Card className="mb-6 space-y-3 p-5 text-sm">
+    <h2 className="text-lg font-semibold">Use your own numbers</h2>
+    <p>Keep your LC Phone lines in HighLevel and let your agents call from them here. Connect your HighLevel / LeadConnector location to start.</p>
+    <Link className="inline-block font-medium underline" href="/integrations/highlevel">Connect GoHighLevel / LeadConnector</Link>
+  </Card>;
+  if (!data.enabled) return <Card className="mb-6 space-y-3 p-5 text-sm">
+    <h2 className="text-lg font-semibold">Use your own numbers</h2>
+    <p>Connected to location <span className="font-mono">{data.location}</span>. Turn this on to import the numbers you already own and verify each one before calling.</p>
+    <Button disabled={busy} onClick={() => void run(() => post(path + "/enable", {}))}>Turn on my own numbers</Button>
+    {!data.ready && <p role="alert">Carrier verification needs setup by BlackSync support.</p>}
+    <p role="status">{notice}</p>
+  </Card>;
+  const targets = data.targets ?? {};
   function add(inventory: boolean) {
     void run(async () => {
       const result = await post<{ added: number; invalid: string[] }>(path, {
@@ -51,7 +64,13 @@ export function YourNumbers({ refresh }: { refresh: () => void }) {
       void run(() => post(path + "/verify", { ids }));
   }
   return <Card className="mb-6 space-y-4 p-5 text-sm">
-    <h2 className="text-lg font-semibold">Your own numbers</h2>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-lg font-semibold">Your own numbers</h2>
+      <button className="text-zinc-500 underline" disabled={busy} onClick={() => {
+        if (window.confirm("Stop calling from your own LC Phone numbers? Agents set to call from one go back to your default number."))
+          void run(() => del(path + "/enable"));
+      }}>Turn off</button>
+    </div>
     <p>Keep your numbers in LC Phone. Connecting a location lets you import numbers. Verify each one separately before calling.</p>
     <Link className="inline-block font-medium underline" href="/integrations/highlevel">
       {data.location ? "Manage HighLevel location · " + data.location : "Connect GoHighLevel / LeadConnector"}
@@ -80,7 +99,7 @@ export function YourNumbers({ refresh }: { refresh: () => void }) {
         <label>Forward to
           <Select value={n.destination ?? ""} disabled={busy} onChange={e => void run(() => patch(path + "/" + n.id, { destination: e.target.value || null }))}>
             <option value="">Select inbound line</option>
-            {Object.entries(data.targets).map(([number, agent]) => <option key={number} value={number}>{number} · {agent}</option>)}
+            {Object.entries(targets).map(([number, agent]) => <option key={number} value={number}>{number} · {agent}</option>)}
           </Select>
         </label>
         {pending.includes(n) && <Button disabled={busy || !data.ready} onClick={() => verify([n.id])}>{n.status === "failed" ? "Retry" : "Verify"}</Button>}
