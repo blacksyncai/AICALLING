@@ -47,6 +47,7 @@ class CallingRules(BaseModel):
     retry_delay_minutes: int | None = None
     # Minutes to wait before each retry, in order; [] = call once. Overrides the two fields above.
     retry_schedule: list[int] | None = None
+    local_presence: bool | None = None
     number_rotation_enabled: bool | None = None
     caller_number_pool: list[str] | None = None
     # Warm-up pacing: slow dialing with rest pauses for fresh numbers (None = off).
@@ -144,6 +145,7 @@ def calling_rules(c) -> dict:
         "max_attempts": c.max_attempts or DEFAULT_MAX_ATTEMPTS,
         "retry_delay_minutes": c.retry_delay_minutes or DEFAULT_RETRY_DELAY,
         "retry_schedule": retry_waits(c),
+        "local_presence": bool(getattr(c, "local_presence", False)),
         "number_rotation_enabled": bool(getattr(c, "number_rotation_enabled", False)),
         "caller_number_pool": list(getattr(c, "caller_number_pool", None) or []),
         "warmup_enabled": bool(getattr(c, "warmup_enabled", None)),
@@ -394,15 +396,19 @@ async def _get_campaign(db, ctx: Context, campaign_id: uuid.UUID) -> Campaign:
 
 
 async def _validate_number_rotation(db, org_id, data, current=None, direction="outbound"):
-    from app.services.telephony import active_numbers
+    from app.services.telephony import outbound_numbers
+    if data.get("local_presence") and "number_rotation_enabled" not in data:
+        data["number_rotation_enabled"] = True
+    if data.get("number_rotation_enabled") is False:
+        data["local_presence"] = False
     enabled = data.get("number_rotation_enabled", bool(getattr(current, "number_rotation_enabled", False)))
     pool = data.get("caller_number_pool", getattr(current, "caller_number_pool", None) or [])
-    if len(pool) > 20 or len(pool) != len(set(pool)):
-        raise HTTPException(status_code=400, detail="Choose up to 20 distinct caller numbers.")
+    if len(pool) > 100 or len(pool) != len(set(pool)):
+        raise HTTPException(status_code=400, detail="Choose up to 100 distinct caller numbers.")
     if enabled and (direction == "inbound" or len(pool) < 2):
         raise HTTPException(status_code=400, detail="Outbound number rotation needs at least two selected numbers.")
     if pool and (enabled or list(pool) != list(getattr(current, "caller_number_pool", None) or [])):
-        owned = {number.number for number in await active_numbers(db, org_id)}
+        owned = {number.number for number in await outbound_numbers(db, org_id)}
         if any(number not in owned for number in pool):
             raise HTTPException(status_code=400, detail="Every selected caller number must be active on this account.")
     # Start at A whenever a pool is changed; the cursor itself is never client-editable.

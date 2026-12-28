@@ -675,13 +675,16 @@ def pick_slot(slots: list[dict], choice: str, tz: str | None = None, recent: lis
         return None
     c = (choice or "").strip().lower()
     ordered = recent or slots  # "the first one" means the first of the times just offered
-    if c in ("a", "1", "first", "option a", "the first one", "the first"):
+    recognized, selected = spoken_selection(c, ordered, tz)
+    if recognized:
+        return selected
+    if c in ("a", "first", "option a", "the first one", "the first"):
         return ordered[0]
-    if c in ("b", "2", "second", "option b", "the second one", "the second") and len(ordered) > 1:
+    if c in ("b", "second", "option b", "the second one", "the second") and len(ordered) > 1:
         return ordered[1]
     exact = [s for s in slots if c and (c == s["start"].lower() or c == s["label"].lower())]
     if exact:
-        return exact[0]
+        return exact[0] if len(exact) == 1 else None
 
     import re
     day = next((d for d in _WEEKDAYS if d in c), None)
@@ -690,6 +693,7 @@ def pick_slot(slots: list[dict], choice: str, tz: str | None = None, recent: lis
         day = _WEEKDAYS[(base + dt.timedelta(days=1 if "tomorrow" in c else 0)).weekday()]
     iso = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", c)
     hour = _choice_hour(re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", c))
+    minute = re.search(r"\b\d{1,2}:(\d{2})\b", c)
     scored = []
     for s in slots:
         try:
@@ -701,6 +705,8 @@ def pick_slot(slots: list[dict], choice: str, tz: str | None = None, recent: lis
         if day and _WEEKDAYS[when.weekday()] != day:
             continue
         if iso and when.date().isoformat() != iso.group(1):
+            continue
+        if minute and when.minute != int(minute[1]):
             continue
         if hour is not None and when.hour != hour:
             continue
@@ -834,3 +840,27 @@ async def confirm_booking(api_key: str | None, uid: str) -> None:
     if not key.startswith(GHL_KEY_PREFIX):
         raise CalendarUnavailable("Confirming is only available for GoHighLevel calendars")
     await _ghl("confirm", key, {"uid": uid})
+
+
+def spoken_selection(choice, recent, tz):
+    """Return (recognized, unique slot). No guessing a meridiem, date or minutes."""
+    import re
+    text = re.sub(r"[,!?.]", "", choice.lower().replace("’", "'")).strip()
+    text = re.sub(r"^(?:let'?s do|i'?ll take|i'?ll do|how about|actually)\s+", "", text)
+    text = re.sub(r"^(?:uh|um)\s+", "", text)
+    ordinal = re.fullmatch(r"(?:the )?(first|second|third)(?: one| option)?", text)
+    if ordinal:
+        index = ("first", "second", "third").index(ordinal[1])
+        return True, recent[index] if index < len(recent) else None
+    words = "one two three four five six seven eight nine ten eleven twelve".split()
+    match = re.fullmatch(r"(?:at )?(\w+)(?::00| o'?clock)?(?: (am|pm))?(?: please| works)?", text)
+    if not match or match[1] not in words + [str(i) for i in range(1, 13)]:
+        return False, None
+    hour = words.index(match[1]) + 1 if match[1] in words else int(match[1])
+    hits = []
+    for slot in recent:
+        when = dt.datetime.fromisoformat(slot["start"].replace("Z", "+00:00")).astimezone(_zone(tz))
+        if when.minute == 0 and when.hour % 12 == hour % 12 and (
+                not match[2] or match[2] == when.strftime("%p").lower()):
+            hits.append(slot)
+    return True, hits[0] if len(hits) == 1 else None

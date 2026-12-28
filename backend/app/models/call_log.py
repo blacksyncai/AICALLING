@@ -66,6 +66,7 @@ class CallLog(Base):
     call_type: Mapped[str | None] = mapped_column(String(16), nullable=True, default="outbound")
     to_phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
     # Caller ID the call went out from (blank = the trunk's default number).
+    original_dialed_number: Mapped[str | None] = mapped_column(String(20), nullable=True)
     from_phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
 
     # ── LiveKit ───────────────────────────────────────────────────────────────

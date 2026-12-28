@@ -9,8 +9,8 @@ import { Field, Select, Toggle } from "../ui";
 /** Agent editor: which of the account's numbers the agent calls from, and whether calls are recorded. */
 export function CallFromSettings({ draft, set }: { draft: Agent; set: <K extends keyof Agent>(key: K, value: Agent[K]) => void }) {
   const { data } = useSWR<MyPhoneNumbers>("/api/phone-numbers", fetcher);
-  const numbers = data?.numbers ?? [];
-  const fallback = numbers.find((n) => n.is_default) ?? numbers[0];
+  const numbers = [...(data?.numbers ?? []), ...(data?.external ?? [])];
+  const fallback = data?.numbers.find((n) => n.is_default) ?? data?.numbers[0];
 
   return (
     <div className="space-y-5">

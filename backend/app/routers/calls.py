@@ -107,6 +107,7 @@ def call_to_dict(c: CallLog, lead: Lead | None, agent: Agent | None, campaign: C
         "duration_seconds": c.duration_seconds,
         # Inbound: the contact is the caller; to_phone is our own number.
         "to_phone": (c.from_phone if c.call_type == "inbound" else c.to_phone) or (lead.phone if lead else None),
+        "original_dialed_number": getattr(c, "original_dialed_number", None),
         "our_number": c.to_phone if c.call_type == "inbound" else c.from_phone,
         "contact_name": lead.name if lead else ("Browser test" if c.call_type == "web" else None),
         "contact_company": lead.company if lead else None,

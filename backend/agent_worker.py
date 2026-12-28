@@ -787,6 +787,8 @@ class _CallRun:
         self.email = ""
         self.t0 = 0.0
         self.ended_wall: float | None = None  # unix time the caller left
+        self.selected_slot = None
+        self.needs_choice = False
         self.last_found: list[dict] = []  # the times offered most recently ("the first one")
         self.post_task: asyncio.Task | None = None  # an outcome report in flight (awaited at shutdown)
         self.lat: dict[str, list[float]] = {"eou": [], "llm": [], "tts": []}
@@ -879,6 +881,8 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
         })
 
     def _hangup(context: RunContext | None, outcome: str) -> None:
+        if session_ref.get("hanging_up") or session_ref.get("booking_busy"):
+            return
         session_ref["hanging_up"] = True
 
         async def _go() -> None:
@@ -929,6 +933,10 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
         """
         if context.speech_handle.interrupted:
             return "Not ended: the caller interrupted. Respond to their latest turn."
+        if session_ref.get("booking_busy") or session_ref.get("hanging_up"):
+            return None
+        if outcome == "meeting_booked" and not run.meeting_time:
+            return "Not ended: wait for a confirmed booking."
         outcome = outcome if outcome in _END_OUTCOMES else "completed"
         from app.agent.runtime import reconcile_outcome
 
@@ -983,9 +991,10 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 run.trace.mark("tool_result", speech=context.speech_handle, tool="check_availability", status="ok")
             if context.speech_handle.interrupted:
                 return "Lookup cancelled: don't offer these results after the caller changed their request."
+            run.selected_slot = None
+            run.needs_choice = not found
+            run.last_found = found
             run.slots = _cal.remember_slots(run.slots, found)
-            if found:
-                run.last_found = found
             _record("check_availability", {"preferred_date": preferred_date, "time_of_day": time_of_day, "time": time},
                     {"slots": [s["label"] for s in found]})
             if not found and (preferred_date or time_of_day or time or run.slots):
@@ -1005,6 +1014,7 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 if found:
                     run.slots = _cal.remember_slots(run.slots, found)
                     run.last_found = found
+                    run.needs_choice = False
                     _record("check_availability", {"preferred_date": after, "widened": True},
                             {"slots": [s["label"] for s in found]})
                     offer = _cal.spoken_offer(found, cfg.get("calendar_timezone"))
@@ -1022,13 +1032,16 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 # Their day is full (or has nothing new): say so instead of offering another day as if it were it.
                 other_day = ("Nothing else open on the day they asked for" + (" beyond the times already offered"
                              if run.slots and len(run.slots) > len(found) else "") + ". Say that plainly first. ")
+            if len(found) == 1:
+                return (other_day + "Offer this verified time: " + _cal.spoken_offer(found, cfg.get("calendar_timezone"))
+                        + ". Ask whether it works. To book use the exact label: " + found[0]["label"])
             return (other_day + "Open: " + _cal.spoken_offer(found, cfg.get("calendar_timezone"))
                     + ". Offer them exactly like that, in one short sentence (\"I've got " + _cal.spoken_offer(
                         found, cfg.get("calendar_timezone")) + ". What works best?\"). Say only the day and time: no "
                     "month, no date number, no time zone unless they ask. If they ask for the times again, say them "
                     "again. To book, pass one of these labels: " + "; ".join(s["label"] for s in found) + ".")
 
-        async def book_appointment(slot: str, email: str, context: RunContext, address: str = "") -> str:
+        async def book_appointment(slot: str, email: str, context: RunContext, address: str = "") -> str | None:
             """Book one of the slots from check_availability, as soon as they've confirmed the email once.
             Say nothing before calling this: the system tells them "Gotcha, give me about five seconds" for you.
 
@@ -1038,11 +1051,16 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 address: Where to meet, only if the calendar asked for an address and the contact gave one.
             """
             if run.meeting_time:
+                if session_ref.get("booking_busy") or session_ref.get("hanging_up"):
+                    return None
                 return (f"Already booked for {run.meeting_time}. Do not create a second booking; to change it use "
                         "find_existing_meeting and reschedule_meeting.")
             if not run.slots:
                 return "No slots offered yet. Call check_availability first."
             chosen = _cal.pick_slot(run.slots, slot, cfg.get("calendar_timezone"), run.last_found)
+            if run.needs_choice or (run.selected_slot and chosen != run.selected_slot):
+                return ("Use the exact selected label: " + run.selected_slot["label"] if run.selected_slot
+                        else "Clarify their choice or check fresh availability for a new day. Do not guess.")
             if not chosen:
                 return ("Which slot? Offered: " + "; ".join(s["label"] for s in run.slots)
                         + ". Ask the contact to pick one, then pass its exact label.")
@@ -1055,23 +1073,30 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 refused[email] = refused.get(email, 0) + 1
                 run.email_refusals = refused
                 if refused[email] < 2:
-                    return ("Not booked yet: that email doesn't match what the contact said. Read it back once; if "
+                    return ("Not booked yet: the contact hasn't given that email. Read it back once; if "
                             "they say yes, call this again with the same email. If it's still unclear, don't ask again: "
                             "say \"Gotcha, I'll have the team confirm it and get back to you\" and call this again "
                             "with your best guess.")
             from app.agent.committed_actions import ActionUncertain, NoAction
-            # The calendar takes a few seconds: say so instead of going quiet (Dec 22).
-            try:
-                await asyncio.wait_for(context.wait_for_playout(), timeout=8)
-            except Exception:
-                pass
-            if not context.speech_handle.interrupted:
-                try:
-                    session_ref["session"].say("Gotcha, give me about five seconds.", allow_interruptions=False,
-                                               add_to_chat_ctx=True)
-                except Exception as exc:
-                    log.debug("booking_hold_line_failed", error=str(exc)[:120])
+            if session_ref.get("hanging_up"):
+                return None
+            from app.agent.runtime import BOOKING_LINES
+            language = (cfg.get("language") or "en").split("-")[0]
+            hold_line, close_line = BOOKING_LINES.get(language, BOOKING_LINES["en"])
+            hold_audio = None
+
             async def _book():
+                nonlocal hold_audio
+                try:
+                    await asyncio.wait_for(context.wait_for_playout(), timeout=8)
+                except Exception:
+                    pass
+                if not context.speech_handle.interrupted and session_ref.get("session"):
+                    try:
+                        hold_audio = session_ref["session"].say(
+                            hold_line, allow_interruptions=False, add_to_chat_ctx=True)
+                    except Exception as exc:
+                        log.debug("booking_hold_line_failed", error=str(exc)[:120])
                 if run.trace:
                     run.trace.mark("tool_request", speech=context.speech_handle, tool="book_appointment")
                 # A previous offer is not a reservation. Recheck real availability.
@@ -1131,8 +1156,35 @@ def _build_tools(cfg: dict, run: _CallRun, ctx: JobContext, session_ref: dict,
                 return (f"Booked for {chosen['label']}. Say one short line, e.g. \"Yep, you're all set for "
                         f"{chosen['label'].split(' at ')[0].split(',')[0]} at {chosen['label'].split(' at ')[-1]}.\" "
                         "No recap of anything else. If they're done, a short goodbye and end the call.")
+            async def complete():
+                try:
+                    result = await _book()
+                    session = session_ref.get("session")
+                    if not session or run.ended_wall is not None:
+                        return result
+                    try:
+                        if hold_audio:
+                            await hold_audio.wait_for_playout()
+                        goodbye = session.say(close_line, allow_interruptions=False, add_to_chat_ctx=True)
+                        await goodbye.wait_for_playout()
+                        if goodbye.interrupted:
+                            return result
+                    except Exception:
+                        log.warning("booking_confirmation_playout_failed", room=ctx.room.name)
+                        return result
+                    run.outcome = "meeting_booked"
+                    session_ref["booking_busy"] = False
+                    _hangup(None, run.outcome)
+                    return None
+                finally:
+                    session_ref["booking_busy"] = False
+
             try:
-                return await run.actions.run(("booking",), _book, context=context)
+                # Set this before the first await. Duplicates join the same shielded action,
+                # including its acknowledgement and final playout.
+                if not context.speech_handle.interrupted and ("booking",) not in run.actions.tasks:
+                    session_ref["booking_busy"] = True
+                return await run.actions.run(("booking",), complete, context=context)
             except NoAction as exc:
                 return str(exc)
             except ActionUncertain:
@@ -1871,6 +1923,11 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
         half["task"] = asyncio.create_task(wait_then_reply())
 
     class _CallAgent(Agent):
+        async def stt_node(self, audio, model_settings):
+            from app.agent.utterances import distinct_finals
+            async for event in distinct_finals(super().stt_node(audio, model_settings)):
+                yield event
+
         async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
             trace.mark("turn_committed", turn_key=trace.turn_key(new_message.text_content or ""))
             half["turns"] += 1  # any new turn cancels a pending half-sentence reply
@@ -1919,6 +1976,22 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                         "They're putting you on hold or getting someone. Reply with only a short 'Sure, no "
                         "problem.' (or 'Sure, I'll hold.') and nothing else. Then stay silent until a person talks "
                         "to you."))
+            if run.last_found and not run.meeting_time:
+                from app.services.calendar import spoken_selection
+                words = new_message.text_content or ""
+                recognized, chosen = spoken_selection(words, run.last_found, cfg.get("calendar_timezone"))
+                if recognized:
+                    run.selected_slot = chosen
+                    run.needs_choice = not chosen
+                    turn_ctx.add_message(role="system", content=(
+                        f"The caller chose {chosen['label']}. Continue booking naturally. Use this exact label."
+                        if chosen else "That time is ambiguous or unavailable. Ask which opening they mean."))
+                elif re.search(r"\b(?:(?:another|different|next|other) (?:day|time|week|month|morning|afternoon|weekday|monday|tuesday|wednesday|thursday|friday)s?|tomorrow|instead)\b", words, re.I):
+                    run.selected_slot = None
+                    run.last_found = []
+                    run.needs_choice = True
+                    turn_ctx.add_message(role="system", content=(
+                        "For a changed date or week call check_availability again before offering or booking."))
             if screen["holding"]:
                 from app.agent.runtime import is_screener_hold
 
@@ -2429,10 +2502,11 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
         await asyncio.sleep(max(30, max_s - 20))
         if run.handed_off:
             return  # the caller is talking to the team now
-        try:
-            session.generate_reply(instructions="We're out of time. Politely wrap up and say goodbye now.")
-        except Exception:
-            pass
+        if not session_ref.get("booking_busy") and not session_ref.get("hanging_up"):
+            try:
+                session.generate_reply(instructions="We're out of time. Politely wrap up and say goodbye now.")
+            except Exception:
+                pass
         await asyncio.sleep(20)
         await _delete_room(ctx.room.name)
 
@@ -2547,7 +2621,7 @@ async def _run_configurable(ctx: JobContext, metadata: dict) -> None:
                     return
                 silence["since"] = _time.monotonic()
                 continue
-            if run.transferring or run.handed_off:
+            if session_ref.get("booking_busy") or run.transferring or run.handed_off:
                 silence["since"] = _time.monotonic()  # on hold for a warm transfer, or handed off
                 continue
             if hold["on"]:
@@ -2846,6 +2920,27 @@ async def _wait_for_sip_answer(ctx: JobContext, timeout: float = 50.0) -> None:
 
 # ── Worker entrypoint ─────────────────────────────────────────────────────────
 
+async def _original_called(ctx, caller, attrs):
+    """Read only a normalized header from explicitly trusted, authenticated SIP gateways."""
+    trunk = attrs.get("sip.trunkID")
+    if not trunk or trunk not in settings.lc_trusted_trunks.replace(" ", "").split(","):
+        return ""
+    if attrs.get("bs.originalCalled"):
+        return attrs["bs.originalCalled"]
+    # LiveKit's mapped attributes can arrive after the participant joins.
+    try:
+        key = "X-Original-Called-Number"
+        response = await asyncio.wait_for(ctx.room.local_participant.perform_rpc(
+            destination_identity=caller.identity, method="lk.sip.GetRemoteHeaders",
+            payload=json.dumps({"include": [key]})), timeout=0.8)
+        for name, value in json.loads(response)["headers"].items():
+            if name.lower() == key.lower() and isinstance(value, str):
+                return value.strip()
+    except Exception:
+        pass  # metadata is optional, routing to the answering agent is not
+    return (caller.attributes or {}).get("bs.originalCalled", "")
+
+
 async def _run_inbound(ctx: JobContext) -> None:
     caller = await ctx.wait_for_participant()
     attrs = dict(getattr(caller, "attributes", {}) or {})
@@ -2854,7 +2949,9 @@ async def _run_inbound(ctx: JobContext) -> None:
     routed = None
     try:
         resp = await _api_post("/internal/inbound-call",
-                               json={"to": to_number, "from_number": from_number, "room": ctx.room.name}, timeout=8.0)
+                               json={"to": to_number, "from_number": from_number, "room": ctx.room.name,
+                                     "trunk": attrs.get("sip.trunkID", ""),
+                                     "original": await _original_called(ctx, caller, attrs)}, timeout=8.0)
         if resp.status_code == 200:
             routed = resp.json()
     except Exception as exc:

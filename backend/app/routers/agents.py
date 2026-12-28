@@ -382,7 +382,7 @@ async def update_agent(agent_id: uuid.UUID, body: AgentUpdate, ctx: CtxDep, db: 
         from app.services import telephony
 
         if changes["caller_number"]:
-            owned = {n.number for n in await telephony.active_numbers(db, ctx.org.id)}
+            owned = {n.number for n in await telephony.outbound_numbers(db, ctx.org.id)}
             if changes["caller_number"] not in owned:
                 raise HTTPException(status_code=400, detail="That number isn't on this account.")
         else:

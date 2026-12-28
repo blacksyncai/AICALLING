@@ -10,6 +10,8 @@ import { Button, Notice } from "../ui";
 import { AiOrb } from "../ui/ai-orb";
 import { callOrbState } from "../ui/ai-orb-state";
 
+import { transcriptUpdate } from "@/lib/transcript";
+
 type Line = { id: string; who: "agent" | "you"; text: string; final: boolean };
 type Phase = "idle" | "connecting" | "live" | "ended";
 
@@ -131,16 +133,15 @@ export function WebCallPanel({
         const attrs = reader.info.attributes ?? {};
         const id = attrs["lk.segment_id"] ?? reader.info.id;
         const who: Line["who"] = from.identity === room.localParticipant.identity ? "you" : "agent";
+        let text = "";
+        const final = who === "agent" || attrs["lk.transcription_final"] !== "false";
         for await (const chunk of reader) {
-          setLines((prev) => {
-            const i = prev.findIndex((l) => l.id === id);
-            if (i === -1) return [...prev, { id, who, text: chunk, final: false }];
-            const next = [...prev];
-            next[i] = { ...next[i], text: next[i].text + chunk };
-            return next;
-          });
+          text += chunk;
+          const snapshot = { id, who, text, final: false };
+          setLines(prev => transcriptUpdate(prev, snapshot));
         }
-        setLines((prev) => prev.map((l) => (l.id === id ? { ...l, final: true } : l)));
+        if (final) setLines(prev => transcriptUpdate(prev, { id, who, text, final }));
+
       });
 
       if (cancelledRef.current) return void room.disconnect();

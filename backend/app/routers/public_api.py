@@ -19,6 +19,7 @@ from app.models.call_log import CallLog
 from app.models.campaign import Campaign
 from app.models.lead import Lead
 from app.routers.calls import call_to_dict
+from app.routers.campaigns import CampaignCreate, create_campaign
 from app.routers.contacts import ContactPatch, _clean_tags, _merge_variables, apply_patch, contact_to_dict, remove_contact
 from app.services.accounts import InsufficientCredits, emit_event
 from app.services.auth import ApiOrgDep, DbDep
@@ -29,6 +30,8 @@ router = APIRouter(prefix="/api/v1", tags=["public api"])
 
 
 class ContactCreate(BaseModel):
+    from_number: str | None = None
+    ghl_contact_id: str = ""
     name: str = ""
     phone: str
     email: str = ""
@@ -68,7 +71,14 @@ async def _api_contact(db, org, contact_id: uuid.UUID) -> Lead:
 
 
 class CallCreate(BaseModel):
+    from_number: str | None = None
+    ghl_contact_id: str = ""
+    variables: dict[str, str | int | float | bool | None] | None = None
+    name: str = ""
+    email: str = ""
+    company: str = ""
     agent_id: uuid.UUID
+    phone: str | None = None
     to_phone: str | None = None
     contact_id: uuid.UUID | None = None
 
@@ -80,11 +90,12 @@ async def _agent(db, org, agent_id: uuid.UUID) -> Agent:
     return agent
 
 
-async def _place_call(db, org, agent: Agent, lead: Lead | None, to_phone: str | None) -> CallLog:
+async def _place_call(db, org, agent: Agent, lead: Lead | None, to_phone: str | None, *, from_number=None, variables=None) -> CallLog:
     from app.services.outbound_call import CallSetupError, call_service
 
     try:
-        return await call_service.dispatch_call(lead, db, agent=agent, to_phone=to_phone)
+        return await call_service.dispatch_call(lead, db, agent=agent, to_phone=to_phone,
+                                                from_number=from_number, variables=variables)
     except InsufficientCredits as exc:
         raise HTTPException(status_code=402, detail=str(exc))
     except (CallSetupError, ValueError) as exc:
@@ -104,11 +115,21 @@ async def list_agents(org: ApiOrgDep, db: DbDep):
     return {"agents": [{"id": str(a.id), "name": a.name, "status": a.status} for a in agents]}
 
 
+@router.post("/campaigns", status_code=201)
+async def create_outbound_campaign(body: CampaignCreate, org: ApiOrgDep, db: DbDep):
+    if body.direction != "outbound":
+        raise HTTPException(400, "Use the inbound campaign setup to enable answering.")
+    return await create_campaign(body, SimpleNamespace(org=org), db)
+
+
 @router.get("/campaigns")
 async def list_campaigns(org: ApiOrgDep, db: DbDep):
     rows = (await db.execute(select(Campaign).where(Campaign.org_id == org.id)
                              .order_by(Campaign.created_at.desc()))).scalars()
-    return {"campaigns": [{"id": str(c.id), "name": c.name, "status": c.status} for c in rows]}
+    return {"campaigns": [{"id": str(c.id), "name": c.name, "status": c.status,
+                           "caller_number_pool": c.caller_number_pool or [],
+                           "number_rotation_enabled": bool(c.number_rotation_enabled),
+                           "local_presence": bool(c.local_presence)} for c in rows]}
 
 
 def _cursor_encode(lead: Lead) -> str:
@@ -213,8 +234,11 @@ async def create_contact(body: ContactCreate, org: ApiOrgDep, db: DbDep, respons
         data = contact_to_dict(lead, campaign.name if campaign else None)
         data["created"] = True
         await emit_event(org.id, "contact.created", data)
+    if body.ghl_contact_id:
+        lead.crm_refs = {**(lead.crm_refs or {}), "highlevel": body.ghl_contact_id}
+        await db.commit()
     if agent:
-        call = await _place_call(db, org, agent, lead, None)
+        call = await _place_call(db, org, agent, lead, None, from_number=body.from_number, variables=variables)
         data["call_id"] = str(call.id)
     return data
 
@@ -247,6 +271,7 @@ async def delete_contact(contact_id: uuid.UUID, org: ApiOrgDep, db: DbDep):
 async def create_call(body: CallCreate, org: ApiOrgDep, db: DbDep):
     """Have an agent call a contact (contact_id) or any number (to_phone) now."""
     agent = await _agent(db, org, body.agent_id)
+    body.to_phone = body.to_phone or body.phone
     lead = None
     if body.contact_id:
         lead = await db.get(Lead, body.contact_id)
@@ -254,7 +279,14 @@ async def create_call(body: CallCreate, org: ApiOrgDep, db: DbDep):
             raise HTTPException(status_code=404, detail="Contact not found")
     elif not body.to_phone:
         raise HTTPException(status_code=400, detail="Send contact_id or to_phone.")
-    call = await _place_call(db, org, agent, lead, body.to_phone)
+    elif body.ghl_contact_id or body.name or body.email or body.company:
+        data = await create_contact(ContactCreate(phone=body.to_phone, name=body.name, email=body.email,
+            company=body.company, variables=body.variables, ghl_contact_id=body.ghl_contact_id), org, db, Response())
+        lead = await _api_contact(db, org, uuid.UUID(data["id"]))
+    if lead and body.ghl_contact_id and (lead.crm_refs or {}).get("highlevel") != body.ghl_contact_id:
+        lead.crm_refs = {**(lead.crm_refs or {}), "highlevel": body.ghl_contact_id}
+        await db.commit()
+    call = await _place_call(db, org, agent, lead, body.to_phone, from_number=body.from_number, variables=body.variables)
     return {"call_id": str(call.id), "status": call.status, "to_phone": call.to_phone}
 
 

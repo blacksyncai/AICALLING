@@ -90,6 +90,8 @@ async def lead_answer(lead_id: str, body: dict):
 
 
 class InboundCallIn(BaseModel):
+    trunk: str = ""
+    original: str = ""
     to: str = ""
     from_number: str = ""
     room: str = ""
@@ -111,7 +113,7 @@ async def inbound_call(body: InboundCallIn, db: Annotated[AsyncSession, Depends(
     """The worker asks who answers a call to this number; we log the call and hand back the agent config."""
     from app.services.inbound import route_call
 
-    routed = await route_call(db, body.to, body.from_number, body.room)
+    routed = await route_call(db, body.to, body.from_number, body.room, body.trunk, body.original)
     if not routed:
         raise HTTPException(status_code=404, detail="No agent answers this number")
     return routed

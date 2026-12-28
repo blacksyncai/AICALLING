@@ -141,6 +141,7 @@ type Form = {
   call_days: number[];
   timezone: string;
   retry_schedule: number[];
+  local_presence: boolean;
   number_rotation_enabled: boolean;
   caller_number_pool: string[];
   retry_caller_policy: "same" | "different";
@@ -161,6 +162,7 @@ function formFrom(c: Campaign): Form {
     call_window_end: c.call_window_end,
     call_days: c.call_days,
     timezone: c.timezone,
+    local_presence: !!c.local_presence,
     number_rotation_enabled: !!c.number_rotation_enabled,
     caller_number_pool: c.caller_number_pool ?? [],
     retry_caller_policy: c.retry_caller_policy ?? "same",
@@ -182,7 +184,7 @@ export function CallingRulesCard({ campaign, onSaved, onDirtyChange }: { campaig
   const [form, setForm] = useState<Form>(() => formFrom(campaign));
   const [busy, setBusy] = useState(false);
   const { data: phoneNumbers, error: numbersError } = useSWR<MyPhoneNumbers>("/api/phone-numbers", fetcher);
-  const activeNumbers = (phoneNumbers?.numbers ?? []).filter((number) => number.status === "active");
+  const activeNumbers = [...(phoneNumbers?.numbers ?? []), ...(phoneNumbers?.external ?? [])].filter((number) => number.status === "active");
   const invalidRotation = form.number_rotation_enabled && (form.caller_number_pool.length < 2 || !!phoneNumbers && form.caller_number_pool.some((number) => !activeNumbers.some((n) => n.number === number)));
   const saved = formFrom(campaign);
   const dirty = JSON.stringify(form) !== JSON.stringify(saved);
@@ -308,6 +310,8 @@ export function CallingRulesCard({ campaign, onSaved, onDirtyChange }: { campaig
             <Toggle checked={form.number_rotation_enabled} onChange={(checked) => setForm((f) => ({ ...f, number_rotation_enabled: checked }))}
               label="Rotate caller numbers" description="Spread calls across the numbers you pick so contacts don't see the same caller ID every time. Off: every call comes from the agent's number or your account default." />
             {form.number_rotation_enabled && <div className="mt-4 space-y-3">
+              <Toggle checked={form.local_presence} onChange={local_presence => setForm(f => ({ ...f, local_presence }))}
+                label="Local presence" description="Prefer the contact’s area code, then their state, then normal rotation." />
               <p className="text-xs text-zinc-500">Choose at least two active numbers. Use the arrows to set their order. Rotation does not guarantee removal of spam labels.</p>
               {numbersError && <p className="text-xs text-red-600">Could not load your numbers. Try refreshing before saving.</p>}
               {!phoneNumbers && !numbersError && <p className="text-xs text-zinc-500">Loading your numbers…</p>}
@@ -317,7 +321,7 @@ export function CallingRulesCard({ campaign, onSaved, onDirtyChange }: { campaig
                 const move = (delta: number) => setForm((f) => { const pool = [...f.caller_number_pool]; [pool[index], pool[index + delta]] = [pool[index + delta], pool[index]]; return { ...f, caller_number_pool: pool }; });
                 return <div key={number} className="flex items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2">
                   <label className="flex min-w-0 flex-1 items-center gap-2 text-sm">
-                    <input type="checkbox" className="accent-brand-600" checked={index >= 0} disabled={index < 0 && form.caller_number_pool.length >= 20}
+                    <input type="checkbox" className="accent-brand-600" checked={index >= 0} disabled={index < 0 && form.caller_number_pool.length >= 100}
                       onChange={(e) => setForm((f) => ({ ...f, caller_number_pool: e.target.checked ? [...f.caller_number_pool, number] : f.caller_number_pool.filter((n) => n !== number) }))} />
                     {index >= 0 && <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-brand-100 text-[11px] font-bold text-brand-700">{String.fromCharCode(65 + index)}</span>}
                     <span className="min-w-0 truncate">{number}{owned?.label ? ` · ${owned.label}` : ""}{phoneNumbers && !owned ? " · inactive" : ""}</span>
