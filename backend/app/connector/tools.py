@@ -786,7 +786,8 @@ async def import_contacts_csv(s: Session, args: dict) -> dict:
 
 def _campaign_brief(c: dict) -> dict:
     keep = ("id", "name", "status", "direction", "agent_id", "agent_name", "total_leads", "called", "stats",
-            "call_window_start", "call_window_end", "call_days", "timezone", "max_concurrent_calls")
+            "call_window_start", "call_window_end", "call_days", "timezone", "max_concurrent_calls",
+            "caller_number_pool", "local_presence", "number_rotation_enabled")
     return {**{k: c.get(k) for k in keep if k in c}, "url": link(f"/campaigns/{c['id']}")}
 
 
@@ -823,9 +824,10 @@ answer one of the account's phone numbers. Calling hours are local times in the 
                           "description": "Minutes to wait before each retry of an unanswered contact, in order "
                                          "(e.g. [240, 1200] = again 4 h later, then the next day). Overrides "
                                          "max_attempts/retry_delay_minutes."},
+       "local_presence": {"type": "boolean", "description": "Prefer same area code then state from the authorized pool."},
        "number_rotation_enabled": {"type": "boolean", "description": "Spread calls across caller_number_pool."},
        "caller_number_pool": {"type": "array", "items": STR,
-                              "description": "The account's own numbers (E.164) to call from in rotation."},
+                              "description": "Active owned or verified LC numbers (E.164) to call from in rotation."},
        "retry_caller_policy": {"type": "string", "enum": ["same", "different"],
                                "description": "different = each retry calls from another number in the pool."},
        "try_other_numbers": {"type": "boolean", "description": "Contacts with several phones: try each one."},
@@ -876,7 +878,7 @@ async def list_phone_numbers(s: Session, args: dict) -> dict:
     from app.routers.phone_numbers import my_numbers
 
     out = await my_numbers(s.need_account(), s.db)
-    return {"numbers": out.get("numbers", []), "pending_requests": out.get("requests", []),
+    return {"numbers": out.get("numbers", []), "external": out.get("external", []), "pending_requests": out.get("requests", []),
             "can_buy_in_app": out.get("self_serve"), "manage_url": link("/phone-numbers")}
 
 
@@ -1000,9 +1002,10 @@ retry), concurrency or caller number. Only the fields you pass change.""",
                           "description": "Minutes to wait before each retry of an unanswered contact, in order "
                                          "(e.g. [240, 1200] = again 4 h later, then the next day). Overrides "
                                          "max_attempts/retry_delay_minutes."},
+       "local_presence": {"type": "boolean", "description": "Prefer same area code then state from the authorized pool."},
        "number_rotation_enabled": {"type": "boolean", "description": "Spread calls across caller_number_pool."},
        "caller_number_pool": {"type": "array", "items": STR,
-                              "description": "The account's own numbers (E.164) to call from in rotation."},
+                              "description": "Active owned or verified LC numbers (E.164) to call from in rotation."},
        "retry_caller_policy": {"type": "string", "enum": ["same", "different"],
                                "description": "different = each retry calls from another number in the pool."},
        "try_other_numbers": {"type": "boolean", "description": "Contacts with several phones: try each one."},
@@ -1997,7 +2000,7 @@ async def change_appointment_tool(s: Session, args: dict) -> dict:
 reactivation (needs consent: {granted: true, source or timestamp}), tag_added, stage_changed. scheduled_for (ISO time)
 schedules a callback; calls only start inside the contact's local calling hours, never to do-not-call numbers, and the
 same idempotency_key never calls twice. variables become the agent's {{placeholders}}. Places real calls: confirm first.""",
-      {"event": STR, "agent_id": ID, "phone": STR, "name": STR, "email": STR, "ghl_contact_id": STR,
+      {"event": STR, "agent_id": ID, "from_number": STR, "phone": STR, "name": STR, "email": STR, "ghl_contact_id": STR,
        "scheduled_for": STR, "idempotency_key": STR, "notes": STR,
        "appointment": {"type": "object", "properties": {"id": STR, "start": STR, "title": STR}},
        "consent": {"type": "object", "properties": {"granted": {"type": "boolean"}, "source": STR, "timestamp": STR}},

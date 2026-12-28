@@ -66,6 +66,8 @@ async def lifespan(app: FastAPI):
     refresh_task = start_refresh_loop()
     from app.services.crm.sync import start_poll_loop
     crm_task = start_poll_loop()
+    from app.services.external_numbers import worker as lc_worker
+    lc_task = asyncio.create_task(lc_worker()) if settings.run_startup_jobs else None
     from app.services.crm.automations import start_worker
     radar_task = start_worker() if settings.run_startup_jobs else asyncio.create_task(asyncio.sleep(0))
     from app.services import phone_pack
@@ -282,6 +284,8 @@ async def lifespan(app: FastAPI):
     sweeper_task.cancel()
     refresh_task.cancel()
     crm_task.cancel()
+    if lc_task:
+        lc_task.cancel()
     radar_task.cancel()
     pack_task.cancel()
     manual_plan_task.cancel()
@@ -348,6 +352,8 @@ for r in (number_registration, auth, account, activity, admin, agents, agent_bui
           settings_router, internal, track_desk, recording_links):
     app.include_router(r.router)
 app.include_router(phone_numbers.admin_router)
+from app.routers import external_numbers
+app.include_router(external_numbers.router)
 app.include_router(white_label.router)
 from app.routers import apps as apps_router  # noqa: E402
 app.include_router(apps_router.router)

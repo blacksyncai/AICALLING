@@ -176,7 +176,15 @@ async def _bandwidth_bridge(db: AsyncSession, to_number: str, from_number: str, 
     return pending["metadata"]
 
 
-async def route_call(db: AsyncSession, to_number: str, from_number: str, room: str) -> dict | None:
+async def original_called(db, row, trunk, original):
+    from app.config import settings
+    from app.services.external_numbers import active
+    if original and trunk and trunk in settings.lc_trusted_trunks.replace(" ", "").split(","):
+        if any(r.number == original and r.destination == row.number for r in await active(db, row.org_id)):
+            return original
+
+
+async def route_call(db: AsyncSession, to_number: str, from_number: str, room: str, trunk="", original="") -> dict | None:
     """The agent config + a new call log for an inbound call, or None when nobody answers this number.
 
     A number with a live inbound campaign is answered by that campaign's agent. Any other account number is
@@ -288,6 +296,9 @@ async def route_call(db: AsyncSession, to_number: str, from_number: str, room: s
         twilio_recordings.mark_pending(call)
     elif recordings.enabled_for(agent):
         record_key = recordings.key_for(row.org_id, call.id)
+    forwarded = await original_called(db, row, trunk, original)
+    if forwarded:
+        call.original_dialed_number = forwarded
     db.add(call)
     if match is not None and caller:
         await callbacks.hold_redials(db, row.org_id, caller)
@@ -300,6 +311,8 @@ async def route_call(db: AsyncSession, to_number: str, from_number: str, room: s
         task.add_done_callback(_BACKGROUND.discard)
     use_vars = lead is not None and (match is None or cb["use_variables"])
     variables = lead_variables(lead) if use_vars else {"phone": caller}
+    if forwarded:
+        variables["original_dialed_number"] = forwarded
     found, lookup_pending = None, False
     if lookup_task is not None:
         left = caller_lookup.LOOKUP_SECONDS - (datetime.now(timezone.utc) - lookup_started).total_seconds()

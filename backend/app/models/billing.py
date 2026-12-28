@@ -302,3 +302,26 @@ class BillingAudit(Base):
     new: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, index=True)
+
+
+class ExternalNumber(Base):
+    __tablename__ = "external_numbers"
+    __table_args__ = (UniqueConstraint("org_id", "number"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = _org_fk()
+    connection_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("crm_connections.id", ondelete="CASCADE"))
+    location: Mapped[str] = mapped_column(String(128))
+    number: Mapped[str] = mapped_column(String(20))
+    label: Mapped[str] = mapped_column(String(100), default="")
+    source: Mapped[str] = mapped_column(String(32), default="lc_manual")
+    destination: Mapped[str | None] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    error: Mapped[str] = mapped_column(Text, default="")
+    attempt: Mapped[uuid.UUID | None] = mapped_column(Uuid, unique=True)
+    requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    call_sid: Mapped[str | None] = mapped_column(String(64), unique=True)
+    caller_sid: Mapped[str | None] = mapped_column(String(64))
+    account_sid: Mapped[str | None] = mapped_column(String(64))
+    code_enc: Mapped[str | None] = mapped_column(Text)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

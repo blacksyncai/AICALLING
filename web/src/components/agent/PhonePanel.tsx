@@ -23,7 +23,7 @@ export function PhonePanel({
   const [phone, setPhone] = useState("");
   // The account's numbers: with any, choose which one the test call comes from (none = platform line, as before).
   const { data: nums } = useSWR<MyPhoneNumbers>("/api/phone-numbers", fetcher);
-  const numbers = (nums?.numbers ?? []).filter((n) => n.status === "active" || !n.status);
+  const numbers = [...(nums?.numbers ?? []), ...(nums?.external ?? []).map(n => ({ ...n, is_default: false }))].filter((n) => n.status === "active" || !n.status);
   const defaultFrom =
     numbers.find((n) => n.number === callerNumber)?.number ?? (numbers.find((n) => n.is_default) ?? numbers[0])?.number ?? "";
   const [fromPick, setFromPick] = useState<string | null>(null);

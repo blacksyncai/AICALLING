@@ -412,6 +412,9 @@ def _tools_block(cfg: dict, channel: str) -> str:
                      "with that. If it returns only one time, offer that one; never invent a second option.")
         lines.append("- book_appointment(slot, email): only after they've picked one offered slot and given their "
                      "email. Pass the slot's exact label. It's booked only when this tool confirms it. "
+                     "Match spoken hours to the last offer: 'one' means 1 o'clock, 'the first one' means the "
+                     "first option. Clarify ambiguous times. For a new day or week fetch fresh availability. "
+                     "Never call end_call alongside book_appointment or while waiting for its result. "
                      "Offer two returned slots together, with natural relative dates only when unambiguous and "
                      "in the calendar timezone. If confirmation is unavailable, say so; never promise an email "
                      "was sent or retry an uncertain booking. A confirmed booking remains valid after an interruption.")
@@ -1617,3 +1620,25 @@ def redact_transcript(turns: list | None) -> list | None:
             t = {**t, "text": redact_sensitive_text(t["text"])}
         out.append(t)
     return out
+
+
+# Spoken by the worker, never generated before the booking receipt.
+BOOKING_LINES = {
+    "en": ("Gotcha, give me about five seconds.", "You're all set! Thank you. We look forward to speaking with you. Have a good one."),
+    "zh": ("好的，请稍等五秒钟。", "预约成功了！谢谢您，期待与您交流。再见！"),
+    "es": ("Perfecto, deme unos cinco segundos.", "¡Su cita está confirmada! Gracias, esperamos hablar con usted. ¡Que tenga un buen día!"),
+    "pt": ("Certo, me dê uns cinco segundos.", "Agendamento confirmado! Agradecemos e esperamos falar com você em breve. Tenha um ótimo dia!"),
+    "fr": ("Très bien, donnez-moi cinq secondes.", "Votre rendez-vous est confirmé. Merci et à bientôt. Bonne journée !"),
+    "de": ("Einen Moment bitte, etwa fünf Sekunden.", "Ihr Termin ist bestätigt. Vielen Dank, wir freuen uns auf das Gespräch. Einen schönen Tag!"),
+    "it": ("Va bene, mi dia cinque secondi.", "L'appuntamento è confermato. Grazie e a presto. Buona giornata!"),
+    "ar": ("حسنًا، أمهلني خمس ثوانٍ تقريبًا.", "تم تأكيد موعدك. شكرًا لك، نتطلع إلى الحديث معك. يومك سعيد!"),
+    "hi": ("ठीक है, मुझे करीब पाँच सेकंड दीजिए।", "आपका अपॉइंटमेंट पक्का हो गया है। धन्यवाद, आपसे बात करने का इंतज़ार रहेगा। नमस्ते!"),
+    "tl": ("Sige po, mga limang segundo lang.", "Kumpirmado na po ang appointment ninyo. Salamat at magandang araw po!"),
+    "vi": ("Vâng, xin chờ khoảng năm giây ạ.", "Lịch hẹn đã được xác nhận. Xin cảm ơn và hẹn gặp lại ạ!"),
+    "ko": ("네, 오 초만 기다려 주세요.", "예약이 확정되었습니다. 감사합니다. 좋은 하루 보내세요!"),
+    "ja": ("はい、五秒ほどお待ちください。", "ご予約が確定しました。ありがとうございます。お話しできるのを楽しみにしております。失礼します。"),
+    "ru": ("Хорошо, подождите секунд пять.", "Ваша запись подтверждена. Спасибо, до связи! Хорошего дня!"),
+    "tr": ("Tamam, yaklaşık beş saniye bekleyin lütfen.", "Randevunuz onaylandı. Teşekkürler, görüşmek üzere. İyi günler!"),
+    "pl": ("Proszę poczekać około pięciu sekund.", "Termin potwierdzony. Dziękujemy i do usłyszenia. Miłego dnia!"),
+    "nl": ("Prima, een seconde of vijf alstublieft.", "Uw afspraak is bevestigd. Bedankt en tot binnenkort. Fijne dag!"),
+}

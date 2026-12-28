@@ -483,16 +483,19 @@ async def set_default(db: AsyncSession, row: PhoneNumber) -> None:
 async def caller_id_for(db: AsyncSession, org_id: uuid.UUID, agent: Agent | None) -> str:
     """The number a call goes out from: the agent's pick, else the account default, else the trunk's."""
     numbers = await active_numbers(db, org_id)
+    if agent is not None and agent.caller_number:
+        from app.services.external_numbers import active
+        if (any(n.number == agent.caller_number for n in numbers)
+                or any(n.number == agent.caller_number for n in await active(db, org_id))):
+            return agent.caller_number
+        raise TelephonyError("Select an active caller ID on this account.")
     if not numbers:
         return ""
-    if agent is not None and agent.caller_number:
-        if any(n.number == agent.caller_number for n in numbers):
-            return agent.caller_number
     default = next((n for n in numbers if n.is_default), numbers[0])
     return default.number
 
 
-async def campaign_caller_id_for(db, org_id, agent, campaign_id, lead_id=None):
+async def campaign_caller_id_for(db, org_id, agent, campaign_id, lead_id=None, target=None):
     """Transactional per-campaign round robin; never rotates across another tenant's numbers."""
     from app.models.campaign import Campaign
     from app.models.call_log import CallLog
@@ -505,7 +508,7 @@ async def campaign_caller_id_for(db, org_id, agent, campaign_id, lead_id=None):
     if not campaign.number_rotation_enabled:
         return await caller_id_for(db, org_id, agent)
     pool = list(campaign.caller_number_pool or [])
-    owned = {number.number for number in await active_numbers(db, org_id)}
+    owned = {number.number for number in await outbound_numbers(db, org_id)}
     if len(pool) < 2 or len(set(pool)) != len(pool) or any(number not in owned for number in pool):
         raise TelephonyError("Update the campaign's rotation pool: select at least two distinct active numbers owned by this account.")
     previous = None
@@ -529,7 +532,7 @@ async def campaign_caller_id_for(db, org_id, agent, campaign_id, lead_id=None):
     # Skips numbers over their daily cap, resting for low pickups, or still in their warm-up rest.
     from app.services import number_health
 
-    return await number_health.pick_caller(db, campaign, org_id, pool, previous)
+    return await number_health.pick_caller(db, campaign, org_id, pool, previous, target=target)
 
 
 async def carrier_of(db: AsyncSession, org_id: uuid.UUID, number: str) -> str:
@@ -598,3 +601,36 @@ def number_to_dict(n: PhoneNumber) -> dict:
                             if n.carrier == "plivo" else None),
         "created_at": n.created_at.isoformat() if n.created_at else None,
     }
+
+
+async def outbound_numbers(db, org_id):
+    from app.services.external_numbers import active
+    return [*await active_numbers(db, org_id), *await active(db, org_id)]
+
+
+def local_choices(pool, target):
+    """Prefer NANP geography, retaining pool order and ignoring unknown states."""
+    import phonenumbers
+    from phonenumbers import geocoder
+    from app.services.lead_finder import clean_state
+
+    def area(number):
+        return number[2:5] if number and number.startswith("+1") and len(number) == 12 else None
+
+    def state(number):
+        if not area(number):
+            return None
+        try:
+            parsed = phonenumbers.parse(number)
+            description = geocoder.description_for_number(parsed, "en")
+            return clean_state(description.split(",")[-1].strip())
+        except phonenumbers.NumberParseException:
+            return None
+
+    if not area(target):
+        return pool
+    same = [n for n in pool if area(n) == area(target)]
+    if same:
+        return same
+    region = state(target)
+    return [n for n in pool if region and state(n) == region] or pool

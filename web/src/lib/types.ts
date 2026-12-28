@@ -123,6 +123,7 @@ export interface PhoneNumberRequestItem {
 }
 
 export interface MyPhoneNumbers {
+  external?: Pick<PhoneNumberItem, "id" | "number" | "label" | "status">[];
   purchase_carriers?: string[];
   numbers: PhoneNumberItem[];
   requests: PhoneNumberRequestItem[];
@@ -163,6 +164,7 @@ export interface Campaign {
   retry_delay_minutes: number;
   /** Minutes to wait before each retry, in order ([] = call once). */
   retry_schedule: number[];
+  local_presence?: boolean;
   number_rotation_enabled?: boolean;
   caller_number_pool?: string[];
   /** Warm-up pacing: slow dialing with rest pauses (null = off). */

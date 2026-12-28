@@ -67,6 +67,7 @@ class Campaign(Base):
     always_on: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
 
     # Optional outbound caller-ID pool. NULL preserves the existing single-number behavior.
+    local_presence: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     number_rotation_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     caller_number_pool: Mapped[list | None] = mapped_column(JSON, nullable=True)
     retry_caller_policy: Mapped[str | None] = mapped_column(String(16), nullable=True)

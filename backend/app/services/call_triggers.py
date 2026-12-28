@@ -79,7 +79,7 @@ def normalize(raw: dict) -> dict:
     if not isinstance(raw, dict):
         raise TriggerError(400, "invalid_payload", "Send a JSON object.")
     custom = raw.get("customData") if isinstance(raw.get("customData"), dict) else {}
-    src = {**raw, **{k: v for k, v in custom.items() if k in ("event", "agent_id", "scheduled_for", "idempotency_key",
+    src = {**raw, **{k: v for k, v in custom.items() if k in ("event", "agent_id", "from_number", "scheduled_for", "idempotency_key",
                                                                  "notes", "consent_granted", "consent_source")}}
     cal = raw.get("calendar") if isinstance(raw.get("calendar"), dict) else {}
     appt = raw.get("appointment") if isinstance(raw.get("appointment"), dict) else {}
@@ -103,7 +103,8 @@ def normalize(raw: dict) -> dict:
     return {
         "event": event,
         "agent_id": _s(src.get("agent_id")),
-        "contact_id": _s(raw.get("contact_id") or raw.get("contactId") or raw.get("id")),
+        "from_number": _s(src.get("from_number")),
+        "contact_id": _s(raw.get("ghl_contact_id") or raw.get("contact_id") or raw.get("contactId") or raw.get("id")),
         "name": name[:255], "phone": _s(raw.get("phone")), "email": _s(raw.get("email"))[:255],
         "location_id": _s((raw.get("location") or {}).get("id") if isinstance(raw.get("location"), dict)
                           else raw.get("location_id") or raw.get("locationId")),
@@ -193,6 +194,10 @@ async def submit(db: AsyncSession, org: Organization, raw: dict, source: str = "
         raise TriggerError(403, "wrong_location", "This webhook came from a GoHighLevel sub-account that isn't the "
                                                   "one connected to this BlackSync account.")
     agent = await _agent_for(db, org, t, conn)
+    if t["from_number"]:
+        from app.services.telephony import outbound_numbers
+        if t["from_number"] not in {n.number for n in await outbound_numbers(db, org.id)}:
+            raise TriggerError(400, "invalid_caller_id", "Select an active caller ID on this account.")
     key = idem_key(t, phone)
     seen = (await db.execute(select(CallTrigger).where(CallTrigger.org_id == org.id, CallTrigger.idem_key == key))
             ).scalars().first()
@@ -266,7 +271,9 @@ async def attempt(db: AsyncSession, row: CallTrigger, now: dt.datetime | None = 
         return
     row.attempts = (row.attempts or 0) + 1
     try:
-        call = await call_service.dispatch_call(lead, db, agent=agent)
+        payload = row.payload or {}
+        call = await call_service.dispatch_call(lead, db, agent=agent, from_number=payload.get("from_number") or None,
+                                                variables=payload.get("variables"))
     except DoNotCallBlocked as exc:
         row.status, row.last_error = "skipped", str(exc)[:500]
         return

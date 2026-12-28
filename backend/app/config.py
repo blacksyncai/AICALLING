@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
     twilio_phone_number: str = ""
+    lc_number_orgs: str = ""
+    lc_trusted_trunks: str = ""
+    lc_verification_interval: int = 60
 
     # ── LiveKit ───────────────────────────────────────────────────────────────
     livekit_url: str = ""

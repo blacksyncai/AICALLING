@@ -507,7 +507,7 @@ class CallService:
         _IN_DIAL.add(lead.id)
         try:
             return await self._dispatch(lead, db, agent=agent, to_phone=to_phone, campaign_id=campaign_id,
-                                        from_number=from_number)
+                                        from_number=from_number, variables=variables)
         finally:
             _IN_DIAL.discard(lead.id)
 
@@ -521,6 +521,8 @@ class CallService:
                 "Phone calling isn't configured — set LIVEKIT_SIP_OUTBOUND_TRUNK_ID "
                 "(a LiveKit outbound SIP trunk, e.g. via Twilio Elastic SIP)."
             )
+        if lead is not None and agent is not None and lead.org_id != agent.org_id:
+            raise CallSetupError("Contact and agent must belong to the same account.")
         if lead is not None and lead.do_not_call:
             raise CallSetupError("This contact is on the do-not-call list.")
         effective_campaign_id = campaign_id or (lead.campaign_id if lead else None)
@@ -572,14 +574,14 @@ class CallService:
 
         room_name = f"call-{uuid.uuid4()}"
         if from_number:
-            # A specific number was picked (test calls): it must be one of this account's own numbers.
-            if not any(n.number == from_number for n in await telephony.active_numbers(db, org.id)):
+            # Explicit overrides can use owned lines or fresh, tenant-scoped carrier approvals.
+            if not any(n.number == from_number for n in await telephony.outbound_numbers(db, org.id)):
                 raise CallSetupError("That number isn't on this account — pick one of your phone numbers.")
         else:
             from app.services import number_health
 
             try:
-                from_number = await telephony.campaign_caller_id_for(db, org.id, agent, campaign_id, lead.id if lead else None)
+                from_number = await telephony.campaign_caller_id_for(db, org.id, agent, campaign_id, lead.id if lead else None, target=phone)
             except telephony.TelephonyError as exc:
                 raise CallSetupError(str(exc)) from exc
             except number_health.CallersResting as exc:
@@ -617,7 +619,7 @@ class CallService:
         db.add(call_log)
         await db.flush()
 
-        variables = {**(variables or {}), **(lead_variables(lead) if lead else {}), "phone": phone}
+        variables = {**(lead_variables(lead) if lead else {}), **(variables or {}), "phone": phone}
         if lead and agent and (lead.custom_fields or {}).get("crm_fields"):
             # Fill the script's {{variables}} from the CRM contact (Integrations → Script variables).
             from app.models.crm import CrmConnection

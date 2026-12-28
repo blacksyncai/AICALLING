@@ -79,7 +79,7 @@ def low_pickup(per_number: dict[str, dict]) -> set[str]:
     return {n for n, rate in judged.items() if rate < typical * LOW_RATIO}
 
 
-async def pick_caller(db, campaign, org_id: uuid.UUID, pool: list[str], avoid: str | None) -> str:
+async def pick_caller(db, campaign, org_id: uuid.UUID, pool: list[str], avoid: str | None, *, target=None) -> str:
     """The next number in the campaign's rotation that may dial now: under its daily cap, not resting for
     low pickups, and done with its warm-up rest. Advances the campaign's round-robin cursor."""
     from sqlalchemy import update
@@ -108,6 +108,9 @@ async def pick_caller(db, campaign, org_id: uuid.UUID, pool: list[str], avoid: s
         raise CallersResting(min(soon) if soon else now + timedelta(minutes=1),
                              "capped" if capped and not resting else "resting" if resting else "pacing")
     choices = [n for n in eligible if n != avoid] or eligible
+    if getattr(campaign, "local_presence", False) and target:
+        from app.services.telephony import local_choices
+        choices = local_choices(choices, target)
     for _ in range(len(pool)):
         cursor = (await db.execute(update(Campaign).where(Campaign.id == campaign.id, Campaign.org_id == org_id)
                                    .values(caller_rotation_cursor=func.coalesce(Campaign.caller_rotation_cursor, 0) + 1)

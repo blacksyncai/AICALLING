@@ -276,6 +276,10 @@ async def oauth_complete(key: str, body: OAuthDoneIn, ctx: ManagerDep, db: DbDep
     owner = ((conn_info.get("end_user") or {}).get("id")) or ""
     org_tag = ((conn_info.get("end_user") or {}).get("organization_id")
                or (conn_info.get("organization") or {}).get("id") or "")
+    from app.services.external_numbers import enabled
+    lc_location = key == "highlevel" and enabled(ctx.org.id)
+    if lc_location and (org_tag != str(ctx.org.id) if org_tag else owner != str(ctx.user.id)):
+        raise HTTPException(403, "Reconnect HighLevel from this account.")
     if owner and owner != str(ctx.user.id) and org_tag != str(ctx.org.id):
         raise HTTPException(status_code=403, detail="That connection belongs to someone else.")
     config = {f.name: (body.fields.get(f.name) or "").strip() for f in p.auth_fields if not f.secret}
@@ -283,6 +287,8 @@ async def oauth_complete(key: str, body: OAuthDoneIn, ctx: ManagerDep, db: DbDep
     try:
         label = await p.verify(p.http("", config), config)
     except CrmError as exc:
+        if lc_location:
+            raise HTTPException(400, "Verify your location ID and locations.readonly permission.") from exc
         label = ""
         log.warning("oauth_verify_failed", provider=key, error=str(exc))
     return conn_to_dict(await _save(db, ctx, p, "nango", "", config, label or p.name))
