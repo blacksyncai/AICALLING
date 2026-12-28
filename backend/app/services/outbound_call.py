@@ -516,11 +516,8 @@ class CallService:
                         from_number: str | None = None, variables: dict | None = None,
                         dnc_override: dict | None = None) -> CallLog:
         """Dial a phone number via LiveKit SIP outbound with the given agent."""
-        if not (settings.livekit_sip_outbound_trunk_id or settings.signalwire_sip_outbound_trunk_id):
-            raise CallSetupError(
-                "Phone calling isn't configured — set LIVEKIT_SIP_OUTBOUND_TRUNK_ID "
-                "(a LiveKit outbound SIP trunk, e.g. via Twilio Elastic SIP)."
-            )
+        from app.services import voice_connection
+
         if lead is not None and agent is not None and lead.org_id != agent.org_id:
             raise CallSetupError("Contact and agent must belong to the same account.")
         if lead is not None and lead.do_not_call:
@@ -568,10 +565,6 @@ class CallService:
         from app.services import recordings, telephony
         from app.services.billing.credits import reserve_for_call
 
-        # Set credits aside and cap the call at what the balance covers.
-        requested = (agent.max_duration_seconds if agent else 600) or 600
-        max_seconds, rate, reserved = await reserve_for_call(db, org, agent, requested)
-
         room_name = f"call-{uuid.uuid4()}"
         if from_number:
             # Explicit overrides can use owned lines or fresh, tenant-scoped carrier approvals.
@@ -588,6 +581,15 @@ class CallService:
                 raise CallersResting({"capped": "Every number in this campaign's rotation has reached today's call limit.",
                                       "resting": "Every number in this campaign's rotation is resting (low pickups).",
                                       }.get(exc.reason, "All rotation numbers are pacing."), exc.retry_at) from exc
+        own_trunk = await voice_connection.dial_trunk(db, org.id, from_number)
+        carrier = "customer" if own_trunk else await telephony.carrier_of(db, org.id, from_number)
+        trunk_id = own_trunk or outbound_trunk(carrier)
+        if carrier != "bandwidth" and not trunk_id:
+            raise CallSetupError("The selected carrier outbound trunk isn't configured.")
+        # Set credits aside and cap the call at what the balance covers.
+        requested = (agent.max_duration_seconds if agent else 600) or 600
+        max_seconds, rate, reserved = await reserve_for_call(db, org, agent, requested, customer_carrier=bool(own_trunk))
+
         call_log = CallLog(
             id=uuid.uuid4(),
             org_id=org.id,
@@ -598,6 +600,7 @@ class CallService:
             to_phone=phone,
             from_phone=from_number or None,
             livekit_room_name=room_name,
+            customer_carrier=bool(own_trunk),
             credits_reserved=reserved,
             credit_rate=rate,
             status="initiated",
@@ -606,12 +609,8 @@ class CallService:
         if dnc_overridden:
             # The account placed this call itself, past the do-not-call block: on record as its decision.
             call_log.extracted_data = {**(call_log.extracted_data or {}), "_dnc_override": dnc_overridden}
-        carrier = await telephony.carrier_of(db, org.id, from_number)
-        trunk_id = outbound_trunk(carrier)
-        if carrier != "bandwidth" and not trunk_id:
-            raise CallSetupError("The selected carrier outbound trunk isn't configured.")
         record = recordings.enabled_for(agent)
-        if record and settings.recording_via_twilio and carrier == "twilio":
+        if record and settings.recording_via_twilio and carrier == "twilio" and not own_trunk:
             # The Twilio trunk records the call; it's copied into the bucket after the call ends.
             from app.services import twilio_recordings
 
@@ -635,7 +634,7 @@ class CallService:
                                    text_tools=await _text_tools(db, agent),
                                    fact_card=await card_for(db, agent),
                                    redact_sensitive=await account_redacts(db, agent.org_id if agent else None))
-        if record and carrier in ("signalwire", "plivo") and settings.recording_via_twilio:
+        if record and (carrier in ("signalwire", "plivo") or own_trunk) and settings.recording_via_twilio:
             # Twilio-recording mode: carriers off the Twilio trunk are recorded in our worker instead.
             call_log.recording_key = recordings.key_for(org.id, call_log.id)
             call_log.recording_status = "worker_pending"

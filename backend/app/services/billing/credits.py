@@ -269,7 +269,7 @@ async def reserved_in_flight(db: AsyncSession, org_id: uuid.UUID, exclude: uuid.
     return int((await db.execute(q)).scalar_one())
 
 
-async def reserve_for_call(db: AsyncSession, org: Organization, agent, requested_seconds: int) -> tuple[int, float, int]:
+async def reserve_for_call(db: AsyncSession, org: Organization, agent, requested_seconds: int, *, customer_carrier: bool = False) -> tuple[int, float, int]:
     """Before dialing: (seconds allowed, rate, credits reserved). Raises InsufficientCredits."""
     from app.services.accounts import InsufficientCredits
     from app.services.billing import settings_store
@@ -277,7 +277,8 @@ async def reserve_for_call(db: AsyncSession, org: Organization, agent, requested
     rate = await rate_for_agent(db, agent)
     if org.unlimited_credits:
         return requested_seconds, rate, 0
-    per_min = rate + float(await settings_store.get(db, "phone_minute_fee") or 0)  # AI + phone line
+    line_fee = 0.0 if customer_carrier else float(await settings_store.get(db, "phone_minute_fee") or 0)
+    per_min = rate + line_fee  # AI + phone line (the account's own carrier is its own line)
     await expire_due(db, org)
     await db.refresh(org, ["credits_balance"])
     available = (org.credits_balance or 0) - await reserved_in_flight(db, org.id)
@@ -355,7 +356,7 @@ async def charge_call(db: AsyncSession, call: CallLog) -> CallUsage | None:
     ai_milli = round(billable * rate * 1000 / 60)
     fee_milli = 0
     if phone and seconds:
-        fee = float(await settings_store.get(db, "phone_minute_fee") or 0)
+        fee = 0.0 if call.customer_carrier else float(await settings_store.get(db, "phone_minute_fee") or 0)
         fee_milli = math.ceil(seconds / 60) * round(fee * 1000)
     exact_milli = ai_milli + fee_milli
     call.credits_used_milli = exact_milli

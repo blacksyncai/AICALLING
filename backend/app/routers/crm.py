@@ -276,8 +276,7 @@ async def oauth_complete(key: str, body: OAuthDoneIn, ctx: ManagerDep, db: DbDep
     owner = ((conn_info.get("end_user") or {}).get("id")) or ""
     org_tag = ((conn_info.get("end_user") or {}).get("organization_id")
                or (conn_info.get("organization") or {}).get("id") or "")
-    from app.services.external_numbers import enabled
-    lc_location = key == "highlevel" and enabled(ctx.org.id)
+    lc_location = key == "highlevel"
     if lc_location and (org_tag != str(ctx.org.id) if org_tag else owner != str(ctx.user.id)):
         raise HTTPException(403, "Reconnect HighLevel from this account.")
     if owner and owner != str(ctx.user.id) and org_tag != str(ctx.org.id):

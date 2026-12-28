@@ -244,6 +244,11 @@ async def _livekit_numbers(add: list[str] | None = None, remove: list[str] | Non
         await lk.aclose()
 
 
+async def allow_caller_ids(add: list[str] | None = None, remove: list[str] | None = None) -> None:
+    """Put caller IDs on the outbound trunk's allowed list, or take them off (best effort)."""
+    await _livekit_numbers(add=add, remove=remove)
+
+
 # ── Account numbers ───────────────────────────────────────────────────────────
 
 
@@ -484,13 +489,13 @@ async def caller_id_for(db: AsyncSession, org_id: uuid.UUID, agent: Agent | None
     """The number a call goes out from: the agent's pick, else the account default, else the trunk's."""
     numbers = await active_numbers(db, org_id)
     if agent is not None and agent.caller_number:
-        from app.services.external_numbers import active
-        if (any(n.number == agent.caller_number for n in numbers)
-                or any(n.number == agent.caller_number for n in await active(db, org_id))):
+        if any(n.number == agent.caller_number for n in await outbound_numbers(db, org_id)):
             return agent.caller_number
         raise TelephonyError("Select an active caller ID on this account.")
     if not numbers:
-        return ""
+        from app.services.voice_connection import own_numbers
+        own = await own_numbers(db, org_id)
+        return own[0].number if own else ""
     default = next((n for n in numbers if n.is_default), numbers[0])
     return default.number
 
@@ -605,7 +610,8 @@ def number_to_dict(n: PhoneNumber) -> dict:
 
 async def outbound_numbers(db, org_id):
     from app.services.external_numbers import active
-    return [*await active_numbers(db, org_id), *await active(db, org_id)]
+    from app.services.voice_connection import own_numbers
+    return [*await active_numbers(db, org_id), *await active(db, org_id), *await own_numbers(db, org_id)]
 
 
 def local_choices(pool, target):

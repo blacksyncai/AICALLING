@@ -352,8 +352,9 @@ for r in (number_registration, auth, account, activity, admin, agents, agent_bui
           settings_router, internal, track_desk, recording_links):
     app.include_router(r.router)
 app.include_router(phone_numbers.admin_router)
-from app.routers import external_numbers
+from app.routers import external_numbers, voice_connection
 app.include_router(external_numbers.router)
+app.include_router(voice_connection.router)
 app.include_router(white_label.router)
 from app.routers import apps as apps_router  # noqa: E402
 app.include_router(apps_router.router)

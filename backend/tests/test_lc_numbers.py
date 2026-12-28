@@ -1,4 +1,5 @@
 import asyncio
+import time
 import uuid
 from types import SimpleNamespace as NS
 from urllib.parse import urlsplit
@@ -26,7 +27,7 @@ def test_bulk_challenge_tenant_dial_and_retry(client, make_client, monkeypatch):
     org, owner = _account(client, make_client, "LC one", credits=100)
     other, second = _account(client, make_client, "LC two", credits=100)
     path = "/api/lc-numbers"
-    assert owner.get(path).json() == {"enabled": False}
+    assert owner.get(path).json() == {"enabled": False, "connected": False, "ready": False}
     for k, v in dict(lc_number_orgs=org["id"] + "," + other["id"], webhook_base_url="https://unit.test",
                      secrets_encryption_key=Fernet.generate_key().decode(), livekit_sip_outbound_trunk_id="ST_fake",
                      twilio_account_sid="AC_test", twilio_auth_token="test").items():
@@ -150,6 +151,102 @@ def test_public_call_mcp_and_trigger(client, make_client, monkeypatch):
         return 202, {}
     monkeypatch.setattr(call_triggers, "submit", submit)
     asyncio.run(tools.trigger_call_tool(tools.Session(None, None, NS(org=None)), {**payload, "event": "new_lead"}))
+
+
+def _seed_location(org, location="loc"):
+    async def seed():
+        async with AsyncSessionLocal() as db:
+            db.add(CrmConnection(org_id=uuid.UUID(org["id"]), provider="highlevel", method="nango",
+                                 config={"location_id": location}))
+            await db.commit()
+    asyncio.run(seed())
+
+
+def test_account_turns_on_its_own_numbers_without_operator_opt_in(client, make_client, monkeypatch):
+    """A connected account imports, verifies and dials from its LC line with no LC_NUMBER_ORGS entry."""
+    org, owner = _account(client, make_client, "LC self serve", credits=100)
+    path = "/api/lc-numbers"
+    for k, v in dict(lc_number_orgs="", webhook_base_url="https://unit.test",
+                     secrets_encryption_key=Fernet.generate_key().decode(), livekit_sip_outbound_trunk_id="ST_fake",
+                     twilio_account_sid="AC_test", twilio_auth_token="test").items():
+        monkeypatch.setattr(settings, k, v)
+    assert owner.get(path).json()["connected"] is False
+    assert owner.post(path + "/enable").status_code == 409
+
+    _seed_location(org, "loc" + org["id"])
+    off = owner.get(path).json()
+    assert off == {"enabled": False, "connected": True, "ready": True, "location": "loc" + org["id"]}
+    assert owner.post(path, json={"numbers": ["+14155550150"]}).status_code == 409
+
+    assert owner.post(path + "/enable").json() == {"enabled": True}
+    on = owner.get(path).json()
+    assert on["enabled"] and on["numbers"] == []
+    number = "+14155550150"
+    assert owner.post(path, json={"numbers": [number, "bad"]}).json() == {"added": 1, "invalid": ["bad"]}
+    row = owner.get(path).json()["numbers"][0]
+    assert row["status"] == "pending"
+
+    async def clear_queue():
+        async with AsyncSessionLocal() as db:
+            await db.execute(update(ExternalNumber).where(ExternalNumber.status == "queued").values(status="cancelled"))
+            await db.commit()
+    asyncio.run(clear_queue())
+    assert owner.post(path + "/verify", json={"ids": [row["id"]]}).json()["queued"] == 1
+
+    trunk = []
+
+    async def allow(add=None, remove=None):
+        trunk.append((add or [], remove or []))
+    monkeypatch.setattr(telephony, "allow_caller_ids", allow)
+
+    async def carrier(method, url, data):
+        return {"call_sid": "CA1", "validation_code": "123456", "account_sid": "AC_test",
+                "phone_number": data["PhoneNumber"]}
+    monkeypatch.setattr(telephony, "_request", carrier)
+
+    async def tick():
+        async with AsyncSessionLocal() as db:
+            await db.execute(update(ExternalNumber).values(requested_at=None))
+            await db.commit()
+            await lc.tick(db)
+    asyncio.run(tick())
+    calling = owner.get(path).json()["numbers"][0]
+    assert calling["status"] == "calling" and calling["code"] == "123456"
+
+    async def callback_url():
+        async with AsyncSessionLocal() as db:
+            return lc.callback((await db.get(ExternalNumber, uuid.UUID(row["id"]))).attempt)
+    url = asyncio.run(callback_url())
+    form = dict(VerificationStatus="success", OutgoingCallerIdSid="PN123", CallSid="CA1", AccountSid="AC_test")
+    headers = {"X-Twilio-Signature": RequestValidator("test").compute_signature(url, form)}
+    assert client.post(urlsplit(url).path, data=form, headers=headers).json()["accepted"]
+    assert trunk == [([number], [])]
+    assert owner.get("/api/phone-numbers").json()["external"] == [
+        {"id": row["id"], "number": number, "label": "LC Phone", "status": "active"}]
+
+    log = []
+    monkeypatch.setattr(outbound_call, "_lk", lambda: _FakeLK(log))
+    agent = owner.post("/api/agents/", json={"template": "blank"}).json()
+    endpoint = "/api/agents/" + agent["id"]
+    assert owner.patch(endpoint, json={"caller_number": number}).status_code == 200
+    assert owner.post(endpoint + "/phone-call", json={"to_phone": "+14155550199", "from_number": number}).status_code == 200
+    for _ in range(100):
+        if any(kind == "sip" for kind, _ in log):
+            break
+        time.sleep(0.02)
+    assert [req.sip_number for kind, req in log if kind == "sip"] == [number]
+
+    assert owner.delete(path + "/enable").json() == {"enabled": False}
+    assert trunk[-1] == ([], [number])
+    assert owner.get("/api/phone-numbers").json()["external"] == []
+    off_again = owner.get(path).json()
+    assert off_again["enabled"] is False and off_again["connected"] is True
+
+    async def cleared():
+        async with AsyncSessionLocal() as db:
+            from app.models.agent import Agent
+            return (await db.get(Agent, uuid.UUID(agent["id"]))).caller_number
+    assert asyncio.run(cleared()) is None
 
 
 def test_lc_inventory(monkeypatch):

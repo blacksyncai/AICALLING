@@ -17,17 +17,56 @@ from app.services.crm.sync import http_for
 
 
 def enabled(org):
+    """An operator listed this org, which turns the feature on without the account opting in."""
     return str(org) in settings.lc_number_orgs.replace(" ", "").split(",")
+
+
+def opted_in(conn):
+    """The account turned its own numbers on from Phone numbers → Your own numbers."""
+    return bool(conn and ((conn.settings or {}).get("lc_numbers") or {}).get("enabled"))
+
+
+def set_opted_in(conn, on, user_id=None):
+    conn.settings = {**(conn.settings or {}), "lc_numbers": {
+        "enabled": bool(on), "at": datetime.now(timezone.utc).isoformat(), "by": str(user_id or "")}}
+
+
+def callback_origin():
+    if settings.api_base_url.startswith("https://"):
+        return settings.api_base_url
+    return settings.app_url.strip().rstrip("/")
 
 
 def ready():
     return bool(settings.twilio_ready and settings.livekit_sip_outbound_trunk_id
-                and settings.api_base_url.startswith("https://") and secret_store.available())
+                and callback_origin().startswith("https://") and secret_store.available())
 
 
 async def connection(db, org):
-    if enabled(org):
-        return await db.scalar(select(CrmConnection).filter_by(org_id=org, provider="highlevel", status="connected"))
+    return await db.scalar(select(CrmConnection).filter_by(org_id=org, provider="highlevel", status="connected"))
+
+
+async def location(db, org):
+    """The account's HighLevel location, which is where its LC Phone numbers live."""
+    conn = await connection(db, org)
+    return conn if conn and (conn.config or {}).get("location_id") else None
+
+
+async def available(db, org):
+    """The connection to read own numbers from: the account opted in, or an operator enabled it."""
+    conn = await location(db, org)
+    return conn if conn and (enabled(org) or opted_in(conn)) else None
+
+
+async def publish(number):
+    """Allow this caller ID on the outbound trunk, so calls can go out from it."""
+    from app.services import telephony
+    await telephony.allow_caller_ids(add=[number])
+
+
+async def retract(number):
+    from app.services import telephony
+    await telephony.allow_caller_ids(remove=[number])
 
 
 async def inventory(conn):
@@ -52,9 +91,9 @@ def scope(conn):
 
 
 async def active(db, org):
-    if not enabled(org) or not ready():
+    if not ready():
         return []
-    conn = await connection(db, org)
+    conn = await available(db, org)
     if not conn:
         return []
     return list(await db.scalars(select(Number).where(*scope(conn), Number.status == "active",
@@ -63,7 +102,7 @@ async def active(db, org):
 
 
 def callback(attempt):
-    return f"{settings.api_base_url}/api/lc-numbers/result/{attempt}"
+    return f"{callback_origin()}/api/lc-numbers/result/{attempt}"
 
 
 def fail(row, reason):
@@ -93,6 +132,10 @@ async def tick(db):
         fail(row, "Reconnect the original location.")
         await db.commit()
         return
+    if not (enabled(row.org_id) or opted_in(conn)):
+        fail(row, "Turn your own numbers on to verify this line.")
+        await db.commit()
+        return
     row.attempt, row.requested_at = uuid.uuid4(), now
     row.account_sid, row.call_sid = settings.twilio_account_sid, None
     # Commit the claim before the external side effect. A crash or lost response
@@ -116,7 +159,7 @@ async def tick(db):
 
 async def worker():
     while True:
-        if settings.lc_number_orgs and ready():
+        if ready():
             try:
                 async with AsyncSessionLocal() as db:
                     await tick(db)
