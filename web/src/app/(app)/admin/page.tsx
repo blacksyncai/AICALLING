@@ -3,6 +3,7 @@
 import { Bot, BookOpen, Building2, CreditCard, Flame, Hash, LifeBuoy, Lock, Mail, Plus, Search, Settings, ShieldCheck, Stethoscope, Users } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { SalesAlertsCard } from "@/components/admin/BuyingSignals";
 import useSWR from "swr";
 import { ClientsTable } from "@/components/admin/ClientsTable";
 import { NewAccountModal } from "@/components/admin/NewAccountModal";
@@ -118,6 +119,8 @@ function AdminPortal() {
         <StatTile label="Credits used (30d)" value={overview ? fmt(overview.credits_used_30d) : "—"} />
         <StatTile label="Credits outstanding" value={overview ? fmt(overview.credits_outstanding) : "—"} />
       </div>
+
+      <SalesAlertsCard />
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="w-full overflow-x-auto sm:w-[48rem]">

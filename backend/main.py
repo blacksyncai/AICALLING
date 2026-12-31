@@ -164,6 +164,11 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             log.warning("blacksync_unlock_failed", error=str(exc)[:300])
         try:
+            from app.services.call_corrections import move_ultra_fast_agents_to_ultra
+            await move_ultra_fast_agents_to_ultra()
+        except Exception as exc:
+            log.warning("ultra_fast_move_failed", error=str(exc)[:300])
+        try:
             from app.services.call_corrections import resync_faith_reid_call
             await resync_faith_reid_call()
         except Exception as exc:
@@ -361,6 +366,8 @@ app.include_router(apps_router.router)
 from app.routers import lead_sources as lead_sources_router  # noqa: E402
 app.include_router(lead_sources_router.router)
 app.include_router(lead_sources_router.hooks)
+from app.routers import buying as buying_router  # noqa: E402
+app.include_router(buying_router.router)
 app.include_router(account_tree.router)
 app.include_router(billing.admin_router)
 app.include_router(support.admin_router)

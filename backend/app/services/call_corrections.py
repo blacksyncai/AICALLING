@@ -544,3 +544,32 @@ async def relock_models_for_blacksync() -> None:
         org.models_unlocked = False
         db.add(PlatformSetting(key=marker, value=True))
         await db.commit()
+
+
+async def move_ultra_fast_agents_to_ultra() -> int:
+    """Dec 31: the Groq account behind "BlackSync Ultra Fast" hit its free daily limit, so those agents went silent
+    mid-call. Zee asked to move them to the first option, BlackSync Super Intelligence · Ultra (Cerebras). Runs once
+    (a platform marker). Maxwell's account is left as is: he asked that nothing change there without his OK."""
+    from sqlalchemy import select
+
+    from app.database import AsyncSessionLocal
+    from app.models.agent import Agent
+    from app.models.billing import PlatformSetting
+    from app.services.billing.promos import MAXWELL_ORG
+
+    marker = "oneoff:ultra_fast_agents_to_ultra"
+    async with AsyncSessionLocal() as db:
+        if await db.get(PlatformSetting, marker) is not None:
+            return 0
+        agents = (await db.execute(select(Agent).where(Agent.llm_model == "qwen/qwen3.8-27b"))).scalars().all()
+        moved, kept = [], []
+        for a in agents:
+            if str(a.org_id) == MAXWELL_ORG:
+                kept.append(str(a.id))
+                continue
+            a.llm_model = "gpt-oss-120b"
+            moved.append(str(a.id))
+        db.add(PlatformSetting(key=marker, value={"moved": moved, "kept_maxwell": kept}))
+        await db.commit()
+        log.info("ultra_fast_agents_moved", moved=len(moved), agents=moved, kept_maxwell=kept)
+        return len(moved)

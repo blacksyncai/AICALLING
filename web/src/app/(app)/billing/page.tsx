@@ -16,6 +16,7 @@ import type { Overview, Purchase } from "@/components/billing/types";
 import { Notice, PageHeader, Spinner } from "@/components/ui";
 import { PillTabs } from "@/components/ui/pricing";
 import { api, fetcher } from "@/lib/api";
+import { track } from "@/lib/track";
 
 const TABS = [
   { value: "overview", label: "Overview", icon: LayoutGrid },
@@ -115,6 +116,7 @@ function BillingContent() {
   const { data: credits } = useSWR<CreditBreakdown>("/api/billing/credits", fetcher);
   const { data: recharge } = useSWR<AutoRechargeCfg>("/api/billing/auto-recharge", fetcher);
   const lowCredits = !!credits && !credits.unlimited && credits.balance < 20 && recharge !== undefined && !recharge.enabled;
+  useEffect(() => track("billing_viewed"), []);
 
   function select(next: Tab) {
     const p = new URLSearchParams(params.toString());

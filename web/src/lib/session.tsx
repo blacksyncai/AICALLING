@@ -1,11 +1,12 @@
 "use client";
 
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useEffect, type ReactNode } from "react";
 import useSWR, { type KeyedMutator } from "swr";
 import { fetcher, post } from "@/lib/api";
 import { clerkInstance } from "@/lib/clerk";
 import type { Session } from "@/lib/types";
 import { BrandingProvider } from "@/lib/branding";
+import { track } from "@/lib/track";
 
 type SessionCtx = {
   session: Session | undefined;
@@ -17,6 +18,10 @@ const Ctx = createContext<SessionCtx>({ session: undefined, loading: true, mutat
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const { data, isLoading, mutate } = useSWR<Session>("/api/auth/me", fetcher, { revalidateOnFocus: true });
+  const userId = data?.user.id;
+  useEffect(() => {
+    if (userId) track("login"); // once a session loads; the server counts one per 30 minutes
+  }, [userId]);
   return <Ctx.Provider value={{ session: data, loading: isLoading, mutate }}><BrandingProvider brand={data?.branding}>{children}</BrandingProvider></Ctx.Provider>;
 }
 

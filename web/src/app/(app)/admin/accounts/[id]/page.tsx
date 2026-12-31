@@ -8,6 +8,7 @@ import { useState } from "react";
 import useSWR from "swr";
 import { CreditsCard, LedgerCard, SettingsCard, TeamCard } from "@/components/admin/AccountCards";
 import { BillingCard } from "@/components/admin/BillingCard";
+import { BuyingTimelineCard } from "@/components/admin/BuyingSignals";
 import { ManagePlanCard } from "@/components/admin/ManagePlan";
 import { PlanAdminCard } from "@/components/admin/PlanAdminCard";
 import { SummaryEmailCard } from "@/components/admin/SummaryEmailCard";
@@ -116,6 +117,7 @@ function AccountDetail() {
           <ManagePlanCard orgId={org.id} />
           <CreditsCard org={org} refresh={refresh} />
           <BillingCard orgId={org.id} />
+          <BuyingTimelineCard orgId={org.id} />
           <PlanAdminCard orgId={org.id} />
           <SummaryEmailCard orgId={org.id} />
           <LedgerCard org={org} />

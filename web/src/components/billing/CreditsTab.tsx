@@ -9,6 +9,7 @@ import { useToast } from "@/components/toast";
 import { Badge, Button, Field, Input, Notice, Select, Spinner, Toggle } from "@/components/ui";
 import { Card, CardHeader, emptyCls, listCls, rowCls } from "./surface";
 import { fetcher, post, put } from "@/lib/api";
+import { track } from "@/lib/track";
 import { type CheckoutResult, startCheckout } from "@/lib/helcim";
 import { PillBadge, PricingButton, PricingCard, PricingHeading } from "@/components/ui/pricing";
 import { cn } from "@/lib/utils";
@@ -40,6 +41,7 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
   const [checkingCode, setCheckingCode] = useState(false);
   const access = cat?.pack_access;
   const packsLocked = !!access && !access.allowed;
+  useEffect(() => track("credit_packs_viewed"), []);
   const inApp = useInAppPay(() => { mutate("/api/billing/credits"); mutate("/api/billing/catalog"); }, (r) => void buy(r.key, "US", true));
 
   if (!data || !cat)
@@ -67,6 +69,7 @@ export function CreditsTab({ canManage }: { canManage: boolean }) {
   }
 
   async function buy(pack: string, countryOverride?: string, hosted = false) {
+    if (!countryOverride && !hosted) track("credit_pack_selected", pack);
     // US accounts with a saved-card setup pay right here, without leaving the app.
     const p = cat?.packs.find((x) => x.key === pack);
     const pct = offer?.percent[pack];

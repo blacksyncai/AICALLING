@@ -428,13 +428,16 @@ async def credits_page(ctx: CtxDep, db: DbDep, limit: int = 50):
 
 
 @router.get("/credits/code")
-async def credits_code(code: str, ctx: CtxDep):
+async def credits_code(code: str, ctx: CtxDep, db: DbDep):
     """A discount code typed on the credits page: percent off per pack, or not valid for this account."""
     from app.services.billing import promos
 
     offer = promos.code_offer(code, ctx.org)
     if offer is None:
         raise HTTPException(status_code=404, detail="That code isn't valid for this account.")
+    from app.services import buying_signals
+
+    await buying_signals.record(db, ctx, "code_applied", {"code": code.strip().lower()})
     return {"code": code.strip().lower(), "percent": offer}
 
 
