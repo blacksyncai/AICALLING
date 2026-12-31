@@ -3009,10 +3009,11 @@ def _briefing_llm():
 
 def _amd_llm():
     """The model behind answering-machine detection: the first fast, cheap provider with a key. It runs on every
-    answered call, so never on Cerebras (that key is for the live conversation only)."""
+    answered call, so never on Cerebras (that key is for the live conversation only). Groq comes last: on its free
+    tier it ran out of daily requests (Dec 31) and every check after that failed."""
     from app.agent.models import CEREBRAS_MODELS, llm_endpoint
 
-    for model in dict.fromkeys(m for m in (settings.amd_model, "qwen/qwen3.8-27b", "mistral-small-latest", "gpt-4.1-mini")
+    for model in dict.fromkeys(m for m in (settings.amd_model, "mistral-small-latest", "gpt-4.1-mini", "qwen/qwen3.8-27b")
                                if m and m not in CEREBRAS_MODELS):
         key, base_url, _ = llm_endpoint(model)
         if key:
