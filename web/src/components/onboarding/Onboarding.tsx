@@ -5,7 +5,6 @@ import {
   ArrowRight,
   Building2,
   Check,
-  Clock,
   Phone,
   ShieldCheck,
   Globe,
@@ -43,6 +42,9 @@ const TEAM: { value: string; label: string; icon: typeof User }[] = [
 ];
 
 const STEPS = ["Your business", "Industry", "Goals", "Contact"] as const;
+// One question per screen; each belongs to a step on the roadmap.
+const QUESTIONS = ["company", "team", "website", "industry", "goals", "phone"] as const;
+const STEP_OF = [0, 0, 0, 1, 2, 3];
 
 /** Free-trial onboarding for a login that isn't in an account yet: a guided setup, then a workspace. */
 export function Onboarding() {
@@ -62,8 +64,11 @@ export function Onboarding() {
   const [phone, setPhone] = useState("");
   const headingRef = useRef<HTMLDivElement>(null);
   const submitting = useRef(false);
+  const advancing = useRef(false);
   useEffect(() => {
-    headingRef.current?.focus();
+    advancing.current = false;
+    // Screens with a text box focus it (autoFocus); the rest move focus to the question for screen readers.
+    if (!headingRef.current?.querySelector("input, textarea")) headingRef.current?.focus();
   }, [step]);
   const [industry, setIndustry] = useState<string | null>(null);
   const [goals, setGoals] = useState<string[]>([]);
@@ -88,17 +93,31 @@ export function Onboarding() {
         (phoneDigits.length === 11 && phoneDigits.startsWith("1")));
   const valid = [
     company.trim().length > 0,
+    !!team,
+    true,
     !!industry,
     goals.length > 0 || other.trim().length >= 3,
     phoneValid,
   ];
+  const q = QUESTIONS[step];
+  const group = STEP_OF[step];
+  const last = step === QUESTIONS.length - 1;
 
   function next() {
     if (saving || submitting.current) return;
     if (!valid[step]) return setShowErrors(true);
     setShowErrors(false);
-    if (step < STEPS.length - 1) setStep(step + 1);
+    if (!last) setStep(step + 1);
     else void finish();
+  }
+
+  // A tap on a single-choice answer moves on by itself, after a beat so the choice shows.
+  function pickAndGo(apply: () => void) {
+    apply();
+    setShowErrors(false);
+    if (advancing.current) return; // a second quick tap changes the answer, not the screen
+    advancing.current = true;
+    window.setTimeout(() => setStep((s) => Math.min(s + 1, QUESTIONS.length - 1)), 220);
   }
 
   async function finish() {
@@ -154,11 +173,11 @@ export function Onboarding() {
               {STEPS.map((label, i) => (
                 <li
                   key={label}
-                  aria-current={i === step ? "step" : undefined}
-                  data-current={i === step}
-                  data-complete={i < step}
+                  aria-current={i === group ? "step" : undefined}
+                  data-current={i === group}
+                  data-complete={i < group}
                 >
-                  <span>{i < step ? <Check size={14} /> : `0${i + 1}`}</span>
+                  <span>{i < group ? <Check size={14} /> : `0${i + 1}`}</span>
                   <div>
                     {label}
                     <small>
@@ -187,37 +206,29 @@ export function Onboarding() {
             <span className="text-xs text-zinc-500">Workspace setup</span>
           </div>
           <div className={styles.questionBody}>
-            <div className={styles.topline}>
-              <span>
-                <Clock size={13} /> About a minute
+            {/* Progress: one segment per question */}
+            <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-widest">
+              <span className="text-brand-600">{STEPS[group]}</span>
+              <span className="text-zinc-400">
+                {step + 1} of {QUESTIONS.length}
               </span>
-              <span>Made for your team</span>
-            </div>
-            {/* Progress */}
-            <div className="mb-1 text-[11px] font-semibold uppercase tracking-widest text-brand-600">
-              Step {step + 1} of {STEPS.length}
             </div>
             <div
-              className="mb-7 flex items-center gap-2"
-              aria-label={`Step ${step + 1} of ${STEPS.length}`}
+              className="mb-8 flex items-center gap-1.5"
+              role="progressbar"
+              aria-valuemin={1}
+              aria-valuemax={QUESTIONS.length}
+              aria-valuenow={step + 1}
+              aria-label={`Question ${step + 1} of ${QUESTIONS.length}`}
             >
-              {STEPS.map((s, i) => (
-                <div key={s} className="flex flex-1 flex-col gap-1.5">
-                  <div
-                    className={cn(
-                      "h-1 rounded-full transition-colors duration-500",
-                      i <= step ? "bg-brand-500" : "bg-zinc-200",
-                    )}
-                  />
-                  <span
-                    className={cn(
-                      "text-[11px] font-medium",
-                      i === step ? "text-zinc-900" : "text-zinc-400",
-                    )}
-                  >
-                    {s}
-                  </span>
-                </div>
+              {QUESTIONS.map((k, i) => (
+                <div
+                  key={k}
+                  className={cn(
+                    "h-1 flex-1 rounded-full transition-colors duration-500",
+                    i <= step ? "bg-brand-500" : "bg-zinc-200",
+                  )}
+                />
               ))}
             </div>
 
@@ -244,7 +255,7 @@ export function Onboarding() {
               }}
               id="workspace-setup"
               noValidate
-              aria-label={STEPS[step]}
+              aria-label={STEPS[group]}
             >
               <div
                 key={step}
@@ -252,14 +263,15 @@ export function Onboarding() {
                 tabIndex={-1}
                 className={styles.step}
               >
-                {step === 0 && (
+                {q === "company" && (
                   <div className="space-y-6">
                     <Header
-                      title="First, make it yours."
-                      subtitle="Tell us a little about the business behind your next great conversation."
+                      title="What's your company called?"
+                      subtitle="We'll build your workspace around it."
                     />
                     <Field label="Company name">
                       <Input
+                        autoFocus
                         aria-label="Company name"
                         autoComplete="organization"
                         aria-invalid={showErrors && !valid[0]}
@@ -267,6 +279,7 @@ export function Onboarding() {
                         onChange={(e) => setCompany(e.target.value)}
                         placeholder="e.g. Summit Realty"
                         maxLength={120}
+                        className="text-lg!"
                       />
                       {showErrors && !valid[0] && (
                         <span className="mt-1 block text-xs text-red-600">
@@ -274,56 +287,71 @@ export function Onboarding() {
                         </span>
                       )}
                     </Field>
-                    <div>
-                      <span className="mb-1.5 block text-xs font-medium text-zinc-700">
-                        How many people are on your team?
-                      </span>
-                      <div className="grid grid-cols-4 gap-2">
-                        {TEAM.map((t) => (
-                          <button
-                            key={t.value}
-                            type="button"
-                            onClick={() => setTeam(t.value)}
-                            aria-pressed={team === t.value}
+                  </div>
+                )}
+
+                {q === "team" && (
+                  <div className="space-y-6">
+                    <Header
+                      title="How big is your team?"
+                      subtitle="Tap one to keep going."
+                    />
+                    <div role="radiogroup" aria-label="Team size" className="grid grid-cols-2 gap-3">
+                      {TEAM.map((t) => (
+                        <button
+                          key={t.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={team === t.value}
+                          onClick={() => pickAndGo(() => setTeam(t.value))}
+                          className={cn(
+                            "flex flex-col items-center justify-center gap-2 rounded-2xl border py-6 text-base font-medium shadow-sm transition active:scale-[0.98]",
+                            team === t.value
+                              ? "border-brand-500 bg-brand-50 text-brand-800 ring-1 ring-brand-500"
+                              : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300",
+                          )}
+                        >
+                          <t.icon
                             className={cn(
-                              "flex flex-col items-center justify-center gap-1 rounded-2xl border py-3 text-sm font-medium shadow-sm transition",
-                              team === t.value
-                                ? "border-brand-500 bg-brand-50 text-brand-800 ring-1 ring-brand-500"
-                                : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300",
+                              "h-5 w-5",
+                              team === t.value ? "text-brand-600" : "text-zinc-400",
                             )}
-                          >
-                            <t.icon
-                              className={cn(
-                                "h-4 w-4",
-                                team === t.value
-                                  ? "text-brand-600"
-                                  : "text-zinc-400",
-                              )}
-                            />
-                            {t.label}
-                          </button>
-                        ))}
-                      </div>
+                          />
+                          {t.label}
+                        </button>
+                      ))}
                     </div>
-                    <Field label="Website (optional)">
+                    {showErrors && !valid[1] && (
+                      <span className="block text-xs text-red-600">Pick one.</span>
+                    )}
+                  </div>
+                )}
+
+                {q === "website" && (
+                  <div className="space-y-6">
+                    <Header
+                      title="Got a website?"
+                      subtitle="We'll read it to teach your agents about your business. No website? Just skip."
+                    />
+                    <Field label="Website">
                       <Input
-                        aria-label="Website (optional)"
+                        autoFocus
+                        aria-label="Website"
                         autoComplete="url"
                         value={website}
                         onChange={(e) => setWebsite(e.target.value)}
                         placeholder="yourbusiness.com"
                         inputMode="url"
+                        className="text-lg!"
                       />
                       <span className="mt-1.5 flex items-center gap-1.5 text-xs text-zinc-500">
-                        <Globe className="h-3.5 w-3.5 text-brand-500" />{" "}
-                        We&apos;ll read it to teach your agents about your
-                        business.
+                        <Globe className="h-3.5 w-3.5 text-brand-500" /> Optional
                       </span>
                     </Field>
                   </div>
                 )}
 
-                {step === 1 && (
+                {q === "industry" && (
                   <div className="space-y-5">
                     <Header
                       title="What industry are you in?"
@@ -359,10 +387,12 @@ export function Onboarding() {
                               type="button"
                               role="radio"
                               aria-checked={on}
-                              onClick={() => {
-                                if (industry !== i.key) setGoals([]);
-                                setIndustry(i.key);
-                              }}
+                              onClick={() =>
+                                pickAndGo(() => {
+                                  if (industry !== i.key) setGoals([]);
+                                  setIndustry(i.key);
+                                })
+                              }
                               className={cn(
                                 "flex items-start gap-3 rounded-xl border p-3 text-left transition",
                                 on
@@ -393,7 +423,7 @@ export function Onboarding() {
                         })}
                       </div>
                     )}
-                    {showErrors && !valid[1] && (
+                    {showErrors && !valid[3] && (
                       <span className="block text-xs text-red-600">
                         Pick the closest match.
                       </span>
@@ -401,7 +431,7 @@ export function Onboarding() {
                   </div>
                 )}
 
-                {step === 2 && (
+                {q === "goals" && (
                   <div className="space-y-5">
                     <Header
                       title="What should your AI agents do first?"
@@ -452,7 +482,7 @@ export function Onboarding() {
                         placeholder="e.g. Call back missed calls and book estimates"
                       />
                     </Field>
-                    {showErrors && !valid[2] && (
+                    {showErrors && !valid[4] && (
                       <span className="block text-xs text-red-600">
                         Pick at least one, or describe it in a few words.
                       </span>
@@ -467,7 +497,7 @@ export function Onboarding() {
                     )}
                   </div>
                 )}
-                {step === 3 && (
+                {q === "phone" && (
                   <div className="space-y-6">
                     <div className={styles.phoneIcon}>
                       <Phone size={24} />
@@ -478,6 +508,7 @@ export function Onboarding() {
                     />
                     <Field label="Your phone number">
                       <Input
+                        autoFocus
                         type="tel"
                         inputMode="tel"
                         autoComplete="tel"
@@ -579,9 +610,13 @@ export function Onboarding() {
                     <Loader2 className="h-4 w-4 animate-spin" /> Setting up your
                     workspace…
                   </>
-                ) : step === STEPS.length - 1 ? (
+                ) : last ? (
                   <>
                     Launch my workspace <ArrowRight className="h-4 w-4" />
+                  </>
+                ) : q === "website" && !website.trim() ? (
+                  <>
+                    Skip <ArrowRight className="h-4 w-4" />
                   </>
                 ) : (
                   <>
