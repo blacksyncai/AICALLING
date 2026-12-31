@@ -12,7 +12,8 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.billing.credits import exact, exact_balance_milli
@@ -164,8 +165,36 @@ async def switch_org(body: SwitchOrgBody, request: Request, user: Annotated[User
         if not await db.get(Organization, body.org_id):
             raise HTTPException(status_code=404, detail="Account not found")
         user.active_org_id = body.org_id
-    await db.commit()
+    postgres = getattr(getattr(db.bind, "dialect", None), "name", "") == "postgresql"
+    if postgres:
+        # Saving the switch waits on any lock held on the account row. Fail fast with a clear message (and log what
+        # held it) instead of hanging until the browser gives up.
+        await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+    try:
+        await db.commit()
+    except DBAPIError as exc:
+        if not postgres or "lock timeout" not in str(exc).lower():
+            raise
+        await db.rollback()
+        await _log_long_transactions(body.org_id)
+        raise HTTPException(status_code=503, detail="That account is busy for a moment. Try again in a few seconds.")
     return await session_payload(db, user, request)
+
+
+async def _log_long_transactions(org_id) -> None:
+    """What's holding locks: transactions open for more than 5 seconds (query text cut short, no values)."""
+    from app.database import AsyncSessionLocal
+
+    try:
+        async with AsyncSessionLocal() as s:
+            rows = (await s.execute(text(
+                "SELECT pid, state, wait_event_type, extract(epoch FROM now() - xact_start)::int AS age, "
+                "left(regexp_replace(query, '\\s+', ' ', 'g'), 300) AS query FROM pg_stat_activity "
+                "WHERE datname = current_database() AND pid <> pg_backend_pid() "
+                "AND xact_start < now() - interval '5 seconds' ORDER BY xact_start LIMIT 10"))).mappings().all()
+        log.warning("switch_org_lock_timeout", org_id=str(org_id), holders=[dict(r) for r in rows])
+    except Exception as exc:  # diagnostics only
+        log.warning("switch_org_lock_timeout", org_id=str(org_id), error=str(exc)[:200])
 
 
 @router.get("/invites/{token}")

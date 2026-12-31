@@ -87,7 +87,9 @@ async def reconcile(db: AsyncSession, org: Organization) -> None:
     await db.flush()  # sessions don't autoflush; pending lot changes must count
     # Every balance change starts here: lock the account row so concurrent charges, expiries and refunds run
     # one at a time (each then reads the balance and carry the previous one left, never a stale copy).
-    await db.execute(select(Organization.id).where(Organization.id == org.id).with_for_update())
+    # NO KEY UPDATE, not UPDATE: charges still run one at a time, but rows that only point at the account (a user
+    # switching into it, a new call log) aren't held up waiting for a charge to finish.
+    await db.execute(select(Organization.id).where(Organization.id == org.id).with_for_update(key_share=True))
     await db.refresh(org, ["credits_balance", "credit_carry_milli"])
     in_lots = (await db.execute(select(func.coalesce(func.sum(CreditLot.credits_remaining), 0))
                                 .where(CreditLot.org_id == org.id))).scalar_one()
