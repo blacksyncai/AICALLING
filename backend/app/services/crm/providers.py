@@ -4206,9 +4206,9 @@ class TotalExpert(Provider):
         AuthField("client_id", "Client ID", secret=False,
                   help="Ask Total Expert support or your account manager for API client credentials."),
         AuthField("api_key", "Client secret"),
-        AuthField("owner", "Owner username (admin credentials only)", secret=False, placeholder="jane.lo",
-                  help="Only if your credentials are an organization admin's: the loan officer whose contacts "
-                       "and notes BlackSync creates. Leave empty for a user's own credentials."),
+        AuthField("owner", "Loan officer (username or email)", secret=False, placeholder="jane.lo",
+                  help="The Total Expert user whose contacts and notes BlackSync creates. API credentials act as "
+                       "an organization admin, and Total Expert requires an owner on every new contact and note."),
     ]
     docs_url = "https://documenter.getpostman.com/view/1929166/total-expert-public-api/6Z2RYyU"
 
@@ -4247,7 +4247,17 @@ class TotalExpert(Provider):
     async def verify(self, http, config):
         await http.request("GET", "/contacts", params={"page[number]": 1, "page[size]": 1})
         owner = (config.get("owner") or "").strip()
-        return f"Total Expert ({owner})" if owner else "Total Expert account"
+        if not owner:
+            raise CrmError("Add the loan officer's Total Expert username or email: Total Expert needs an owner for "
+                           "every contact and note BlackSync creates.")
+        key = "owner_email" if "@" in owner else "owner_username"
+        try:
+            await http.request("GET", "/contacts", params={"page[size]": 1, "filter": f"{key}={owner}"})
+        except CrmError as exc:
+            if exc.status in (400, 404, 422):
+                raise CrmError(f"Total Expert doesn't recognize the loan officer \"{owner}\". Check the username or email.")
+            raise
+        return f"Total Expert ({owner})"
 
     async def find_or_create(self, http, config, c, create):
         if c.email and (cid := await self._first(http, f"email={c.email}")):

@@ -450,3 +450,24 @@ def test_cloze(api):
     assert plays["hot"] == ["sk1"] and plays["unreached"] == ["sk2"] and plays["never_called"] == ["sk4"]
 
 
+
+
+def test_totalexpert_requires_owner(api):
+    from app.services.crm.http import TotalExpertHttp
+
+    TotalExpertHttp._tokens.clear()
+
+    def handler(req):
+        if req.url.path == "/v1/token":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 3600})
+        if req.url.params.get("filter", "") == "owner_username=nobody":
+            return httpx.Response(400, json={"error": "unknown owner"})
+        return httpx.Response(200, json={"items": [], "links": {}})
+
+    api["handler"] = handler
+    p = PROVIDERS["totalexpert"]
+    with pytest.raises(CrmError, match="loan officer"):
+        run(p.verify(p.native_http("s", {"client_id": "x"}), {"client_id": "x"}))
+    with pytest.raises(CrmError, match="doesn't recognize"):
+        run(p.verify(p.native_http("s", {"client_id": "x"}), {"client_id": "x", "owner": "nobody"}))
+    assert run(p.verify(p.native_http("s", {"client_id": "x"}), {"client_id": "x", "owner": "jo@x.com"})) == "Total Expert (jo@x.com)"

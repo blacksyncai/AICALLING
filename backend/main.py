@@ -358,6 +358,9 @@ app.include_router(voice_connection.router)
 app.include_router(white_label.router)
 from app.routers import apps as apps_router  # noqa: E402
 app.include_router(apps_router.router)
+from app.routers import lead_sources as lead_sources_router  # noqa: E402
+app.include_router(lead_sources_router.router)
+app.include_router(lead_sources_router.hooks)
 app.include_router(account_tree.router)
 app.include_router(billing.admin_router)
 app.include_router(support.admin_router)

@@ -7,6 +7,7 @@ from app.models.campaign import Campaign
 from app.models.call_log import CallLog
 from app.models.lead import Lead
 from app.models.apps import AppConnection  # noqa: F401
+from app.models.lead_sources import LeadSource  # noqa: F401
 from app.models.sparky import SparkyChat, SparkyEmail, SparkyReport  # noqa: F401
 from app.models.prospector import Prospect, ProspectAgent  # noqa: F401
 

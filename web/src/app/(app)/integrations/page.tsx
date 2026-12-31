@@ -4,6 +4,7 @@ import { KeyRound, Webhook as WebhookIcon } from "lucide-react";
 import useSWR from "swr";
 import { Suspense } from "react";
 import { ApiKeysCard } from "@/components/integrations/ApiKeysCard";
+import { LeadSourcesCard } from "@/components/integrations/LeadSourcesCard";
 import { AppsCard } from "@/components/integrations/AppsCard";
 import { CrmIntegrations } from "@/components/integrations/CrmIntegrations";
 import { ZapierCard } from "@/components/integrations/ZapierCard";
@@ -86,6 +87,7 @@ export default function IntegrationsPage() {
           </div>
 
           <CrmIntegrations />
+          <LeadSourcesCard canEdit={allowed} />
           <Suspense fallback={null}>
             <AppsCard />
           </Suspense>
