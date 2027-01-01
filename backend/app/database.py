@@ -5,10 +5,12 @@ Works with Postgres (asyncpg) in production and SQLite (aiosqlite) for
 zero-setup local testing.
 """
 
+import asyncio
 import os
 from collections.abc import AsyncGenerator
 
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -80,22 +82,17 @@ def _add_missing_columns(sync_conn) -> None:
             col_type = col.type.compile(dialect=sync_conn.dialect)
             sync_conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" {col_type}'))
 
-    if "leads" in existing_tables:  # caller lookups (inbound callbacks) by account and phone
-        sync_conn.execute(text("CREATE INDEX IF NOT EXISTS ix_leads_org_phone ON leads (org_id, phone)"))
-
-    if "email_messages" in existing_tables:
-        sync_conn.execute(text("CREATE INDEX IF NOT EXISTS ix_email_messages_notification_key ON email_messages (notification_key)"))
-
-    # create_all() only builds indexes together with brand-new tables, so add
-    # report indexes to existing tables here (idempotent on SQLite and Postgres).
-    if "call_logs" in existing_tables:
-        sync_conn.execute(text(
-            "CREATE INDEX IF NOT EXISTS ix_call_logs_org_started ON call_logs (org_id, started_at)"
-        ))
-        # Callback recognition looks up an account's recent calls to a phone number.
-        sync_conn.execute(text(
-            "CREATE INDEX IF NOT EXISTS ix_call_logs_org_to_started ON call_logs (org_id, to_phone, started_at)"
-        ))
+    # create_all() only builds indexes together with brand-new tables, so add indexes to existing tables here.
+    # Skip ones already there: even CREATE INDEX IF NOT EXISTS locks the table, and on a busy call_logs that
+    # deadlocked with the previous instance during a deploy and kept the API from starting.
+    for table, name, cols in (
+        ("leads", "ix_leads_org_phone", "org_id, phone"),  # caller lookups (inbound callbacks)
+        ("email_messages", "ix_email_messages_notification_key", "notification_key"),
+        ("call_logs", "ix_call_logs_org_started", "org_id, started_at"),  # reports
+        ("call_logs", "ix_call_logs_org_to_started", "org_id, to_phone, started_at"),  # callback recognition
+    ):
+        if table in existing_tables and name not in {i["name"] for i in insp.get_indexes(table)}:
+            sync_conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({cols})"))
 
     # Pre-agent Postgres schemas used native enums + a required lead_id; relax
     # them so web/test calls (no lead) and the new outcome values fit.
@@ -124,6 +121,15 @@ async def create_all_tables() -> None:
     from app.models import white_label  # noqa: F401
     from app.models import account_tree  # noqa: F401
     from app.models import account_voice, number_registration, call_alert, track_desk, account, agent, billing, builder, calendar, call_log, campaign, crm, crm_command, radar_automation, stress_test, terms, email_message, invite, lead, lead_finder, messaging, oauth, playbook, support, voice  # noqa: F401
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-        await conn.run_sync(_add_missing_columns)
+    # A deploy starts while the previous instance still serves traffic, so a schema lock can deadlock with it:
+    # retry instead of letting the API fail to start.
+    for attempt in range(5):
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+                await conn.run_sync(_add_missing_columns)
+            return
+        except DBAPIError as exc:
+            if attempt == 4 or "deadlock" not in str(exc).lower():
+                raise
+            await asyncio.sleep(2 * (attempt + 1))

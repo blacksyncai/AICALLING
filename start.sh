@@ -37,6 +37,13 @@ while [ "$i" -lt 120 ]; do
   i=$((i + 1))
   sleep 1
 done
+# If the API died while starting, stop here so Railway restarts the instance instead of serving a web app
+# with no API behind it (every request then fails).
+if ! kill -0 "$API_PID" 2>/dev/null; then
+  echo "API failed to start; exiting so the instance is restarted"
+  [ -n "$WORKER_PID" ] && kill -TERM "$WORKER_PID" 2>/dev/null
+  exit 1
+fi
 
 cd /app/web
 PORT="${PORT:-10000}" HOSTNAME=0.0.0.0 node server.js &
