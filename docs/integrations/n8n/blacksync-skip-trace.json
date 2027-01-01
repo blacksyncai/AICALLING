@@ -1,0 +1,93 @@
+{
+  "name": "BlackSync \u00b7 Skip Trace (one address)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "blacksync-skip-trace",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Address in",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "blacksync-skip-trace"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://blacksync.si/api/v1/skip-trace",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ address: $json.body.address || \"\", street: $json.body.street || \"\", city: $json.body.city || \"\", state: $json.body.state || \"\", zip: $json.body.zip || \"\", max_price_cents: $json.body.max_price_cents ?? null }) }}"
+      },
+      "name": "BlackSync skip trace",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "BlackSync API key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "name": "Owner, phones, emails",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        520,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Address in": {
+      "main": [
+        [
+          {
+            "node": "BlackSync skip trace",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "BlackSync skip trace": {
+      "main": [
+        [
+          {
+            "node": "Owner, phones, emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
