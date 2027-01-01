@@ -67,6 +67,8 @@ class Settings(BaseSettings):
     plivo_auth_id: str = ""
     plivo_auth_token: str = ""
     plivo_inventory_sync_enabled: bool = True
+    # Plivo bills Caller Reputation monthly; only attach numbers when this is turned on.
+    caller_reputation_auto_enroll: bool = False
     livekit_sip_inbound_trunk_id: str = ""
     signalwire_sip_outbound_trunk_id: str = ""
     signalwire_outbound_script_id: str = ""

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import structlog
 from sqlalchemy import select
 
+from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models.billing import PhoneNumber
 from app.services import plivo
@@ -22,10 +23,10 @@ def _now() -> datetime:
 
 
 async def sync_number(db, row: PhoneNumber, profile: str) -> None:
-    """Attach the number if it isn't yet, and store its latest per-carrier status."""
+    """Store the number's latest per-carrier status; attach it only when auto-enroll is on (it is billed)."""
     try:
         state = await plivo.reputation_status(row.number)
-        if state["status"] in ("NOT_REGISTERED", "FAILED") and profile:
+        if settings.caller_reputation_auto_enroll and state["status"] in ("NOT_REGISTERED", "FAILED") and profile:
             state = await plivo.enable_reputation(row.number, profile)
             log.info("caller_reputation_submitted", number=row.number, status=state["status"])
     except plivo.PlivoError as exc:

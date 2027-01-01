@@ -1,12 +1,14 @@
 import asyncio
 import uuid
 
+from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models.billing import PhoneNumber
 from app.services import caller_reputation, plivo
 
 
 def test_sweep_registers_new_plivo_numbers_and_shows_progress(client, monkeypatch):
+    monkeypatch.setattr(settings, 'caller_reputation_auto_enroll', True)
     org_id = uuid.UUID(client.get('/api/auth/me').json()['org']['id'])
     number = f'+1415{uuid.uuid4().int % 10_000_000:07d}'
     other = f'+1415{uuid.uuid4().int % 10_000_000:07d}'
@@ -64,6 +66,7 @@ def test_profile_lookup_matches_plivos_real_list_shape(monkeypatch):
 
 def test_new_number_registers_right_after_purchase(client, monkeypatch):
     """The real post-purchase path: register_soon -> profile lookup -> attach -> status saved."""
+    monkeypatch.setattr(settings, 'caller_reputation_auto_enroll', True)
     org_id = uuid.UUID(client.get('/api/auth/me').json()['org']['id'])
     number = f'+1512{uuid.uuid4().int % 10_000_000:07d}'
     calls = []
@@ -94,3 +97,34 @@ def test_new_number_registers_right_after_purchase(client, monkeypatch):
     assert ('POST', f'Number/{number[1:]}/', {'caller_reputation': 'enabled', 'profile_uuid': 'prof-9'}) in calls
     row = next(n for n in client.get('/api/phone-numbers').json()['numbers'] if n['number'] == number)
     assert row['spam_protection']['status'] == 'PENDING'
+
+
+def test_sweep_does_not_enroll_numbers_by_default(client, monkeypatch):
+    """Caller Reputation is billed monthly: with auto-enroll off the sweep only reads status."""
+    org_id = uuid.UUID(client.get('/api/auth/me').json()['org']['id'])
+    number = f'+1628{uuid.uuid4().int % 10_000_000:07d}'
+
+    async def seed():
+        async with AsyncSessionLocal() as db:
+            db.add(PhoneNumber(org_id=org_id, number=number, status='active', source='purchased', carrier='plivo'))
+            await db.commit()
+    asyncio.run(seed())
+    enabled = []
+    monkeypatch.setattr(plivo, 'ready', lambda: True)
+
+    async def profile():
+        return 'prof-1'
+
+    async def status(n):
+        return {'status': 'NOT_REGISTERED', 'carriers': {}}
+
+    async def enable(n, p):
+        enabled.append(n)
+        return {'status': 'PENDING', 'carriers': {}}
+    monkeypatch.setattr(plivo, 'reputation_profile', profile)
+    monkeypatch.setattr(plivo, 'reputation_status', status)
+    monkeypatch.setattr(plivo, 'enable_reputation', enable)
+    asyncio.run(caller_reputation.sweep())
+    assert enabled == []
+    rows = {n['number']: n for n in client.get('/api/phone-numbers').json()['numbers']}
+    assert rows[number]['spam_protection']['status'] == 'NOT_REGISTERED'
