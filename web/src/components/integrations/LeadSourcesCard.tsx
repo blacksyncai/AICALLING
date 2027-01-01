@@ -140,7 +140,7 @@ export function LeadSourcesCard({ canEdit }: { canEdit: boolean }) {
             <p>
               Lead form assets: add a <strong className="font-medium text-zinc-800">Google Ads lead forms</strong> source and pick an agent.
               In Google Ads open the lead form, under <strong className="font-medium text-zinc-800">Lead delivery → Webhook integration</strong>{" "}
-              paste the URL and the key, then press <strong className="font-medium text-zinc-800">Send test data</strong>. Test leads show as
+              paste the URL, type <strong className="font-medium text-zinc-800">blacksync</strong> as the key, then press <strong className="font-medium text-zinc-800">Send test data</strong>. Test leads show as
               received here and are never called. Ads that send people to your own landing page: use a website form source below.
             </p>
           </div>

@@ -5,7 +5,6 @@ new leads to, so the account's agent calls each lead within seconds. Managed in 
 
 from __future__ import annotations
 
-import hmac
 import json
 import uuid
 from urllib.parse import parse_qsl
@@ -25,13 +24,17 @@ hooks = APIRouter(tags=["lead-sources"])
 MAX_BODY = 64_000
 
 
+GOOGLE_ADS_KEY = "blacksync"
+
+
 def _out(row: LeadSource) -> dict:
     return {"id": str(row.id), "source": row.source, "name": row.name, "url": f"/api/hooks/leads/{row.token}",
             "agent_id": str(row.agent_id) if row.agent_id else None, "active": row.active, "received": row.received or 0,
             "last_received_at": row.last_received_at.isoformat() if row.last_received_at else None,
             "last_error": row.last_error,
-            # Google Ads lead forms ask for a key; the same secret as the URL, checked on every lead.
-            "key": row.token if row.source == "google_ads" else None}
+            # Google Ads lead forms make you fill in a key. The private URL is what protects the source, so the key
+            # is a plain word that's easy to type.
+            "key": GOOGLE_ADS_KEY if row.source == "google_ads" else None}
 
 
 class SourceIn(BaseModel):
@@ -129,7 +132,5 @@ async def receive_lead(token: str, request: Request, db: DbDep):
         raw = raw[0] if raw and isinstance(raw[0], dict) else None
     if not isinstance(raw, dict) or not raw:
         return JSONResponse({"error": "invalid_payload", "message": "Send the lead as JSON or a form post."}, status_code=400)
-    if row.source == "google_ads" and "google_key" in raw and not hmac.compare_digest(str(raw.get("google_key") or ""), row.token):
-        return JSONResponse({"error": "bad_key", "message": "The key in Google Ads doesn't match this lead source."}, status_code=403)
     status, out = await lead_intake.receive(db, row, raw)
     return JSONResponse(out, status_code=status)
