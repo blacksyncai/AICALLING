@@ -18,6 +18,7 @@ interface LeadSource {
   received: number;
   last_received_at: string | null;
   last_error: string | null;
+  key: string | null;
 }
 
 interface LeadSources {
@@ -53,7 +54,7 @@ export function LeadSourcesCard({ canEdit }: { canEdit: boolean }) {
     <Card>
       <CardHeader
         title="Lead sources"
-        description="Zillow, Zillow Home Loans, Realtor.com or any lead provider: each new lead is called by your agent within seconds."
+        description="Zillow, Google Ads, your website forms or any lead provider: each new lead is called by your agent within seconds, one by one as they come in."
         action={
           canEdit ? (
             <div className="flex items-center gap-2">
@@ -89,6 +90,16 @@ export function LeadSourcesCard({ canEdit }: { canEdit: boolean }) {
                 <Copy className="h-3.5 w-3.5" /> Copy
               </Button>
             </div>
+            {s.key && (
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-zinc-500">Google Ads key</span>
+                <code className="min-w-0 flex-1 truncate rounded bg-zinc-100 px-2 py-1 text-xs text-zinc-700">{s.key}</code>
+                <Button size="sm" variant="secondary"
+                  onClick={() => { void navigator.clipboard.writeText(s.key ?? ""); toast("Key copied"); }}>
+                  <Copy className="h-3.5 w-3.5" /> Copy
+                </Button>
+              </div>
+            )}
             {canEdit && (
               <div className="flex flex-wrap items-center gap-2">
                 <Select value={s.agent_id ?? ""} className="h-8 max-w-xs text-xs"
@@ -114,23 +125,33 @@ export function LeadSourcesCard({ canEdit }: { canEdit: boolean }) {
             {s.last_error && <p className="text-xs text-amber-700">Last lead: {s.last_error}</p>}
           </div>
         ))}
-        <div className="p-5 text-xs leading-relaxed text-zinc-600">
-          <div className="mb-2 text-sm font-medium text-zinc-900">Send Zillow leads here</div>
-          <ol className="list-decimal space-y-1 pl-4">
-            <li>
+        <div className="space-y-3 p-5 text-xs leading-relaxed text-zinc-600">
+          <div>
+            <div className="mb-1 text-sm font-medium text-zinc-900">Zillow</div>
+            <p>
               Best: if your CRM gets your Zillow leads (Follow Up Boss, Lofty, BoldTrail, Sierra and others), connect that CRM above
-              and turn on speed-to-lead. Nothing else needed.
-            </li>
-            <li>
-              Otherwise, add a <strong className="font-medium text-zinc-800">Zillow</strong> lead source, pick an agent and copy its URL.
-              In Zapier, make a Zap with the <strong className="font-medium text-zinc-800">Zillow Tech Connect</strong> new-lead trigger,
-              then <strong className="font-medium text-zinc-800">Webhooks by Zapier → POST</strong> to that URL with the lead&apos;s fields.
-            </li>
-            <li>
-              Zillow Home Loans and other providers: point their lead webhook, or a Zapier or Make step from wherever their leads land,
-              at that source&apos;s URL. Any fields work; we find the name, phone and email.
-            </li>
-          </ol>
+              and turn on speed-to-lead. Otherwise add a <strong className="font-medium text-zinc-800">Zillow</strong> source, pick an agent,
+              and in Zapier use the <strong className="font-medium text-zinc-800">Zillow Tech Connect</strong> new-lead trigger with{" "}
+              <strong className="font-medium text-zinc-800">Webhooks by Zapier → POST</strong> to its URL.
+            </p>
+          </div>
+          <div>
+            <div className="mb-1 text-sm font-medium text-zinc-900">Google Ads (PPC)</div>
+            <p>
+              Lead form assets: add a <strong className="font-medium text-zinc-800">Google Ads lead forms</strong> source and pick an agent.
+              In Google Ads open the lead form, under <strong className="font-medium text-zinc-800">Lead delivery → Webhook integration</strong>{" "}
+              paste the URL and the key, then press <strong className="font-medium text-zinc-800">Send test data</strong>. Test leads show as
+              received here and are never called. Ads that send people to your own landing page: use a website form source below.
+            </p>
+          </div>
+          <div>
+            <div className="mb-1 text-sm font-medium text-zinc-900">Website, landing pages and everything else</div>
+            <p>
+              Add a <strong className="font-medium text-zinc-800">Website or landing page form</strong> (or Other) source and send each
+              submission to its URL: your form builder&apos;s webhook setting, or a Zapier or Make step. Any fields work; we find the name,
+              phone and email.
+            </p>
+          </div>
           <p className="mt-2 text-zinc-500">
             Calls follow the lead&apos;s calling hours and your do-not-call list, and a lead sent twice is only called once. Keep the URL private:
             anyone with it can add leads.

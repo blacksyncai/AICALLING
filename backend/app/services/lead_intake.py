@@ -16,6 +16,8 @@ SOURCES: dict[str, dict] = {
     "zillow": {"name": "Zillow", "tag": "Zillow"},
     "zillow_mortgage": {"name": "Zillow Home Loans", "tag": "Zillow"},
     "realtor": {"name": "Realtor.com", "tag": "Realtor.com"},
+    "google_ads": {"name": "Google Ads lead forms", "tag": "Google Ads"},
+    "website": {"name": "Website or landing page form", "tag": "Website"},
     "other": {"name": "Other lead source", "tag": ""},
 }
 MAX_DETAILS = 40
@@ -67,11 +69,28 @@ def _pick(flat: dict, exact: tuple[str, ...], contains: tuple[str, ...] = (), sk
     return "", ""
 
 
+def google_ads_fields(raw: dict) -> dict:
+    """Google Ads lead-form webhook -> flat fields: its answers come as user_column_data
+    [{"column_id": "PHONE_NUMBER", "string_value": "…"}, …] next to lead_id, campaign_id, gcl_id…"""
+    cols = raw.get("user_column_data")
+    if not isinstance(cols, list):
+        return raw
+    out = {k: v for k, v in raw.items() if k not in ("user_column_data", "google_key", "api_version", "is_test")}
+    for c in cols:
+        if not isinstance(c, dict):
+            continue
+        key = _key(c.get("column_id") or c.get("column_name") or "")
+        value = c.get("string_value")
+        if key and value not in (None, ""):
+            out[key] = value
+    return out
+
+
 def to_trigger(raw: dict, source: str, agent_id: str) -> dict:
     """A call_triggers body (event new_lead) from a posted lead."""
     from app.services.contacts import normalize_phone
 
-    flat = flatten(raw)
+    flat = flatten(google_ads_fields(raw))
     used: set[str] = set()
     phone_key, phone = "", ""
     for k in ("phone", "phone_number", "contact_phone", "mobile", "mobile_phone", "cell", "cell_phone",
@@ -121,6 +140,11 @@ async def receive(db, row, raw: dict) -> tuple[int, dict]:
     from app.services import call_triggers
 
     now = datetime.now(timezone.utc)
+    if raw.get("is_test") is True and isinstance(raw.get("user_column_data"), list):
+        # Google Ads' "Send test data" button: confirm the connection, never call the sample lead.
+        row.received, row.last_received_at, row.last_error = (row.received or 0) + 1, now, None
+        await db.commit()
+        return 200, {"ok": True, "test": True}
     if not row.agent_id:
         row.last_error = "A lead arrived but no agent is picked for this lead source, so nobody called it."
         row.received, row.last_received_at = (row.received or 0) + 1, now

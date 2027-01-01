@@ -86,3 +86,48 @@ def test_lead_url_creates_contact_calls_once_and_can_be_paused(client, make_clie
     assert o.patch(f"/api/lead-sources/{src['id']}", json={"active": False}).status_code == 404
     other_agent = o.post("/api/agents/", json={"template": "blank"}).json()
     assert c.patch(f"/api/lead-sources/{src['id']}", json={"agent_id": other_agent["id"]}).status_code == 404
+
+
+def test_google_ads_lead_form_webhook(client, make_client, monkeypatch):
+    """Google Ads lead forms post user_column_data with a key; its test button must never place a call."""
+    from app.services import quiet_hours
+    from app.services.outbound_call import call_service
+
+    dialed = []
+
+    async def fake_dispatch(lead, db, **kw):
+        dialed.append(lead.phone)
+
+        class Call:
+            id = uuid.uuid4()
+        return Call()
+
+    monkeypatch.setattr(call_service, "dispatch_call", fake_dispatch)
+    monkeypatch.setattr(quiet_hours, "ok_to_call", lambda phone, now: True)
+
+    _, email = _new_account(client, name="PPC Team", credits=100)
+    c = _login(make_client, email)
+    agent = c.post("/api/agents/", json={"template": "blank"}).json()
+    src = c.post("/api/lead-sources", json={"source": "google_ads", "agent_id": agent["id"]}).json()
+    assert src["name"] == "Google Ads lead forms" and src["key"]
+    hook = make_client()
+
+    def lead(**kw):
+        return {"lead_id": "GA-1", "api_version": "1.0", "form_id": 42, "campaign_id": 7, "gcl_id": "abc",
+                "google_key": src["key"], "is_test": False,
+                "user_column_data": [{"column_name": "Full Name", "string_value": "Ana Ruiz", "column_id": "FULL_NAME"},
+                                     {"column_name": "User Phone", "string_value": "+14155550188", "column_id": "PHONE_NUMBER"},
+                                     {"column_name": "User Email", "string_value": "ana@example.com", "column_id": "EMAIL"},
+                                     {"column_name": "Zip", "string_value": "94110", "column_id": "POSTAL_CODE"}], **kw}
+
+    t = lead_intake.to_trigger(lead(), "google_ads", "a")
+    assert (t["phone"], t["name"], t["email"]) == ("+14155550188", "Ana Ruiz", "ana@example.com")
+    assert t["idempotency_key"] == "google_ads:GA-1" and t["variables"]["postal_code"] == "94110"
+    assert "google_key" not in t["variables"] and t["tags"] == ["Google Ads"]
+
+    r = hook.post(src["url"], json=lead(is_test=True))  # Google's "Send test data"
+    assert r.status_code == 200 and r.json()["test"] is True and not dialed
+    assert hook.post(src["url"], json=lead(google_key="wrong")).status_code == 403 and not dialed
+    r = hook.post(src["url"], json=lead())
+    assert r.status_code == 201, r.text
+    assert dialed == ["+14155550188"]
